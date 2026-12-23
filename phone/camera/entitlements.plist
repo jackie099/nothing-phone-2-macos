@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- registerassistantservice drops the registration of a provider that is not an activated system extension unless it has this. -->
+	<key>com.apple.private.cmio.extension.configuration</key><true/>
+	<!-- CoreMediaIO asks tccd, in this process, whether the user allowed the CLIENT the camera, by the client's audit token. Without
+	     it the question is refused and no client ever gets a picture. It grants this program nothing about the camera itself. -->
+	<key>com.apple.private.tcc.manager.check-by-audit-token</key>
+	<array><string>kTCCServiceCamera</string></array>
+</dict>
+</plist>

@@ -12,7 +12,9 @@ Everything the phone's macOS image and graphics driver are built from, in one pl
 | `check.py` | Is a clean-up only a clean-up? Compares all compiled files with the last full image |
 | `driver/` | The Metal driver (NativeMetal V2), a repository of its own because it follows the public project. Branch `pong` is ours |
 | `mesa/pong.patch` | Our changes to Mesa 85fda3b, whose shader compiler is in the driver |
+| `build-driver.sh` | Builds `driver/` for the phone (80 s) |
 | `driver.path` | The built driver that goes into the next image |
+| `phone/` | Scripts and plug-ins that are installed on the phone itself |
 | `tests/` | Host tests: `tests/run.sh`. No phone needed |
 
 ## Rules

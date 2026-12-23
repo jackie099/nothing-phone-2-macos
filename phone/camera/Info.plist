@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>PongCamera</string>
+	<key>CFBundleIdentifier</key><string>org.unixnu.pong.camera</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>PongCamera</string>
+	<key>CFBundlePackageType</key><string>SYSX</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>27.0</string>
+	<key>NSSystemExtensionUsageDescription</key><string>The camera of the phone.</string>
+	<key>CMIOExtension</key>
+	<dict><key>CMIOExtensionMachServiceName</key><string>org.unixnu.pong.camera</string></dict>
+</dict>
+</plist>

@@ -1,0 +1,66 @@
+#!/bin/sh
+# pong-desktop-up.sh (root cron, every minute): once per boot, after zero-copy and native brightness are up:
+# panel power-off on display sleep, the power key, the panel's slow refresh while idle (LTPO, automatic down to 1 Hz),
+# then the sensor processor with automatic rotation and automatic brightness (mode 4 + 32; the slider wins for 10 minutes), then the microphone.
+# Only on images that have all three (kern.pong_dpu_climb, kern.pong_ltpo). Pause: touch the pause file.
+PATH=/usr/sbin:/usr/bin:/bin:/sbin
+LOG=/private/var/log/pong-desktop-up.log; S=/private/var/root/.pong-desktop-up
+[ -f /private/var/tmp/pong-desktop-up.pause ] && exit 0
+b=$(sysctl -n kern.bootsessionuuid); [ "$(cat $S 2>/dev/null)" = "$b" ] && exit 0
+sysctl -n kern.pong_ltpo >/dev/null 2>&1 || exit 0
+case "$(sysctl -n kern.pong_dpu_climb 2>/dev/null)" in *" level=4 phase=running "*) ;; *) exit 0;; esac
+[ "$(sysctl -n kern.pong_panel_state)" = 2 ] && [ "$(sysctl -n kern.pong_panel_ui_ready)" = 1 ] || exit 0
+echo "$b" > $S
+# Memory clock by load (notes/next/memvote). Images before merge8p-1222201957 lose an answer after some minutes and then stay slow: for them 2736 MHz, fixed.
+if sysctl -n kern.pong_memvote_stats 2>/dev/null | grep -q "proven by"; then sysctl -w kern.pong_memvote=1 >/dev/null 2>&1
+else sysctl -w kern.pong_memvote_level=5 >/dev/null 2>&1; sysctl -w kern.pong_memvote=2 >/dev/null 2>&1; fi
+# CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.
+[ "$(sysctl -n kern.pong_heat 2>/dev/null)" = 1 ] && { sysctl -w kern.pong_cpufreq_domains=7 >/dev/null 2>&1; sysctl -w kern.pong_cpufreq=2 >/dev/null 2>&1; }
+# Disk writes of up to 1 MiB per command instead of 4 KiB, each still stored before it counts (notes/next/ufs-write, images from merge8p on).
+# More commands at once (2 to 8) gave nothing reliable.
+sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
+# There is no Update volume here, so macOS never puts its restore log away and reads all of it twice at each start (10 s of processor time at 1.8 MB)
+L=/System/Volumes/Data/MobileSoftwareUpdate/restore.log; [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 200000 ] && : > $L
+# Screen buffers compressed, same pixels: 2 to 3 % more frames in Maps and window drags (notes/ubwc).
+sysctl -w hw.unixnu_dpu_ubwc_scanout=2 >/dev/null 2>&1
+sysctl -w kern.pong_panel=3 >/dev/null; sleep 1
+sysctl -w kern.pong_powerkey=1 >/dev/null; sleep 1
+[ "$(sysctl -n kern.pong_powerkey_state)" = 1 ] && sysctl -w kern.pong_powerkey=2 >/dev/null
+sysctl -w kern.pong_ltpo=1 >/dev/null
+# The fast core only for a thread that is really heavy (WindowServer's main thread): 4 fps more in window drags than 10.
+sysctl -w kern.pong_edge_prime_pct=45 >/dev/null 2>&1
+# The touch keyboard opens at login. Press its "-": a small "Keyboard" button stays, on the lock screen too.
+K=/Users/pong/Library/Preferences/com.apple.AssistiveControl.virtualKeyboard.plist
+# The driver refuses the tap while a finger is on the screen: try again, reading the place anew each time (empty once it is small).
+if pgrep -x "Assistive Control" >/dev/null; then
+  ( n=0; while [ $n -lt 60 ]; do
+      f=$(plutil -extract PanelFrame raw $K 2>/dev/null | sed -nE 's/^[{][{]([0-9]+), ([0-9]+)[}], [{]538, 294[}][}]$/\1 \2/p')
+      [ -n "$f" ] || break; set -- $f
+      sysctl -w kern.pong_touch_inject="tap $((($1+40)*2)) $(((1206-$2-294+17)*2))" >/dev/null 2>&1 && break
+      n=$((n+1)); sleep 1
+    done ) &
+fi
+# The flash chip's own fast write buffer (4 GiB, off after every reset; Linux and Android turn it on too): 860 instead of 180 MB/s (notes/next/ufs-wb).
+sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
+# A new group key of the Wi-Fi goes in beside the old one on the live link; without this every renewal costs a new join (notes/next/wifi-rekey).
+sysctl -w kern.pong_wifi_rekey=1 >/dev/null 2>&1
+# Hardware video decoder for every program (notes/next/iris): firmware from root's own directory, then the connection to VideoToolbox.
+F=/private/var/root/.pong-iris/vpu20_4v.mbn; video=none
+if [ -r $F ] && [ ! -f /private/var/tmp/pong-video.pause ] && [ "$(sysctl -n kern.pong_vt 2>/dev/null)" = 0 ]; then
+  sysctl -w kern.pong_iris_upload=1 >/dev/null 2>&1 && [ -c /dev/pongiris ] && cat $F > /dev/pongiris; sysctl -w kern.pong_iris_upload=0 >/dev/null 2>&1
+  sysctl -w kern.pong_vt=1 >/dev/null 2>&1; video=$(sysctl -n kern.pong_vt)
+fi
+sens=none
+if [ -x /private/var/root/.pong-sensors/bin/pong-sensors ] && [ "$(sysctl -n kern.pong_slpi 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/pong-sensors.pause ]; then
+  n=0; while [ "$(sysctl -n kern.pong_adsp)" != 5 ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done
+  sync; sysctl -w kern.pong_sensors_mode=36 >/dev/null; sens=$(/private/var/root/.pong-sensors/bin/pong-sensors start 2>&1 | tail -1)
+fi
+# Microphone (notes/next/mic): the seven steps, each checks the hardware before the next one; then PongMicrophone.driver finds its service.
+mic=none
+if [ "$(sysctl -n kern.pong_mic 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/pong-mic.pause ]; then
+  n=0; while ! sysctl -n kern.pong_mic_status | grep -q "dsp=up" && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done
+  sync; sysctl -w kern.pong_mic_ms=200 >/dev/null
+  for i in 1 2 3 4 5 6 7; do sysctl -w kern.pong_mic=$i >/dev/null 2>&1 || break; done
+  mic=$(sysctl -n kern.pong_mic); [ "$mic" = 7 ] || mic="stopped at $i"
+fi
+echo "$(date '+%F %T') video=$video mic=$mic panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG

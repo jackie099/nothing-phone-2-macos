@@ -1,0 +1,9 @@
+#!/bin/sh
+# camtest [pong-camtest options]: run "Pong Camera Test.app" as the user at the screen and print what it says.
+# From a root shell or from that user's own. It is opened as an app so that macOS asks about the camera in its name, not in the shell's.
+u=$(stat -f %u /dev/console) n=$(stat -f %Su /dev/console)
+[ "$u" -gt 500 ] || { echo "nobody is logged in at the screen"; exit 1; }
+[ "$(id -u)" = 0 ] && as="launchctl asuser $u sudo -u $n"
+o=$($as mktemp /tmp/camtest.XXXXXX) || exit 1
+$as open -n -W --stdout "$o" --stderr "$o" "${0%/*}/Pong Camera Test.app" --args "$@"
+cat "$o"; rm -f "$o"
