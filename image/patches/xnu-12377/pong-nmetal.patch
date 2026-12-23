@@ -1,0 +1,182 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -10698,6 +10698,45 @@
+ 	return error;
+ }
+ 
++/* Only called by pong_nmetal_install after a privileged opt-in.
++ * No caller-controlled paths or user scratch. Check each parent in order. */
++int pong_nmetal_dirs(void);
++int
++pong_nmetal_dirs(void)
++{
++#define V2_BUNDLE "/Library/GPUBundles/NativeAdrenoMetalV2.bundle"
++	static const char *const dirs[] = {
++		"/Library/GPUBundles", V2_BUNDLE, V2_BUNDLE "/Contents",
++		V2_BUNDLE "/Contents/MacOS", V2_BUNDLE "/Contents/Resources",
++		V2_BUNDLE "/Contents/_CodeSignature"
++	};
++#undef V2_BUNDLE
++	vfs_context_t ctx = vfs_context_kernel();
++	for (unsigned i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
++		vnode_t vp = NULLVP;
++		int error = vnode_lookup(dirs[i], VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++		if (error == ENOENT && i != 0) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_SET(&va, va_mode, 0755);
++			error = mkdir1at(ctx, CAST_USER_ADDR_T(dirs[i]), &va, AT_FDCWD, UIO_SYSSPACE);
++			if (error) {
++				return error;
++			}
++			error = vnode_lookup(dirs[i], VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++		}
++		if (error) {
++			return error;
++		}
++		bool dir = vnode_isdir(vp);
++		vnode_put(vp);
++		if (!dir) {
++			return ENOTDIR;
++		}
++	}
++	return 0;
++}
++
+ /*
+  * mkdir_extended: Create a directory; with extended security (ACL).
+  *
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8823,6 +8823,69 @@
+ 	return error ? error : protect_error;
+ }
+ #endif /* XNU_TARGET_OS_OSX */
++/* GpuAddon remains wired under combine1's exact boot arguments. Reacquire
++ * it only on opt-in. Do not reuse boot installer counters or the init task. */
++extern int pong_nmetal_dirs(void);
++int pong_nmetal_install(void);
++int
++pong_nmetal_install(void)
++{
++	static const struct {
++		const char *name;
++		uint32_t at, len, mode;
++		uint64_t size, packed;
++	} files[] = {
++		{ "GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Info.plist", 14883752, 58, 0644, 633, 310 },
++		{ "GPUBundles/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2", 14884152, 73, 0755, 16638576, 16639857 },
++		{ "GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/air-cache.nmpack", 31524120, 74, 0644, 1273569, 448746 },
++		{ "GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json", 31972976, 72, 0644, 1207, 527 },
++		{ "GPUBundles/NativeAdrenoMetalV2.bundle/Contents/_CodeSignature/CodeResources", 31973600, 76, 0644, 2688, 700 },
++	};
++	const uint8_t *addon = NULL;
++	uint64_t bytes = 0;
++	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &bytes) ||
++	    bytes != 31974408 || memcmp(addon, "NGPUADD2", 8) ||
++	    native_gpu_addon_files != 10 || native_gpu_addon_failed ||
++	    native_gpu_addon_written + native_gpu_addon_same != 10 || native_gpu_bundle_protect_error) {
++		return ENXIO;
++	}
++	for (unsigned i = 0; i < 5; ++i) {
++		const uint8_t *p = addon + files[i].at;
++		if (memcmp(p, &files[i].len, 4) || memcmp(p + 4, &files[i].mode, 4) ||
++		    memcmp(p + 8, &files[i].size, 8) || memcmp(p + 16, &files[i].packed, 8) ||
++		    memcmp(p + 24, files[i].name, files[i].len)) {
++			return EINVAL;
++		}
++	}
++	int error = pong_nmetal_dirs();
++	if (error) {
++		return error;
++	}
++	for (unsigned i = 0; i < 5; ++i) {
++		char path[192];
++		snprintf(path, sizeof(path), "/Library/%s", files[i].name);
++		const uint8_t *src = addon + files[i].at + 24 + ((files[i].len + 7) & ~7u);
++		size_t size = files[i].size;
++		uint8_t *data = kalloc_data(size, Z_WAITOK);
++		if (!data) {
++			return ENOMEM;
++		}
++		error = native_gpu_addon_inflate(src, files[i].packed, data, size);
++		if (!error) {
++			error = native_gpu_addon_write(path, data, size, files[i].mode, vfs_context_kernel());
++		}
++		kfree_data(data, size);
++		if (error > 0) {
++			return error;
++		}
++		error = native_gpu_bundle_protect(path);
++		if (error) {
++			return error;
++		}
++	}
++	return 0;
++}
++
+ static void
+ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ {
+@@ -8843,6 +8906,18 @@
+ 		native_gpu_addon_error = EINVAL;
+ 		return;
+ 	}
++	/* The last five records are a separate, deferred plugin. Do not even
++	 * walk their names on the normal boot. The image gate pins the split. */
++	if (count != 15 || bytes != 31974408) {
++		native_gpu_addon_error = EINVAL;
++		return;
++	}
++	unsigned metal_mode = 1;
++	PE_parse_boot_argn("pong-metal", &metal_mode, sizeof(metal_mode));
++	if (metal_mode != 2) {
++		count = 10;
++		bytes = 14883752;
++	}
+ 	/* Validate the whole addon before writing anything. */
+ 	uint64_t at = 24;
+ 	for (uint32_t i = 0; i < count; ++i) {
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4630,9 +4630,28 @@
+ 	if (error || !req->newptr) {
+ 		return error;
+ 	}
+-	if (value == 2 && flag == &pong_metal_observe) {
+-		pong_metal_summary(pong_smp_line);
+-		return 0;
++	if (flag == &pong_metal_observe) {
++		extern int pong_nmetal_select(unsigned);
++		static unsigned busy;
++		if (value == 3) {
++			pong_metal_summary(pong_smp_line);
++			return 0;
++		}
++		if ((unsigned)value > 2) {
++			return EINVAL;
++		}
++		if (value == 2 && (!os_atomic_load(&pong_dtr, acquire) || !pong_usb_active())) {
++			return ENOTCONN;
++		}
++		if (!os_atomic_cmpxchg(&busy, 0, 1, acquire)) {
++			return EBUSY;
++		}
++		error = pong_nmetal_select((unsigned)value);
++		if (!error) {
++			os_atomic_store(flag, (unsigned)value, release);
++		}
++		os_atomic_store(&busy, 0, release);
++		return error;
+ 	}
+ 	if ((unsigned)value > 1) {
+ 		return EINVAL;
+@@ -4641,7 +4660,7 @@
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, pong_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+-    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong WS sampling 0 off 1 on 2 dump now");
++    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong Metal 0 legacy sampling off 1 legacy 2 V2 next client 3 dump");
+ SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
+ 

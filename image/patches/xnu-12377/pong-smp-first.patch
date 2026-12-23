@@ -1,0 +1,291 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -145,6 +145,15 @@
+ 	adrp	x19, EXT(ResetHandlerData)@page			// Get address of the reset handler data
+ 	add		x19, x19, EXT(ResetHandlerData)@pageoff
+ 	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
++	// Pong, physical addresses, MMU off. One isolated line per Aff1.
++	// x9 and x10 are scratch through the handler validation below.
++	adrp	x9, EXT(pong_smp_vector)@page
++	add		x9, x9, EXT(pong_smp_vector)@pageoff
++	ubfx	x10, x15, #8, #4
++	add		x9, x9, x10, lsl #7
++	mov		w10, #1
++	str		w10, [x9]
++	dsb		sy
+ #if HAS_CLUSTER || defined(BCM2837)
+ 	and		x0, x15, #0xFFFF					// 16-bit mask: Affinity1 on SM8450, flat 0x000-0x700 on SM8475
+ #else
+@@ -167,6 +176,9 @@
+ 	b.eq	Lskip_cpu_reset_handler				// Not found
+ 	b		Lcheck_cpu_data_entry	// loop
+ Lfound_cpu_data_entry:
++	mov		w10, #2
++	str		w10, [x9]
++	dsb		sy
+ 
+ #ifdef APPLEEVEREST
+ 	/*
+@@ -191,6 +203,9 @@
+ 	cmp		x0, x2
+ 	bne		Lskip_cpu_reset_handler
+ 1:
++	mov		w10, #3
++	str		w10, [x9]
++	dsb		sy
+ 
+ #if HAS_BP_RET
+ 	bl		EXT(set_bp_ret)
+@@ -207,7 +222,12 @@
+ 
+ 	blr		x0
+ Lskip_cpu_reset_handler:
+-	b		.									// Hang if the handler is NULL or returns
++	// No valid target. Leave the last checkpoint intact and block the vCPU.
++	msr		CNTV_CTL_EL0, xzr
++	isb
++1:	dsb		sy
++	wfi
++	b		1b
+ 
+ 	.align 3
+ 	.global EXT(LowResetVectorEnd)
+@@ -217,6 +237,12 @@
+ LEXT(SleepToken)
+ 	.space	(stSize_NUM),0
+ #endif
++
++	.section __DATA,__data
++	.align 7
++	.globl EXT(pong_smp_vector)
++LEXT(pong_smp_vector)
++	.space (16 * 128), 0
+ 
+ 	.section __DATA_CONST,__const
+ 	.align	3
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -739,6 +739,13 @@
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
+ 
++	/* IRQs masked, before cpu_running, SMR join or scheduling. Prepare the
++	 * fallible GIC steps here so a parked CPU is never schedulable. */
++	if (cpu_data_ptr != &BootCpuData && !(os_atomic_load(&cpu_data_ptr->cpu_flags, relaxed) & StartedState)) {
++		extern void pong_smp_preflight(unsigned);
++		pong_smp_preflight(cpu_data_ptr->cpu_number);
++	}
++
+ #if APPLE_ARM64_ARCH_FAMILY
+ 	configure_late_apple_regs(false);
+ #endif
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -894,6 +894,18 @@
+ }
+ #endif
+ 
++/* Only the losing side of the first-start race may reach this point.
++ * No interrupts have been unmasked or SMR join performed on this CPU. */
++void pong_smp_late(void) __attribute__((noreturn));
++void
++pong_smp_late(void)
++{
++	extern void pong_smp_park(unsigned) __attribute__((noreturn));
++	cpu_data_t *cdp = getCpuDatap();
++	cdp->cpu_running = FALSE;
++	pong_smp_park(cdp->cpu_number);
++}
++
+ void
+ cpu_start(int cpu)
+ {
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1884,7 +1884,9 @@
+ ml_get_power_state(boolean_t *icp, boolean_t *pidlep)
+ {
+ 	*icp = ml_at_interrupt_context();
+-	*pidlep = (cpu_idle_count == real_ncpus);
++	/* Keep the registered CPU count and sparse ID space intact. */
++	extern uint32_t pong_smp_offline_mask;
++	*pidlep = (cpu_idle_count + __builtin_popcount(os_atomic_load(&pong_smp_offline_mask, acquire)) == real_ncpus);
+ }
+ 
+ /*
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -1040,9 +1040,63 @@
+ 	[PROCESSOR_POWERED_CORES_CHANGE]        = "come online during dynamic cluster power state change",
+ };
+ 
++/* Pong has no CPU hotplug or sleep. Failed first boots are excluded for
++ * this boot only. The scheduler still indexes the full, possibly sparse DT. */
++uint32_t pong_smp_offline_mask;
++static uint32_t pong_smp_slow_mask;
++extern void pong_smp_timeout(unsigned cpu, unsigned attempt);
++extern void pong_smp_outcome(unsigned cpu, unsigned result);
++
++static bool
++pong_smp_retire(processor_t p)
++{
++	/* Serialize with the exact point that publishes PCM_ONLINE. Never
++	 * revoke a running CPU, even if the wakeup lost to the deadline. */
++	spl_t s = splsched();
++	simple_lock(&sched_available_cores_lock, LCK_GRP_NULL);
++	if (p->processor_online) {
++		simple_unlock(&sched_available_cores_lock);
++		splx(s);
++		return false;
++	}
++	processor_set_t pset = p->processor_set;
++	pset_lock(pset);
++	os_atomic_or(&pong_smp_offline_mask, 1u << p->cpu_id, release);
++	pset_update_processor_state(pset, p, PROCESSOR_OFF_LINE);
++	processor_update_offline_state_locked(p, PROCESSOR_OFFLINE_NOT_BOOTED);
++	if (p->is_recommended) {
++		bit_clear(pset->recommended_bitmask, p->cpu_id);
++		sched_processor_change_mode_locked(p, PCM_RECOMMENDED, false);
++	}
++	pset_unlock(pset);
++	simple_unlock(&sched_available_cores_lock);
++
++	simple_lock(&processor_start_state_lock, LCK_GRP_NULL);
++	p->processor_instartup = false;
++	p->processor_booted = false;
++	simple_unlock(&processor_start_state_lock);
++	splx(s);
++	thread_wakeup((event_t)&p->processor_instartup);
++	return true;
++}
++
+ void
+ processor_wait_for_start(processor_t processor, processor_start_kind_t start_kind)
+ {
++	const unsigned cpu = processor->cpu_id;
++	const bool secondary = processor != master_processor;
++	const bool first = secondary && start_kind == PROCESSOR_FIRST_BOOT;
++	if (secondary && (os_atomic_load(&pong_smp_offline_mask, acquire) & (1u << cpu))) {
++		return;
++	}
++	/* resume_cluster_powerdown repeats the check immediately. A processor
++	 * already published online can still be finishing its first reinit. */
++	if (!first && secondary && (os_atomic_load(&pong_smp_slow_mask, acquire) & (1u << cpu))) {
++		return;
++	}
++	unsigned attempt = 1;
++	bool slow = false;
++
+ 	if (!processor->processor_booted) {
+ 		panic("processor_boot() missing for cpu %d", processor->cpu_id);
+ 	}
+@@ -1054,12 +1108,37 @@
+ 	simple_lock(&processor_start_state_lock, LCK_GRP_NULL);
+ 	while (processor->processor_instartup) {
+ 		assert_wait_timeout((event_t)&processor->processor_instartup,
+-		    THREAD_UNINT, boot_timeout_extended, NSEC_PER_SEC);
++		    THREAD_UNINT, first ? 3 : boot_timeout_extended, NSEC_PER_SEC);
+ 		simple_unlock(&processor_start_state_lock);
+ 		splx(s);
+ 
+ 		wait_result_t wait_result = thread_block(THREAD_CONTINUE_NULL);
+-		if (wait_result == THREAD_TIMED_OUT) {
++		if (first && wait_result == THREAD_TIMED_OUT) {
++			s = splsched();
++			simple_lock(&processor_start_state_lock, LCK_GRP_NULL);
++			if (!processor->processor_instartup) {
++				break;
++			}
++			simple_unlock(&processor_start_state_lock);
++			splx(s);
++			/* No start/pset locks or splsched across a PSCI call. */
++			pong_smp_timeout(cpu, attempt);
++			if (attempt++ == 3) {
++				if (pong_smp_retire(processor)) {
++					pong_smp_outcome(cpu, 2);
++					return;
++				}
++				/* PCM_ONLINE won. Do not clear instartup here, the
++				 * target owns the final wakeup in processor_cpu_reinit. */
++				s = splsched();
++				simple_lock(&processor_start_state_lock, LCK_GRP_NULL);
++				slow = processor->processor_instartup;
++				if (slow) {
++					os_atomic_or(&pong_smp_slow_mask, 1u << cpu, release);
++				}
++				break;
++			}
++		} else if (wait_result == THREAD_TIMED_OUT) {
+ 			panic("cpu %d failed to %s, waited %d seconds\n",
+ 			    processor->cpu_id,
+ 			    processor_start_panic_strings[start_kind],
+@@ -1092,6 +1171,9 @@
+ 
+ 	simple_unlock(&sched_available_cores_lock);
+ 	splx(s);
++	if (first) {
++		pong_smp_outcome(cpu, slow ? 3 : 1);
++	}
+ }
+ 
+ LCK_GRP_DECLARE(processor_updown_grp, "processor_updown");
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -7233,6 +7233,8 @@
+ /*
+  * Check that all CPUs are successfully powered up in places where that's expected.
+  */
++extern uint32_t pong_smp_offline_mask;
++
+ static void
+ check_all_cpus_are_done_starting(processor_start_kind_t start_kind)
+ {
+@@ -7498,6 +7500,11 @@
+ 		goto unlock;
+ 	}
+ 
++	if (!bit_test(pcs.pcs_managed_cores, processor->cpu_id)) {
++		result = KERN_NOT_SUPPORTED;
++		goto unlock;
++	}
++
+ 	if (bit_test(pcs.pcs_requested_online_user, processor->cpu_id)) {
+ 		result = KERN_FAILURE;
+ 		goto unlock;
+@@ -7581,7 +7588,10 @@
+ 
+ 	pcs.pcs_managed_cores = pcs.pcs_effective.pcs_online_cores;
+ 
+-	assert(__builtin_popcountll(pcs.pcs_managed_cores) == machine_info.logical_cpu_max);
++	const cpumap_t absent = os_atomic_load(&pong_smp_offline_mask, acquire);
++	assert((pcs.pcs_managed_cores & absent) == 0);
++	assert(__builtin_popcountll(pcs.pcs_managed_cores | absent) == machine_info.logical_cpu_max);
++	assert(absent == processor_offline_state_map[PROCESSOR_OFFLINE_NOT_BOOTED]);
+ 
+ 	/* If CLPC tries to cluster power down before this point, it's ignored. */
+ 	pcs.pcs_requested_online_user = pcs.pcs_managed_cores;
+@@ -7600,7 +7610,7 @@
+ 		}
+ 	}
+ 
+-	pcs.pcs_required_online_system = system_required_cores;
++	pcs.pcs_required_online_system = system_required_cores & pcs.pcs_managed_cores;
+ 	pcs.pcs_effective.pcs_powerdown_recommended_cores = pcs.pcs_managed_cores;
+ 
+ 	pcs.pcs_requested = sched_compute_requested_powered_cores();
+@@ -8768,6 +8778,15 @@
+ 
+ 	spl_t s = splsched();
+ 	simple_lock(&sched_available_cores_lock, LCK_GRP_NULL);
++	/* Serialized with pong_smp_retire. A late entry cannot publish
++	 * counts, enter SMR, enable interrupts or clear SIGPdisabled. */
++	if (os_atomic_load(&pong_smp_offline_mask, acquire) & (1u << processor->cpu_id)) {
++		extern void pong_smp_late(void) __attribute__((noreturn));
++		simple_unlock(&sched_available_cores_lock);
++		splx(s);
++		pulled_thread_queue_flush(threadq);
++		pong_smp_late();
++	}
+ 	pset_lock(pset);
+ 
+ 	/* Boot CPU coming online for the first time, either at boot or after sleep */

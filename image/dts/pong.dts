@@ -1,0 +1,86 @@
+/dts-v1/;
+/*
+ * Nothing Phone (2) (pong) board description for the macOS 27.3 bring-up.
+ *
+ * The SM8475 CPUs, PSCI conduit and GICv3 window come from the SoC source (sm8475.dtsi of
+ * Emilelu/UniXNU-sm8475-common); this file adds what belongs to the board. The Apple identity comes from the
+ * OS profile's [adt] tables, the payload handoff options from board.toml [payload.adt].
+ *
+ * Read from our phone on 2026-12-20 (Android, read-only):
+ *   - System RAM: holes below 4 GiB, then 0x800000000..0x83bcfffff in three runs, then one 9 GiB run
+ *     0x840000000..0xa7fffffff (12 GB variant).
+ *   - MPIDR 0x000..0x700: cpu0-3 Cortex-A510 (MIDR 0x410fd463), cpu4-6 Cortex-A710 (0x412fd470),
+ *     cpu7 Cortex-X2 (0x412fd480).
+ *   - splash_region <0x0 0xb8000000 0x0 0x2b00000>, panel 1080x2412; the UEFI's "Display Reserved" entry is the
+ *     same range.
+ */
+/include/ "sm8475.dtsi"
+
+/ {
+	model = "Nothing Phone (2)";
+	compatible = "nothing,pong", "qcom,sm8475";
+
+	/*
+	 * The first memory node gives /chosen dram-base and dram-size (board.toml payload.dram_size must match).
+	 * As on the reference macOS port, it is the low 2 GiB window; the kernel's managed memory is the window
+	 * DarwinBoot allocates from the UEFI map (payload.adt owned_memory_size).
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* The GOP framebuffer the UEFI hands over (1080x2412, 32 bpp) and the kernel console draws on. */
+		splash_region: framebuffer@b8000000 {
+			label = "cont_splash_region";
+			reg = <0x0 0xb8000000 0x0 0x2b00000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * The SoC file marks every core "P". The A510s are the efficiency cores: the scheduler runs them as the E
+	 * cluster, the A710s and the X2 as the P cluster, as the reference port does for its A510s.
+	 */
+	cpus {
+		cpu@0 { unixnu,cluster-type = "E"; };
+		cpu@1 { unixnu,cluster-type = "E"; };
+		cpu@2 { unixnu,cluster-type = "E"; };
+		cpu@3 { unixnu,cluster-type = "E"; };
+		cpu@4 { unixnu,cluster-type = "P"; };
+		cpu@5 { unixnu,cluster-type = "P"; };
+		cpu@6 { unixnu,cluster-type = "P"; };
+		cpu@7 { unixnu,cluster-type = "P"; };
+	};
+
+	/* Descriptor for the explicit BSD hook. Absolute properties preserve
+	 * the existing arm-io window for the GIC. No mapped nub or IRQ consumer. */
+	bluetooth {
+		device_type = "bluetooth";
+		compatible = "qcom,wcn6855-bt";
+		unixnu,adt-name = "bluetooth";
+		transport-encoding = <1>;
+		transport-speed = <3200000>;
+		status = "okay";
+	};
+
+	ufshc {
+		unixnu,adt-name = "ufshc";
+		compatible = "qcom,sm8475-ufshc";
+		status = "okay";
+		pong,ufs-hc-base = /bits/ 64 <0x01d84000>;
+		pong,ufs-hc-size = /bits/ 64 <0x3000>;
+		pong,gcc-ufs-page = /bits/ 64 <0x00187000>;
+		pong,smmu-base = /bits/ 64 <0x15000000>;
+		pong,smmu-size = /bits/ 64 <0x100000>;
+		pong,smmu-stream-id = <0xe0>;
+		pong,smmu-context-banks = <78>;
+		pong,smmu-match-groups = <120>;
+		pong,ufs-spi = <265>;
+	};
+};

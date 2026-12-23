@@ -1,0 +1,380 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9850,7 +9850,7 @@
+ 		return error;
+ 	}
+ 	/*
+-	 * Value 2 marks ONLY the /Library/GPUBundles -> /System/Library/Extensions union mount with BINDM_INHERIT_DEVVP.
++	 * Read-only boot views for SIP-protected GPU bundles and the pinned BT runtime.
+ 	 */
+ 	native_bindfs_boot_mount = 2;
+ 	error = mount(p, &request, &result);
+@@ -9970,6 +9970,246 @@
+ 		native_gpu_addon_released = (int)atop_64(trunc_page_64((uint64_t)size));
+ 	}
+ 	printf("owner Data: GPU addon memory release %d\n", native_gpu_addon_released);
++}
++
++int pong_bt_install_step, pong_bt_install_rc;
++unsigned pong_bt_install_tc;
++/*
++ * Called once before PID 1 runs, with no competing userspace writers.
++ * Only the three signed, byte-pinned runtime files are eligible.  Install
++ * into a distinct versioned tree so we never restrict the owner's source
++ * files, opt-in switch, firmware or a previous version.  No path is replaced.
++ */
++#include <sys/trust_caches.h>
++#define PBT_OWNER "/private/var/root/.pong-bt"
++#define PBT_STAGE "bt3-042edd97"
++#define PBT_ROOT PBT_OWNER "/" PBT_STAGE
++#define PBT_LOOKUP (VNODE_LOOKUP_NOFOLLOW_ANY | VNODE_LOOKUP_NOCROSSMOUNT)
++#define PBT_CHUNK (64 * 1024)
++struct pbt_binary {
++	const char *source, *dest, *absolute;
++	uint32_t size;
++	uint8_t digest[32], cdhash[kTCEntryHashSize];
++};
++static const struct pbt_binary pbt_files[] = {
++	{ "bt2/sbin/BlueTool", PBT_STAGE "/sbin/BlueTool", PBT_ROOT "/sbin/BlueTool", 36048,
++	    { 0x31, 0xd8, 0x6d, 0x49, 0x9d, 0xe1, 0x34, 0x10, 0x6b, 0xd2, 0x6f, 0xbf, 0x55, 0x1d, 0x76, 0x61, 0x6f, 0xc9, 0xd7, 0xb1, 0xec, 0x4c, 0x7b, 0x03, 0xf7, 0x2a, 0x7d, 0xc4, 0xdc, 0x08, 0xc2, 0x68 },
++	    { 0xfe, 0x85, 0xbc, 0xb7, 0x60, 0x23, 0x7b, 0x23, 0xb6, 0x84, 0xb1, 0x4d, 0x69, 0x42, 0x3e, 0x93, 0xa5, 0xa5, 0xf2, 0x70 } },
++	{ "bt2/sbin/bluetoothd", PBT_STAGE "/sbin/bluetoothd", PBT_ROOT "/sbin/bluetoothd", 12457648,
++	    { 0x04, 0x2e, 0xdd, 0x97, 0xe8, 0x42, 0xc9, 0x06, 0x66, 0x4a, 0x32, 0xb1, 0x4f, 0xed, 0x05, 0x43, 0x61, 0x6e, 0x02, 0x0d, 0x6a, 0x57, 0xde, 0xe4, 0x2b, 0xfc, 0x24, 0x88, 0x33, 0x29, 0x5c, 0x06 },
++	    { 0x7e, 0x30, 0xfe, 0x6b, 0xce, 0xc8, 0x86, 0xf8, 0x5c, 0x34, 0xf1, 0x60, 0x77, 0x58, 0x90, 0x3f, 0x69, 0x14, 0x89, 0x19 } },
++	{ "bt2/lib/QcaBTType0.dylib", PBT_STAGE "/lib/QcaBTType0.dylib", PBT_ROOT "/lib/QcaBTType0.dylib", 34192,
++	    { 0x4b, 0x10, 0x4c, 0xff, 0x14, 0x45, 0xc6, 0xdb, 0x59, 0xb8, 0x5d, 0x1d, 0x81, 0x35, 0x8b, 0x4b, 0x07, 0x1f, 0x83, 0xc3, 0x8b, 0x78, 0xd4, 0x40, 0xff, 0x35, 0x30, 0xd0, 0x57, 0x2f, 0x90, 0x5b },
++	    { 0x90, 0xe9, 0x09, 0x00, 0x5a, 0x3f, 0xdf, 0xad, 0xbd, 0x7c, 0x23, 0x80, 0x51, 0xb1, 0x71, 0xa8, 0x40, 0x48, 0x59, 0x39 } },
++};
++
++/* Some filesystems don't supply va_nchildren. All required entries were
++ * already looked up individually. Count non-dot names before publishing. */
++static int
++pbt_children(vnode_t vp, int expected, uint8_t *buf)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	int rc = VNOP_OPEN(vp, FREAD, ctx);
++	if (rc) return rc;
++	off_t offset = 0;
++	int eof = 0;
++	for (unsigned tries = 0; tries < 4 && !eof && !rc; ++tries) {
++		uio_t u = uio_create(1, offset, UIO_SYSSPACE, UIO_READ);
++		if (!u) { rc = ENOMEM; break; }
++		int count = 0;
++		rc = uio_addiov(u, CAST_USER_ADDR_T(buf), PBT_CHUNK);
++		if (!rc) rc = vnode_readdir64(vp, u, VNODE_READDIR_EXTENDED, &eof, &count, ctx);
++		uint32_t filled = PBT_CHUNK - (uint32_t)uio_resid(u);
++		offset = uio_offset(u);
++		uio_free(u);
++		if (rc || filled > PBT_CHUNK) { if (!rc) rc = EIO; break; }
++		for (uint32_t at = 0; at < filled;) {
++			size_t head = offsetof(struct direntry, d_name);
++			if (filled - at <= head || at % 4 != 0) { rc = EIO; break; }
++			struct direntry *de = (struct direntry *)(buf + at);
++			if (de->d_reclen <= head || de->d_reclen > filled - at ||
++			    de->d_namlen >= de->d_reclen - head || de->d_name[de->d_namlen]) { rc = EIO; break; }
++			at += de->d_reclen;
++			if (!de->d_ino || !strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
++			if (--expected < 0) { rc = EINVAL; break; }
++		}
++	}
++	int close_err = VNOP_CLOSE(vp, FREAD, ctx);
++	if (rc || close_err) return rc ? rc : close_err;
++	return eof && expected == 0 ? 0 : EINVAL;
++}
++
++static int
++pbt_attr(vnode_t vp, uint32_t size, int count, uint32_t *flags)
++{
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_mode);
++	VATTR_WANTED(&va, va_acl);
++	VATTR_WANTED(&va, va_flags);
++	if (size) {
++		VATTR_WANTED(&va, va_data_size);
++		VATTR_WANTED(&va, va_nlink);
++	} else {
++		VATTR_WANTED(&va, va_nchildren);
++	}
++	int rc = vnode_getattr(vp, &va, vfs_context_kernel());
++	if (VATTR_IS_SUPPORTED(&va, va_acl) && va.va_acl) {
++		if (va.va_acl->acl_entrycount) rc = EACCES;
++		kauth_acl_free(va.va_acl);
++	}
++	if (rc) return rc;
++	if (!VATTR_IS_SUPPORTED(&va, va_uid) || va.va_uid ||
++	    !VATTR_IS_SUPPORTED(&va, va_mode) || (va.va_mode & 07777) != 0755 ||
++	    !VATTR_IS_SUPPORTED(&va, va_flags)) return EACCES;
++	if (size) {
++		if (!vnode_isreg(vp) || !VATTR_IS_SUPPORTED(&va, va_data_size) || va.va_data_size != size ||
++		    !VATTR_IS_SUPPORTED(&va, va_nlink) || va.va_nlink != 1) return EINVAL;
++	} else if (!vnode_isdir(vp)) {
++		return EINVAL;
++	} else if (count >= 0) {
++		if (!VATTR_IS_SUPPORTED(&va, va_nchildren)) return ENOTSUP;
++		if (va.va_nchildren != (uint64_t)count) return EINVAL;
++	}
++	*flags = va.va_flags;
++	return 0;
++}
++
++static int
++pbt_restrict(vnode_t vp, uint32_t size, int count)
++{
++	uint32_t flags;
++	int rc = pbt_attr(vp, size, count, &flags);
++	if (!rc && !(flags & SF_RESTRICTED)) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_flags, flags | SF_RESTRICTED);
++		rc = vnode_setattr(vp, &va, vfs_context_kernel());
++		if (!rc) rc = pbt_attr(vp, size, count, &flags);
++	}
++	if (!rc && !(flags & SF_RESTRICTED)) rc = EACCES;
++	return rc;
++}
++
++static int
++pbt_transfer(vnode_t src, vnode_t dst, const struct pbt_binary *file, uint8_t *buf)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	uint8_t digest[32];
++	SHA256_CTX hash;
++	SHA256_Init(&hash);
++	for (uint32_t pos = 0; pos < file->size; ) {
++		int len = (int)MIN(file->size - pos, PBT_CHUNK);
++		int left = 0;
++		int rc = vn_rdwr(UIO_READ, src, (caddr_t)buf, len, pos, UIO_SYSSPACE, 0,
++		    vfs_context_ucred(ctx), &left, vfs_context_proc(ctx));
++		if (rc || left) return rc ? rc : EIO;
++		SHA256_Update(&hash, buf, (uint32_t)len);
++		if (dst) {
++			rc = vn_rdwr(UIO_WRITE, dst, (caddr_t)buf, len, pos, UIO_SYSSPACE, IO_UNIT,
++			    vfs_context_ucred(ctx), &left, vfs_context_proc(ctx));
++			if (rc || left) return rc ? rc : EIO;
++		}
++		pos += (uint32_t)len;
++	}
++	SHA256_Final(digest, &hash);
++	return memcmp(digest, file->digest, sizeof(digest)) ? EAUTH : 0;
++}
++
++static int
++pbt_copy(vnode_t owner, const struct pbt_binary *file, uint8_t *buf)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t src = NULLVP, dst = NULLVP;
++	int rc = vnode_lookupat(file->source, PBT_LOOKUP, &src, ctx, owner);
++	if (rc) return rc;
++	uint32_t flags;
++	rc = pbt_attr(src, file->size, -1, &flags);
++	if (!rc) rc = pbt_transfer(src, NULLVP, file, buf);
++	if (!rc) rc = vnode_open(file->absolute, O_CREAT | O_EXCL | O_NOFOLLOW | FWRITE, 0600, 0, &dst, ctx);
++	if (!rc) {
++		rc = pbt_transfer(src, dst, file, buf);
++		if (!rc) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_SET(&va, va_mode, 0755);
++			rc = vnode_setattr(dst, &va, ctx);
++		}
++		if (!rc) rc = VNOP_FSYNC(dst, MNT_WAIT, ctx);
++		int err = vnode_close(dst, FWRITE, ctx);
++		if (!rc) rc = err;
++	}
++	vnode_put(src);
++	return rc;
++}
++
++static int
++pbt_install(proc_t p, user_addr_t scratch)
++{
++	static const struct {
++		const char *path, *relative;
++		int children;
++	} dirs[] = {
++		{ PBT_ROOT, PBT_STAGE, 2 },
++		{ PBT_ROOT "/sbin", PBT_STAGE "/sbin", 2 },
++		{ PBT_ROOT "/lib", PBT_STAGE "/lib", 1 }
++	};
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t owner = NULLVP, vp = NULLVP;
++	/* Static queries include the engineering module. Check every exact
++	 * CDHash before creating the protected tree, even on a warm boot. */
++	for (size_t i = 0; i < sizeof(pbt_files)/sizeof(pbt_files[0]); i++) {
++		TrustCacheQueryToken_t token = {};
++		if (query_trust_cache(kTCQueryTypeStatic, pbt_files[i].cdhash, &token) == KERN_SUCCESS)
++			pong_bt_install_tc |= 1U << i;
++	}
++	if (pong_bt_install_tc != 7) return EAUTH;
++	int rc = vnode_lookup(PBT_OWNER, VNODE_LOOKUP_NOFOLLOW_ANY, &owner, ctx);
++	if (rc) return rc;
++	uint32_t flags;
++	uint8_t *buf = kalloc_data(PBT_CHUNK, Z_WAITOK);
++	if (!buf) rc = ENOMEM;
++	for (size_t i = 0; !rc && i < sizeof(dirs)/sizeof(dirs[0]); i++) {
++		rc = vnode_lookupat(dirs[i].relative, PBT_LOOKUP, &vp, ctx, owner);
++		if (rc == ENOENT) {
++			struct mkdir_args request = {.path = scratch + 0xc00, .mode = 0755};
++			int32_t result = 0;
++			rc = copyout(dirs[i].path, request.path, strlen(dirs[i].path) + 1);
++			if (!rc) rc = mkdir(p, &request, &result);
++			if (!rc) rc = vnode_lookupat(dirs[i].relative, PBT_LOOKUP, &vp, ctx, owner);
++		}
++		if (!rc) {
++			rc = pbt_attr(vp, 0, -1, &flags);
++			vnode_put(vp);
++		}
++	}
++	for (size_t i = 0; !rc && i < sizeof(pbt_files)/sizeof(pbt_files[0]); i++) {
++		const struct pbt_binary *f = &pbt_files[i];
++		rc = vnode_lookupat(f->dest, PBT_LOOKUP, &vp, ctx, owner);
++		if (rc == ENOENT) {
++			rc = pbt_copy(owner, f, buf);
++			if (!rc) rc = vnode_lookupat(f->dest, PBT_LOOKUP, &vp, ctx, owner);
++		}
++		if (!rc) {
++			rc = pbt_attr(vp, f->size, -1, &flags);
++			if (!rc) rc = pbt_transfer(vp, NULLVP, f, buf);
++			if (!rc) rc = pbt_restrict(vp, f->size, -1);
++			vnode_put(vp);
++		}
++	}
++	for (size_t i = sizeof(dirs)/sizeof(dirs[0]); !rc && i; i--) {
++		rc = vnode_lookupat(dirs[i - 1].relative, PBT_LOOKUP, &vp, ctx, owner);
++		if (!rc) {
++			rc = pbt_attr(vp, 0, dirs[i - 1].children, &flags);
++			if (rc == ENOTSUP) rc = pbt_children(vp, dirs[i - 1].children, buf);
++			if (!rc) rc = pbt_restrict(vp, 0, -1);
++			vnode_put(vp);
++		}
++	}
++	if (buf) kfree_data(buf, PBT_CHUNK);
++	vnode_put(owner);
++	return rc;
+ }
+ 
+ static int
+@@ -10054,6 +10294,29 @@
+ #endif
+ 	if (!error) native_owner_macos_gpu_addon(p, scratch);
+ 	if (!error) native_owner_macos_addon_sbin(p, scratch);
++	/* Prepare the signed runtime before the stock launchd cache is consulted.
++	 * An install failure never delays Data startup for a retry. */
++	if (!error) {
++		extern int pong_bt_overlay_check(void);
++		extern void pong_bt_overlay_result(int);
++		int bt = pong_bt_overlay_check();
++		pong_bt_install_rc = bt;
++		if (!bt) {
++			pong_bt_install_step = 1;
++			bt = pbt_install(p, scratch);
++			if (!bt) {
++				pong_bt_install_step = 2;
++				bt = native_gpubundle_system_bind(p, scratch, PBT_ROOT "/lib", "/usr/lib", MNT_UNION);
++			}
++			if (!bt) {
++				pong_bt_install_step = 3;
++				bt = native_gpubundle_system_bind(p, scratch, PBT_ROOT "/sbin", "/usr/sbin", MNT_UNION);
++			}
++			if (!bt) pong_bt_install_step = 4;
++			pong_bt_install_rc = bt;
++			pong_bt_overlay_result(bt);
++		}
++	}
+ 	if (!error) native_owner_macos_boot_shims(p, scratch);
+ 	if (!error) native_gpu_addon_release();
+ done:
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -3926,7 +3926,7 @@
+  * pong_count_summary reads only these records (no locks, no process walk, no IPC, no waiting on a writer), so the
+  * timer can print it at interrupt level.
+  */
+-#define PONG_COUNT_NAMES        20
++#define PONG_COUNT_NAMES        22
+ #define PONG_HEALTH_WORDS       28
+ #define PONG_HEALTH_SAMPLES     6
+ #define PONG_HEALTH_MAGIC       0x31484e4f50ULL /* "PONH1" */
+@@ -3939,7 +3939,7 @@
+ 	"WindowServer", "loginwindow", "Setup Assistant", "Language Chooser", "mdmclient", "unixnu-absentd",
+ 	"digest-service", "pong-health", "timed", "opendirectoryd", "SecurityAgent", "authd",
+ 	"UserEventAgent", "Dock", "logd", "backboardd", "smd", "backgroundtaskma", /* backgroundtaskmanagementd */
+-	"ManagedClient", "runningboardd",
++	"ManagedClient", "runningboardd", "bluetoothd", "BlueTool",
+ };
+ static const char *const pong_line_keys[PONG_LINE_KEYS] = { "WindowServer", "loginwindow", "pong-health" };
+ 
+@@ -4447,10 +4447,71 @@
+ 	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
+ }
+ 
++/* Keep even pre-logd failures. No strings, arguments or radio contents saved. */
++extern unsigned pong_bt_install_tc;
++extern int pong_bt_install_step, pong_bt_install_rc;
++static uint32_t pbt_lc[2], pbt_removed[2];
++
++static const char *
++pbt_match(const char *s, uint32_t n, const char *text)
++{
++	uint32_t len = (uint32_t)strlen(text);
++	for (uint32_t i = 0; i + len <= n; ++i)
++		if (s[i] == text[0] && !memcmp(s + i, text, len)) return s + i + len;
++	return NULL;
++}
++
++static void
++pbt_message(const char *s, uint32_t n)
++{
++	if (n < 16) return;
++	const char *p = pbt_match(s, n, "Violation (enforcing), error info: ");
++	if (!p && !pbt_match(s, n, "consistent failure")) return;
++	int i = pbt_match(s, n, "bluetoothd") ? 0 : pbt_match(s, n, "BlueTool") ? 1 : -1;
++	if (i == -1) return;
++	if (!p) {
++		os_atomic_inc(&pbt_removed[i], relaxed);
++		return;
++	}
++	uint32_t tuple = 0;
++	for (unsigned k = 0; k < 4; k++) {
++		if (s + n - p < 2 || *p++ != "cpme"[k] || *p++ != '[') return;
++		unsigned value = 0;
++		if (p == s + n || *p < '0' || *p > '9') return;
++		while (p < s + n && *p >= '0' && *p <= '9') {
++			value = value * 10 + (unsigned)(*p++ - '0');
++			if (value > 255) return;
++		}
++		if (p == s + n || *p++ != ']') return;
++		tuple = (tuple << 8) | value;
++	}
++	os_atomic_store(&pbt_lc[i], tuple, relaxed);
++}
++
++static int
++sysctl_pong_bt_launch SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
++	char line[384];
++	const struct pong_count *a = &pong_counts[PONG_COUNT_NAMES - 2], *b = a + 1;
++	snprintf(line, sizeof(line), "install=%d rc=%d tc=%u btExec=%u btFirstMs=%u btExit=%u btReason=%u/%llu btLC=%08x btRemoved=%u "
++	    "toolExec=%u toolFirstMs=%u toolExit=%u toolReason=%u/%llu toolLC=%08x toolRemoved=%u",
++	    pong_bt_install_step, pong_bt_install_rc, pong_bt_install_tc,
++	    a->execs, a->first_exec_ms, a->exits, a->last_ns, a->last_code,
++	    os_atomic_load(&pbt_lc[0], relaxed), os_atomic_load(&pbt_removed[0], relaxed),
++	    b->execs, b->first_exec_ms, b->exits, b->last_ns, b->last_code,
++	    os_atomic_load(&pbt_lc[1], relaxed), os_atomic_load(&pbt_removed[1], relaxed));
++	return SYSCTL_OUT(req, line, strlen(line) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_bt_launch, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_bt_launch, "A", "Bluetooth runtime, launch and exit diagnostics");
++
+ /* One console line (without its newline, at most the caller's buffer), from pong-ramlog's console hook. */
+ void
+ pong_count_console_line(const char *s, uint32_t len)
+ {
++	pbt_message(s, len);
+ 	for (int k = 0; k < PONG_LINE_KEYS; k++) {
+ 		const char *key = pong_line_keys[k];
+ 		uint32_t klen = (uint32_t)strlen(key);

@@ -1,0 +1,194 @@
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -302,6 +302,12 @@
+ static uint64_t pong_freq, pong_wdt_armed, pong_wdt_span, pong_wdt_last;
+ static bool pong_wdt_on, pong_wdt_noted, pong_panic_reset_ran, pong_dload_cleared, pong_pet_error;
+ static uint64_t pong_last_out, pong_quiet;
++/* pong-systrace=<max pid>: BSD syscalls and Mach traps of pids 1..max into the RAM copies only (not the console), on
++ * entry (">") and return ("<"), at most pong-systrace-lines lines (default 50000; the rings keep the newest).
++ * Hooks in bsd/dev/arm/systemcalls.c and osfmk/arm64/bsd_arm64.c (UniXNU-pong pong-systrace.patch). */
++extern uint32_t pong_systrace_max;
++uint32_t pong_systrace_max;
++static uint32_t pong_systrace_left;
+ static timer_call_data_t pong_tick_call;
+ 
+ static inline uint64_t
+@@ -570,6 +576,14 @@
+ 	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
+ 		pong_quiet = quiet * pong_freq;
+ 	}
++	uint64_t st = 0, st_lines = 50000;
++	if (PE_parse_boot_argn("pong-systrace", &st, sizeof(st)) && st != 0 && pong_ro_rings != 0) {
++		(void)PE_parse_boot_argn("pong-systrace-lines", &st_lines, sizeof(st_lines));
++		pong_systrace_left = (uint32_t)st_lines;
++		pong_systrace_max = (uint32_t)st;
++		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
++		pong_note(line);
++	}
+ 	pong_last_out = pong_cnt();
+ }
+ 
+@@ -627,6 +641,39 @@
+ 	pong_warm_reset("panic");
+ }
+ 
++void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
++    uint64_t ret, const char *path);
++
++/* One trace line: "sc <ms> <pid> ><code> name(a0, a1, a2) path" or "sc <ms> <pid> <<code> name err <a0> rv <ret>".
++ * BSD syscalls have code >= 0, Mach traps the negative trap number. Interrupts off around the ring write (cpus=1). */
++void
++pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
++    uint64_t ret, const char *path)
++{
++	char line[224];
++	uint64_t ms = (pong_freq >= 1000) ? pong_cnt() / (pong_freq / 1000) : 0;
++	boolean_t istate;
++
++	if (pong_systrace_left == 0) {
++		return;
++	}
++	if (phase == '>') {
++		snprintf(line, sizeof(line), "sc %llu %d >%d %s(%#llx, %#llx, %#llx)%s%s\n", ms, pid, code, name != NULL ? name : "",
++		    a0, a1, a2, (path != NULL && path[0] != '\0') ? " " : "", path != NULL ? path : "");
++	} else {
++		snprintf(line, sizeof(line), "sc %llu %d <%d %s err %llu rv %#llx\n", ms, pid, code, name != NULL ? name : "", a0, ret);
++	}
++	istate = ml_set_interrupts_enabled(FALSE);
++	if (pong_systrace_left != 0) {
++		pong_systrace_left--;
++		pong_note(line);
++		if (pong_systrace_left == 0) {
++			pong_note("sc: pong-systrace line budget used up\n");
++		}
++	}
++	(void)ml_set_interrupts_enabled(istate);
++}
++
+ static inline void
+ pong_ramlog_putc(char c)
+ {
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -32,6 +32,12 @@
+ 
+ #include <security/audit/audit.h>
+ 
++/* pong (UniXNU-pong pong-systrace.patch): syscall trace into the RAM log, osfmk/console/serial_console.c. */
++extern uint32_t pong_systrace_max;
++extern void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
++    uint64_t ret, const char *path);
++extern const char *syscallnames[];
++
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+ #endif
+@@ -149,6 +155,7 @@
+ 	}
+ #endif
+ 	pid = proc_pid(proc);
++	bool pong_trace = __improbable(pong_systrace_max != 0) && pid > 0 && (uint32_t)pid <= pong_systrace_max;
+ 
+ #ifdef CONFIG_IOCOUNT_TRACE
+ 	uthread->uu_iocount = 0;
+@@ -176,10 +183,59 @@
+ 		}
+ 	}
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
++
++	if (pong_trace) {
++		char pong_path[96];
++		user_addr_t pong_pa = 0;
++		size_t pong_len = 0;
++
++		pong_path[0] = '\0';
++		switch (syscode) {
++		case SYS_open: case SYS_unlink: case SYS_chdir: case SYS_access: case SYS_readlink: case SYS_execve:
++		case SYS_mkdir: case SYS_getattrlist: case SYS_stat64: case SYS_lstat64: case SYS_statfs64: case SYS_open_nocancel:
++		case SYS_sysctlbyname:
++			pong_pa = (user_addr_t)uthread->uu_arg[0];
++			break;
++		case SYS_sysctl: {
++			/* The MIB, and for sysctl.name2oid ({0, 3}, what sysctlbyname uses) the name being looked up. */
++			int pong_mib[4] = { 0, 0, 0, 0 };
++			uint64_t pong_n = uthread->uu_arg[1] < 4 ? uthread->uu_arg[1] : 4;
++
++			if (pong_n != 0 && copyin((user_addr_t)uthread->uu_arg[0], pong_mib, (size_t)pong_n * sizeof(int)) == 0) {
++				int pong_used = snprintf(pong_path, sizeof(pong_path), "mib %d.%d.%d.%d n%llu", pong_mib[0], pong_mib[1],
++				    pong_mib[2], pong_mib[3], uthread->uu_arg[1]);
+ 
++				if (pong_mib[0] == 0 && pong_mib[1] == 3 && uthread->uu_arg[4] != 0 && pong_used > 0 &&
++				    (size_t)pong_used + 2 < sizeof(pong_path)) {
++					pong_path[pong_used] = ' ';
++					if (copyinstr((user_addr_t)uthread->uu_arg[4], pong_path + pong_used + 1,
++					    sizeof(pong_path) - (size_t)pong_used - 1, &pong_len) == EFAULT) {
++						pong_path[pong_used] = '\0';
++					}
++				}
++			}
++			break;
++		}
++		case SYS_posix_spawn: case SYS_openat: case SYS_openat_nocancel: case SYS_faccessat: case SYS_fstatat64:
++		case SYS_readlinkat:
++			pong_pa = (user_addr_t)uthread->uu_arg[1];
++			break;
++		default:
++			break;
++		}
++		if (pong_pa != 0 && copyinstr(pong_pa, pong_path, sizeof(pong_path), &pong_len) == EFAULT) {
++			pong_path[0] = '\0';
++		}
++		pong_path[sizeof(pong_path) - 1] = '\0';
++		pong_systrace_log(pid, code, '>', syscallnames[syscode], uthread->uu_arg[0], uthread->uu_arg[1],
++		    uthread->uu_arg[2], 0, pong_path);
++	}
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	if (pong_trace) {
++		pong_systrace_log(pid, code, '<', syscallnames[syscode], (uint64_t)error, 0, 0, (uint64_t)uthread->uu_rval[0], NULL);
++	}
+ 
+ #if CONFIG_MACF
+ skip_syscall:
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -55,6 +55,11 @@
+ 
+ #if CONFIG_MACF
+ #include <security/mac_mach_internal.h>
++
++/* pong (UniXNU-pong pong-systrace.patch): Mach trap trace into the RAM log, osfmk/console/serial_console.c. */
++extern uint32_t pong_systrace_max;
++extern void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
++    uint64_t ret, const char *path);
+ #endif
+ 
+ extern void throttle_lowpri_io(int);
+@@ -209,6 +214,8 @@
+ 	int call_number = get_saved_state_svc_number(state);
+ 	int64_t exc_code;
+ 	int argc;
++	bool pong_trace = false;
++	int pong_pid = 0;
+ 
+ 	struct uthread *ut = get_bsdthread_info(current_thread());
+ 	uthread_reset_proc_refcount(ut);
+@@ -295,7 +302,17 @@
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
+ 
++	if (__improbable(pong_systrace_max != 0)) {
++		pong_pid = task_pid(current_task());
++		pong_trace = pong_pid > 0 && (uint32_t)pong_pid <= pong_systrace_max;
++	}
++	if (pong_trace) {
++		pong_systrace_log(pong_pid, -call_number, '>', NULL, (uint64_t)args.arg1, (uint64_t)args.arg2, (uint64_t)args.arg3, 0, NULL);
++	}
+ 	retval = mach_call(&args);
++	if (pong_trace) {
++		pong_systrace_log(pong_pid, -call_number, '<', NULL, 0, 0, 0, (uint64_t)retval, NULL);
++	}
+ 
+ skip_machcall:
+ 

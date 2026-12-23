@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/sysctl.h>
+#include <sys/kauth.h>
+#include <sys/errno.h>
+
+extern int pong_panel_get(int);
+extern int pong_panel_request(int,int);
+extern bool pong_usb_active(void);
+
+static int
+sysctl_pong_panel SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = pong_panel_get(arg2);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value && !pong_usb_active()) return ENOTCONN;
+    // Every request is asynchronous. The panel worker gets the display
+    // back on firmware GOP by itself before it sleeps (pong_dpu_hold).
+    return pong_panel_request(arg2,value);
+}
+#define PANEL_CTL(name,i,access,help) \
+    SYSCTL_PROC(_kern, OID_AUTO, name, CTLTYPE_INT | CTLFLAG_##access | CTLFLAG_LOCKED, \
+                NULL, i, sysctl_pong_panel, "I", help)
+PANEL_CTL(pong_panel,0,RW,"0 disable and wake, 1 survey, 2 awake, 3 follow display PM, 4 ten-second blank test");
+PANEL_CTL(pong_brightness,1,RW,"NT37705 requested DBV 10..2048, zero before first request");
+PANEL_CTL(pong_panel_ui,2,RW,"1 publish brightness services and accept slider, 0 ignore slider");
+PANEL_CTL(pong_powerkey,3,RW,"PMK8350 0 stop, 1 observe, 2 short press sleeps or wakes the display");
+PANEL_CTL(pong_panel_state,4,RD,"0 disabled, 1 surveyed, 2 awake, 3 sleeping, 4 transition, -1 stopped");
+PANEL_CTL(pong_panel_dbv,5,RD,"Last completed DCS 51, zero if none");
+PANEL_CTL(pong_panel_skips,6,RD,"Swaps retired while blank without GOP copy");
+PANEL_CTL(pong_panel_calls,7,RD,"Native brightness requests accepted");
+PANEL_CTL(pong_powerkey_state,8,RD,"0 disabled, 1 up, 2 down, -1 fault");
+PANEL_CTL(pong_powerkey_presses,9,RD,"Debounced presses");
+PANEL_CTL(pong_panel_ui_ready,10,RD,"0 unpublished, 1 both services published, -1 failed");
+PANEL_CTL(pong_panel_dark,11,RD,"Legacy display PM or validated blank");
+PANEL_CTL(pong_panel_activity,12,RD,"Successful HID activity updates from contact or key wake");
+PANEL_CTL(pong_panel_activity_errors,13,RD,"Failed IOHIDSystem activity updates");
+PANEL_CTL(pong_panel_key_blank,14,RD,"Panel held dark by the key until macOS display PM takes over");
+PANEL_CTL(pong_volkeys,15,RW,"Volume 0 off, 1 observe, 2 Consumer HID pulses");
+PANEL_CTL(pong_volkeys_state,16,RD,"Volume 0 off or arming, 1 up, 2 louder, 3 quieter, 4 both, -1 stopped");
+PANEL_CTL(pong_volkeys_plus,17,RD,"Volume increase presses");
+PANEL_CTL(pong_volkeys_minus,18,RD,"Volume decrease presses");
+PANEL_CTL(pong_powerkey_press,19,RW,"Simulate one key press of 40..3000 ms, needs pong_powerkey 1 or 2");
+PANEL_CTL(pong_powerkey_idles,20,RD,"Short presses that asked macOS to sleep the display");
+PANEL_CTL(pong_powerkey_longs,21,RD,"Long presses ignored");
+PANEL_CTL(pong_powerkey_fallbacks,22,RD,"macOS kept the display on, panel-only sleep, session not locked");
+PANEL_CTL(pong_powerkey_waketaps,23,RD,"Right Shift taps sent to wake a sleeping display");
+PANEL_CTL(pong_touch_ignored,24,RD,"Contacts on a dark panel, used only to wake it");
+PANEL_CTL(pong_panel_hold_ms,25,RD,"Milliseconds from dark to the copied path before the last sleep");
+PANEL_CTL(pong_panel_hold_fails,26,RD,"Zero-copy did not let go in time, panel stayed lit");

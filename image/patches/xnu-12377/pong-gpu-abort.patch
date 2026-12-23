@@ -1,0 +1,32 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -617,11 +617,29 @@
+ 		bool matched = (esr & 64) ?
+ 		    (pc == (uintptr_t)pong_touch_str32_insn || pc == (uintptr_t)pong_touch_str64_insn) :
+ 		    (pc == (uintptr_t)pong_touch_ldr32_insn || pc == (uintptr_t)pong_touch_ldr64_insn);
+ 		if (matched && far == saved_state64(state)->x[0]) {
+ 			add_saved_state_pc(state, 8);
+ 			return;
+ 		}
+ 	}
++
++	/* Pong GPU one-shot, analogous to ml_memory_probe below. Only a synchronous
++	 * same-EL data abort, valid FAR equal to the I/O operand, external abort
++	 * outside a walk and the labeled instruction with matching direction.
++	 * Each handler returns an error without retrying or consuming load data. */
++	if (source == PLAT_ERR_SRC_SYNC && (esr & 0xfe0007bfULL) == 0x96000010ULL) {
++		extern const char pong_gpu_ldr32_insn[], pong_gpu_ldr64_insn[];
++		extern const char pong_gpu_str32_insn[], pong_gpu_str64_insn[], pong_gpu_str8_insn[];
++		uintptr_t pc = get_saved_state_pc(state);
++		bool matched = (esr & 64) ?
++		    (pc == (uintptr_t)pong_gpu_str32_insn ||
++		    pc == (uintptr_t)pong_gpu_str64_insn || pc == (uintptr_t)pong_gpu_str8_insn) :
++		    (pc == (uintptr_t)pong_gpu_ldr32_insn || pc == (uintptr_t)pong_gpu_ldr64_insn);
++		if (matched && far == saved_state64(state)->x[0]) {
++			add_saved_state_pc(state, 8);
++			return;
++		}
++	}
+ 
+ 	/*
+ 	 * A probe of memory that may not be the kernel's (ml_memory_probe): only a synchronous external abort

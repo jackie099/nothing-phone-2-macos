@@ -1,0 +1,468 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++extern void pong_ramlog_init(void); /* osfmk/console/serial_console.c (UniXNU-pong pong-ramlog.patch) */
+ /*
+  * Copyright (c) 2007-2024 Apple Inc. All rights reserved.
+  *
+@@ -584,6 +585,7 @@
+ 	boot_progress_stage("arm_vm_init enter");
+ 	arm_vm_init(xmaxmem, args);
+ 	boot_progress_stage("arm_vm_init returned");
++	pong_ramlog_init(); /* pong (UniXNU-pong): console copies in RAM, Gunyah watchdog, from the boot-args */
+ 
+ 	if (debug_boot_arg) {
+ 		patch_low_glo();
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -240,8 +240,409 @@
+ 	}
+ 
+ 	return idx;
++}
++
++#if __arm64__
++/*
++ * pong (UniXNU-pong pong-ramlog.patch): unattended boot debugging on the Nothing Phone (2), all off unless the
++ * boot-args below are set.
++ *
++ * Console copies in RAM: every byte _cnputc sees (minus '\r'), plus pong's own notes.
++ *  - pong-ramlog=0xa7605000: one Linux persistent_ram ring ("DBGC" header) in Nothing's 32 KiB bootloader-log
++ *    buffer, which Qualcomm crash-dump mode exports as md_UEFI_LOG.
++ *  - pong-ramoops=0x85200000: Android's ramoops console zone (+0) and pmsg zone (+2 MiB). Each zone gets a valid
++ *    persistent_ram header (start 0, size = the whole data area), so Android's next boot shows the data areas as
++ *    /sys/fs/pstore/console-ramoops-0 and pmsg-ramoops-0. Each data area holds PONG_RO_COPIES rings
++ *    (32-byte header "PNG2", index, next, used and their complements; data XORed with pong_mask()),
++ *    so DRAM decay across a cold reset is outvoted bit by bit on the Mac (tools/pong-xnu-log.py).
++ * pong-dload-off=1: clear Qualcomm download mode at init (TCSR dload bits through the SCM IO calls, as Linux qcom_scm
++ *    does at probe), so neither a reset nor a watchdog bite stops in crash-dump mode, whose minidumps are encrypted
++ *    here (2026-12-20: a DBGC ring XNU wrote into md_UEFI_LOG came back as random bytes).
++ * pong-wdt=<s>: arm Gunyah's watchdog for this VM (bark 30 s, bite 32 s: u16 milliseconds, Gunyah's limit). Pets: from
++ *    console output (at most once a second) until the timer below runs, then from the timer, until <s> seconds
++ *    after arming; at <s> the timer warm-resets. A bite therefore means timer interrupts stopped (a hard hang).
++ * pong-quiet=<s>: once timers run (STARTUP EARLY_BOOT), warm-reset after <s> seconds without console output.
++ * pong-panic-reset=<s>: after a panic, wait <s> seconds (screen readable), then warm-reset.
++ * Warm reset = PSCI SYSTEM_RESET, then SYSTEM_RESET2 (warm): DRAM is kept, so the copies come back without decay
++ *    (a crash-dump + Sahara hard reset flipped ~9% of the bits, mostly 1 -> 0). If both return, pets stop.
++ */
++#include <kern/misc_protos.h> /* snprintf */
++#include <kern/timer_call.h>
++#include <kern/clock.h>
++
++void pong_ramlog_init(void);
++void pong_panic_reset(void);
++
++#define PONG_PRAM_SIG           0x43474244u     /* Linux PERSISTENT_RAM_SIG ("DBGC") */
++#define PONG_RING_MAGIC         0x32474e50u     /* "PNG2": scrambled data, header with complements */
++#define PONG_PRAM_HDR           12u             /* persistent_ram header: sig, start, size */
++#define PONG_RING_HDR           32u             /* magic, index, next, used, then their complements */
++#define PONG_MD_PADDR           0xa7605000ULL   /* md_UEFI_LOG */
++#define PONG_MD_SIZE            0x8000u
++#define PONG_RO_PADDR           0x85200000ULL   /* Android ramoops (Nothing's cape-alk overlay): console, then pmsg */
++#define PONG_RO_ZONE            0x200000u
++#define PONG_RO_ZONES           2u
++#define PONG_RO_COPIES          8u
++#define PONG_GH_WDT_CONTROL     0x86000005ULL
++#define PONG_GH_WDT_PET         0x86000007ULL
++#define PONG_GH_WDT_SET_TIME    0x86000008ULL
++#define PONG_PSCI_FEATURES      0x8400000aULL
++#define PONG_PSCI_SYSTEM_RESET  0x84000009ULL
++#define PONG_PSCI_SYSTEM_RESET2 0xc4000012ULL
++#define PONG_SCM_IO_READ        0xc2000501ULL   /* SIP fast SMC64, svc 5 (IO), cmd 1 */
++#define PONG_SCM_IO_WRITE       0xc2000502ULL
++#define PONG_TCSR_DLOAD         0x1fd3000ULL    /* sm8450: qcom,dload-mode = <&tcsr 0x13000> */
++#define PONG_DLOAD_MASK         0x30u
++
++static volatile uint32_t *pong_md_hdr;
++static volatile uint8_t *pong_md_data;
++static uint32_t pong_md_cap, pong_md_next, pong_md_used;
++static volatile uint8_t *pong_ro_ring[PONG_RO_ZONES * PONG_RO_COPIES];
++static uint32_t pong_ro_rings, pong_ro_cap, pong_ro_next, pong_ro_used;
++static uint64_t pong_freq, pong_wdt_armed, pong_wdt_span, pong_wdt_last;
++static bool pong_wdt_on, pong_wdt_noted, pong_panic_reset_ran, pong_dload_cleared, pong_pet_error;
++static uint64_t pong_last_out, pong_quiet;
++static timer_call_data_t pong_tick_call;
++
++static inline uint64_t
++pong_cnt(void)
++{
++	__builtin_arm_isb(0xf);
++	return __builtin_arm_rsr64("CNTVCT_EL0");
++}
++
++static uint64_t
++pong_smc(uint64_t fid, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t *r1)
++{
++	const bool scm = fid == PONG_SCM_IO_READ || fid == PONG_SCM_IO_WRITE;
++	uint64_t op = fid, session = 0;
++
++	for (unsigned int attempt = 0;; attempt++) {
++		register uint64_t x0 __asm__("x0") = op;
++		register uint64_t x1 __asm__("x1") = a1;
++		register uint64_t x2 __asm__("x2") = a2;
++		register uint64_t x3 __asm__("x3") = a3;
++		register uint64_t x4 __asm__("x4") = 0;
++		register uint64_t x5 __asm__("x5") = 0;
++		register uint64_t x6 __asm__("x6") = session;
++		register uint64_t x7 __asm__("x7") = 0;
++		__asm__ volatile ("smc #0"
++		    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
++		    :
++		    : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++		if (!scm || x0 != 1 || attempt == 16) {
++			if (r1 != NULL) {
++				*r1 = x1;
++			}
++			return x0;
++		}
++		/* QCOM_SCM_INTERRUPTED: resume (x0 = 1) with the original arguments and the returned session (x6). */
++		op = 1;
++		session = x6;
++	}
++}
++
++/* Map [paddr, paddr + size) as device memory (16 KiB pages: map the enclosing pages) and evict any line a
++ * cacheable alias (UEFI's write-back mapping of its log buffer) may still hold over it. */
++static volatile uint8_t *
++pong_map(uint64_t paddr, uint32_t size)
++{
++	uint64_t base = trunc_page_64(paddr);
++	uint64_t end = round_page_64(paddr + size);
++	vm_offset_t va = ml_io_map((vm_offset_t)base, (vm_size_t)(end - base));
++	if (va == 0) {
++		return NULL;
++	}
++	volatile uint8_t *p = (volatile uint8_t *)(va + (paddr - base));
++	for (uint32_t off = 0; off < size; off += 64) {
++		__asm__ volatile ("dc civac, %0" : : "r"(p + off) : "memory");
++	}
++	__builtin_arm_dsb(0xf);
++	return p;
++}
++
++/* Per ring and offset XOR mask. A cold reset flips ~18% of the 1 bits to 0 (0 -> 1 ~0.5%), and identical copies
++ * decay alike (data-dependent retention), so each ring stores the text under its own mask: every bit is then a 0 in
++ * about half of the rings, and the patterns differ. tools/pong-xnu-log.py computes the same mask. */
++static inline uint8_t
++pong_mask(uint32_t ring, uint32_t at)
++{
++	uint32_t h = at * 0x9e3779b1u + ring * 0x7f4a7c15u + 0x6a09e667u;
++	h ^= h >> 16;
++	h *= 0x85ebca6bu;
++	h ^= h >> 13;
++	h *= 0xc2b2ae35u;
++	h ^= h >> 16;
++	return (uint8_t)h;
++}
++
++static inline void
++pong_ring_hdr(volatile uint32_t *rh, uint32_t next, uint32_t used)
++{
++	rh[2] = next;
++	rh[3] = used;
++	rh[6] = ~next;
++	rh[7] = ~used;
++}
++
++static void
++pong_raw_putc(char c)
++{
++	if (c == '\r') {
++		return;
++	}
++	if (pong_md_hdr != NULL) {
++		pong_md_data[pong_md_next] = (uint8_t)c;
++		pong_md_next = (pong_md_next + 1 == pong_md_cap) ? 0 : pong_md_next + 1;
++		if (pong_md_used < pong_md_cap) {
++			pong_md_used++;
++		}
++		pong_md_hdr[1] = pong_md_next;
++		pong_md_hdr[2] = pong_md_used;
++	}
++	if (pong_ro_rings != 0) {
++		uint32_t at = pong_ro_next;
++		pong_ro_next = (at + 1 == pong_ro_cap) ? 0 : at + 1;
++		if (pong_ro_used < pong_ro_cap) {
++			pong_ro_used++;
++		}
++		for (uint32_t i = 0; i < pong_ro_rings; i++) {
++			volatile uint8_t *r = pong_ro_ring[i];
++			r[PONG_RING_HDR + at] = (uint8_t)c ^ pong_mask(i, at);
++			pong_ring_hdr((volatile uint32_t *)(uintptr_t)r, pong_ro_next, pong_ro_used);
++		}
++	}
++}
++
++/* pong's own lines: into the RAM copies only (not through the console, so safe from any context). */
++/* noinline: clang otherwise unrolls short constant notes into immediates (bigger code, strings gone). */
++__attribute__((noinline)) static void
++pong_note(const char *s)
++{
++	while (*s != '\0') {
++		pong_raw_putc(*s++);
++	}
++}
++
++static void
++pong_wdt_pet(void)
++{
++	uint64_t now = pong_cnt();
++	if (now - pong_wdt_last < pong_freq) {
++		return;
++	}
++	if (now - pong_wdt_armed >= pong_wdt_span) {
++		pong_wdt_on = false;
++		if (!pong_wdt_noted) {
++			pong_wdt_noted = true;
++			pong_note("\npong: pong-wdt deadline: no more pets, bite in 32 s\n");
++		}
++		return;
++	}
++	pong_wdt_last = now;
++	if ((uint32_t)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL) != 0 && !pong_pet_error) {
++		pong_pet_error = true;
++		pong_note("\npong: watchdog PET failed\n");
++	}
++}
++
++static void
++pong_dload_off(void)
++{
++	uint64_t r, val = 0;
++	char line[160];
++
++	if (pong_dload_cleared) {
++		return;
++	}
++	pong_dload_cleared = true;
++	r = pong_smc(PONG_SCM_IO_READ, 1, PONG_TCSR_DLOAD, 0, &val);
++	snprintf(line, sizeof(line), "pong: TCSR dload read %#llx value %#llx\n", r, val);
++	pong_note(line);
++	if (r == 0 && ((uint32_t)val & PONG_DLOAD_MASK) != 0) {
++		r = pong_smc(PONG_SCM_IO_WRITE, 2, PONG_TCSR_DLOAD, (uint32_t)val & ~PONG_DLOAD_MASK, NULL);
++		snprintf(line, sizeof(line), "pong: TCSR dload write %#llx\n", r);
++		pong_note(line);
++		if (r == 0) {
++			r = pong_smc(PONG_SCM_IO_READ, 1, PONG_TCSR_DLOAD, 0, &val);
++			snprintf(line, sizeof(line), "pong: TCSR dload readback %#llx value %#llx\n", r, val);
++			pong_note(line);
++		}
++	}
++}
++
++static void
++pong_warm_reset(const char *why)
++{
++	uint64_t r;
++	char line[200];
++
++	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
++	pong_note(line);
++	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
++	if ((int32_t)r >= 0) {
++		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
++		__builtin_arm_dsb(0xf);
++		r = pong_smc(PONG_PSCI_SYSTEM_RESET2, 0, 0, 0, NULL);
++		snprintf(line, sizeof(line), "pong: SYSTEM_RESET2 returned %#llx\n", r);
++	} else {
++		snprintf(line, sizeof(line), "pong: PSCI_FEATURES(SYSTEM_RESET2) %#llx: not supported\n", r);
++	}
++	pong_note(line);
++	pong_note("pong: PSCI SYSTEM_RESET\n");
++	__builtin_arm_dsb(0xf);
++	r = pong_smc(PONG_PSCI_SYSTEM_RESET, 0, 0, 0, NULL);
++	snprintf(line, sizeof(line), "pong: SYSTEM_RESET returned %#llx; pets stop, the watchdog bites\n", r);
++	pong_note(line);
++	pong_wdt_on = false;
++	pong_quiet = 0;
++}
++
++void
++pong_ramlog_init(void)
++{
++	uint64_t paddr = 0, wdt = 0, r_set = ~0ULL, r_on = ~0ULL;
++	char line[200];
++
++	pong_freq = __builtin_arm_rsr64("CNTFRQ_EL0");
++	if (PE_parse_boot_argn("pong-wdt", &wdt, sizeof(wdt)) && wdt != 0 && pong_freq != 0) {
++		r_set = (uint32_t)pong_smc(PONG_GH_WDT_SET_TIME, 30000, 32000, 0, NULL);
++		r_on = (r_set == 0) ? (uint32_t)pong_smc(PONG_GH_WDT_CONTROL, 3, 0, 0, NULL) : ~0ULL;
++		if (r_set == 0 && r_on == 0) {
++			pong_wdt_armed = pong_wdt_last = pong_cnt();
++			pong_wdt_span = wdt * pong_freq;
++			pong_wdt_on = true;
++		}
++	}
++	if (PE_parse_boot_argn("pong-ramlog", &paddr, sizeof(paddr)) && paddr == PONG_MD_PADDR) {
++		volatile uint8_t *p = pong_map(PONG_MD_PADDR, PONG_MD_SIZE);
++		if (p != NULL) {
++			volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)p;
++			pong_md_data = p + PONG_PRAM_HDR;
++			pong_md_cap = PONG_MD_SIZE - PONG_PRAM_HDR;
++			h[1] = 0;
++			h[2] = 0;
++			h[0] = PONG_PRAM_SIG;
++			pong_md_hdr = h;
++		}
++	}
++	paddr = 0;
++	if (PE_parse_boot_argn("pong-ramoops", &paddr, sizeof(paddr)) && paddr == PONG_RO_PADDR) {
++		volatile uint8_t *p = pong_map(PONG_RO_PADDR, PONG_RO_ZONE * PONG_RO_ZONES);
++		if (p != NULL) {
++			const uint32_t area = PONG_RO_ZONE - PONG_PRAM_HDR;            /* persistent_ram data area */
++			const uint32_t copy = (area / PONG_RO_COPIES) & ~15u;          /* one ring with its header */
++			pong_ro_cap = copy - PONG_RING_HDR;
++			for (uint32_t z = 0; z < PONG_RO_ZONES; z++) {
++				volatile uint8_t *zone = p + z * PONG_RO_ZONE;
++				for (uint32_t c = 0; c < PONG_RO_COPIES; c++) {
++					volatile uint32_t *rh = (volatile uint32_t *)(uintptr_t)(zone + PONG_PRAM_HDR + c * copy);
++					rh[0] = PONG_RING_MAGIC;
++					rh[1] = z * PONG_RO_COPIES + c;
++					rh[4] = ~PONG_RING_MAGIC;
++					rh[5] = ~(z * PONG_RO_COPIES + c);
++					pong_ring_hdr(rh, 0, 0);
++				}
++				volatile uint32_t *ph = (volatile uint32_t *)(uintptr_t)zone;
++				ph[1] = 0;
++				ph[2] = area;
++				ph[0] = PONG_PRAM_SIG;
++			}
++			for (uint32_t z = 0; z < PONG_RO_ZONES; z++) {
++				for (uint32_t c = 0; c < PONG_RO_COPIES; c++) {
++					pong_ro_ring[pong_ro_rings++] = p + z * PONG_RO_ZONE + PONG_PRAM_HDR + c * copy;
++				}
++			}
++		}
++	}
++	snprintf(line, sizeof(line), "pong: ramlog md_UEFI_LOG %s, ramoops %u rings of %u bytes; counter %llu at %llu Hz\n",
++	    pong_md_hdr != NULL ? "on" : "off", pong_ro_rings, pong_ro_cap, pong_cnt(), pong_freq);
++	pong_note(line);
++	if (wdt != 0) {
++		snprintf(line, sizeof(line), "pong: Gunyah watchdog bark 30 s bite 32 s: set_time %#llx control %#llx; pets for %llu s\n",
++		    r_set, r_on, pong_wdt_on ? wdt : 0);
++		pong_note(line);
++	}
++	uint64_t dload = 0, quiet = 0;
++	if (PE_parse_boot_argn("pong-dload-off", &dload, sizeof(dload)) && dload != 0) {
++		pong_dload_off();
++	}
++	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
++		pong_quiet = quiet * pong_freq;
++	}
++	pong_last_out = pong_cnt();
+ }
+ 
++/* 1 s timer from EARLY_BOOT on: pets, the pong-quiet and pong-wdt deadlines. Runs at interrupt level. */
++static void
++pong_tick(__unused timer_call_param_t p0, __unused timer_call_param_t p1)
++{
++	uint64_t now = pong_cnt();
++	uint64_t interval = 0;
++
++	if (pong_wdt_on && now - pong_wdt_armed < pong_wdt_span) {
++		pong_wdt_last = now;
++		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
++	}
++	if (pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
++		pong_warm_reset("no console output for pong-quiet seconds");
++	} else if (pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
++		pong_warm_reset("pong-wdt deadline");
++	}
++	nanoseconds_to_absolutetime(NSEC_PER_SEC, &interval);
++	timer_call_enter(&pong_tick_call, mach_absolute_time() + interval, TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
++}
++
++static void
++pong_tick_start(void)
++{
++	uint64_t interval = 0;
++
++	if (!pong_wdt_on && pong_quiet == 0) {
++		return;
++	}
++	timer_call_setup(&pong_tick_call, pong_tick, NULL);
++	nanoseconds_to_absolutetime(NSEC_PER_SEC, &interval);
++	timer_call_enter(&pong_tick_call, mach_absolute_time() + interval, TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
++	pong_note("pong: 1 s timer running (pets, pong-quiet, pong-wdt deadline)\n");
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, pong_tick_start);
++
++void
++pong_panic_reset(void)
++{
++	uint64_t delay = 0;
++	char line[160];
++
++	if (pong_panic_reset_ran || !PE_parse_boot_argn("pong-panic-reset", &delay, sizeof(delay)) || pong_freq == 0) {
++		return;
++	}
++	pong_panic_reset_ran = true; /* once: a nested panic spins */
++	pong_quiet = 0;              /* the panic path owns the reset now */
++	snprintf(line, sizeof(line), "\npong: panic: warm reset in %llu s\n", delay);
++	pong_note(line);
++	for (uint64_t until = pong_cnt() + delay * pong_freq; pong_cnt() < until;) {
++		;
++	}
++	pong_warm_reset("panic");
++}
++
++static inline void
++pong_ramlog_putc(char c)
++{
++	pong_raw_putc(c);
++	pong_last_out = pong_cnt();
++	if (pong_wdt_on) {
++		pong_wdt_pet();
++	}
++}
++#else /* !__arm64__ */
++static inline void
++pong_ramlog_putc(__unused char c)
++{
++}
++#endif /* __arm64__ */
++
+ /**
+  * Helper function for outputting a character to the underlying console
+  * (either video or serial) with the possibility of sleeping waiting for
+@@ -256,6 +657,7 @@
+ static inline void
+ _cnputc(char c, bool poll)
+ {
++	pong_ramlog_putc(c);
+ 	if (boot_progress_active()) { boot_progress_putc(c); return; }
+ 	bool in_debugger = (kernel_debugger_entry_count > 0);
+ 	const uint32_t idx = get_cons_ops_index();
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -274,6 +274,9 @@
+     unsigned long panic_caller, const char *panic_initiator) __dead2 __printflike(1, 0);
+ static void kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags);
+ void panic_spin_forever(void) __dead2;
++#if defined(__arm64__)
++extern void pong_panic_reset(void); /* osfmk/console/serial_console.c (UniXNU-pong pong-ramlog.patch) */
++#endif
+ void panic_stackshot_release_lock(void);
+ extern void PE_panic_hook(const char*);
+ extern int sync_internal(void);
+@@ -1370,6 +1373,9 @@
+ void __attribute__((noinline, optnone))
+ panic_spin_forever(void)
+ {
++#if defined(__arm64__)
++	pong_panic_reset(); /* pong: warm reset after a delay when pong-panic-reset is set */
++#endif
+ 	for (;;) {
+ #if defined(__arm__) || defined(__arm64__)
+ 		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
+@@ -1390,6 +1396,9 @@
+ static void
+ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
+ {
++#if defined(__arm64__)
++	pong_panic_reset(); /* pong: SIP keeps panicDebugging off, so ordinary panics end here */
++#endif
+ 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
+ 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
+ 	} else {

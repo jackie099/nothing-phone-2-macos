@@ -1,0 +1,53 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4632,6 +4632,33 @@
+ SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
+ 
++/* The reader takes an atomic counter snapshot without taking the display gate.
++ * The timer samples the switch in its own workloop, including while paused. */
++extern unsigned pong_vsync_enabled;
++extern int pong_vsync_format(char *, size_t);
++SYSCTL_PROC(_kern, OID_AUTO, pong_vsync, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &pong_vsync_enabled, 0, sysctl_pong_report, "I", "Pong GOP presentation clock 0 off 1 on");
++
++static int
++sysctl_pong_vsync_stats SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	if (!kauth_cred_issuser(kauth_cred_get())) {
++		return EPERM;
++	}
++	char line[768];
++	if (!req->oldptr) {
++		return SYSCTL_OUT(req, NULL, sizeof(line));
++	}
++	int len = pong_vsync_format(line, sizeof(line));
++	if (len < 0 || (size_t)len >= sizeof(line)) {
++		return EOVERFLOW;
++	}
++	return SYSCTL_OUT(req, line, (size_t)len + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_vsync_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_pong_vsync_stats, "A", "Pong GOP presentation counters");
++
+ static uint32_t pong_reset_pending;
+ bool pong_take_reset_request(void);
+ 
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6650,6 +6650,14 @@
+ 	static const char prefix[] = "com_apple_driver_FairPlayIOKit";
+ 	const char * name = client->getMetaClass()->getClassName();
+ 
++	/* Read only method result and caller identity. A successful SwapEnd
++	 * can discard the request before the display's validation method. */
++	if (selector >= 4 && selector <= 6 && name &&
++	    strcmp(name, "IOMobileFramebufferUserClient") == 0) {
++		extern void pong_vsync_method(uint32_t, int, int) __asm__("_pong_vsync_method");
++		pong_vsync_method(selector, (int)ret, proc_selfpid());
++		return;
++	}
+ 	if (!args || !name || strncmp(name, prefix, sizeof(prefix) - 1) != 0) {
+ 		return;
+ 	}

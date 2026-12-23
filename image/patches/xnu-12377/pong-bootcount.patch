@@ -1,0 +1,354 @@
+Measurement run (Astra rounds 6-7): bounded boot records, printed by pong-ramlog through pong_note (which leaves the
+pong-quiet clock alone) from the 1 s timer at half the pong-wdt span and 10 s before its end, and at a pong reset when
+the timer did not just print (never in the panic path). Records: per-name exec/exit counts for a fixed list of 20
+names (WindowServer, loginwindow, Setup Assistant, Language Chooser, mdmclient, unixnu-absentd, digest-service,
+pong-health, timed, opendirectoryd, SecurityAgent, authd, UserEventAgent, Dock, logd, backboardd, smd,
+backgroundtaskmanagementd, ManagedClient, runningboardd); the first 4 and last 6 console lines mentioning WindowServer,
+loginwindow or pong-health; up to 6 kern.pong_health samples (write-only, root, fixed size, magic checked) from the
+owner job org.unixnu.pong-health.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1946,6 +1946,7 @@
+  *		activators should not be given the opportunity to attempt
+  *		to activate the image.
+  */
++void pong_count_exec(proc_t p); /* bsd/kern/kern_exit.c (UniXNU-pong pong-bootcount.patch) */
+ static int
+ exec_mach_imgact(struct image_params *imgp)
+ {
+@@ -2820,6 +2821,7 @@
+ 			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
+ 		}
+ 	}
++	pong_count_exec(p); /* pong measurement run: bounded per-name counters, printed by pong-ramlog */
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_proc_exec(p);
+--- a/bsd/kern/kern_exit.c	2026-12-20 16:48:35
++++ b/bsd/kern/kern_exit.c	2026-12-20 20:01:51
+@@ -221,6 +221,10 @@
+ 	REAP_DROP_LOCK = 0x08,
+ });
+ static void reap_child_locked(proc_t parent, proc_t child, reap_flags_t flags);
++void pong_count_exec(proc_t p);           /* UniXNU-pong pong-bootcount.patch, end of this file */
++void pong_count_exit(proc_t p, int status);
++void pong_count_console_line(const char *s, uint32_t len);
++void pong_count_summary(void (*note)(const char *));
+ 
+ static KALLOC_TYPE_DEFINE(zombie_zone, struct rusage_superset, KT_DEFAULT);
+ 
+@@ -2394,6 +2398,7 @@
+ 			}
+ 		}
+ 	}
++	pong_count_exit(p, exitval); /* pong measurement run: bounded per-name counters, printed by pong-ramlog */
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_COMMON,
+ 	    BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXIT) | DBG_FUNC_START,
+ 	    pid, exitval, 0, 0, 0);
+@@ -3905,4 +3910,243 @@
+ 	bool ktriage = flags & PX_KTRIAGE;
+ 	thread_ast_mach_exception(current_thread(), exception.os_reason, exception.exception_type,
+ 	    exception.mx_code, exception.mx_subcode, fatal, ktriage);
++}
++
++/*
++ * pong (UniXNU-pong pong-bootcount.patch): bounded records for the measurement run, always on, printed only by
++ * pong-ramlog (osfmk/console/serial_console.c) through pong_note, which leaves the pong-quiet clock alone.
++ *  - Every image activation and every exit whose p_comm is in pong_count_names updates one record: counts, first/last
++ *    time in ms of mach_absolute_time, last exec PID, last exit PID with its wait status and exit reason. Approximate:
++ *    forked children inherit p_comm, and with preemption an update can be lost or a snapshot can mix fields.
++ *  - Console lines that contain a pong_line_keys entry (launchd's own job lines, exec-log lines): the first
++ *    PONG_LINE_FIRST and the last PONG_LINE_LAST of each are kept, so they survive the RAM log wrapping.
++ *  - kern.pong_health (write-only, root, exactly PONG_HEALTH_WORDS u64, magic checked): up to PONG_HEALTH_SAMPLES
++ *    samples from the owner job org.unixnu.pong-health; a slot is reserved atomically, later posts get ENOSPC, and a
++ *    slot is published with a release store only after its copy completes.
++ * pong_count_summary reads only these records (no locks, no process walk, no IPC, no waiting on a writer), so the
++ * timer can print it at interrupt level.
++ */
++#define PONG_COUNT_NAMES        20
++#define PONG_HEALTH_WORDS       28
++#define PONG_HEALTH_SAMPLES     6
++#define PONG_HEALTH_MAGIC       0x31484e4f50ULL /* "PONH1" */
++#define PONG_LINE_KEYS          3
++#define PONG_LINE_FIRST         4
++#define PONG_LINE_LAST          6
++#define PONG_LINE_BYTES         160
++
++static const char *const pong_count_names[PONG_COUNT_NAMES] = {
++	"WindowServer", "loginwindow", "Setup Assistant", "Language Chooser", "mdmclient", "unixnu-absentd",
++	"digest-service", "pong-health", "timed", "opendirectoryd", "SecurityAgent", "authd",
++	"UserEventAgent", "Dock", "logd", "backboardd", "smd", "backgroundtaskma", /* backgroundtaskmanagementd */
++	"ManagedClient", "runningboardd",
++};
++static const char *const pong_line_keys[PONG_LINE_KEYS] = { "WindowServer", "loginwindow", "pong-health" };
++
++struct pong_count {
++	uint32_t execs, exits, failed, signaled;
++	uint32_t first_exec_ms, last_exec_ms, last_exit_ms;
++	int32_t exec_pid, exit_pid, last_status;
++	uint32_t last_ns;
++	uint64_t last_code;
++};
++
++struct pong_lines {
++	uint32_t matches;
++	char first[PONG_LINE_FIRST][PONG_LINE_BYTES];
++	char last[PONG_LINE_LAST][PONG_LINE_BYTES];
++};
++
++static struct pong_count pong_counts[PONG_COUNT_NAMES];
++static struct pong_lines pong_lines[PONG_LINE_KEYS];
++static uint32_t pong_count_execs_total, pong_count_exits_total;
++static int32_t pong_count_max_pid;
++static uint64_t pong_health_samples[PONG_HEALTH_SAMPLES][PONG_HEALTH_WORDS];
++static uint32_t pong_health_valid[PONG_HEALTH_SAMPLES];
++static uint32_t pong_health_reserved, pong_health_rejected;
++
++static uint32_t
++pong_count_ms(void)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return (uint32_t)(ns / NSEC_PER_MSEC);
++}
++
++static struct pong_count *
++pong_count_find(proc_t p)
++{
++	for (int i = 0; i < PONG_COUNT_NAMES; i++) {
++		if (strncmp(p->p_comm, pong_count_names[i], MAXCOMLEN) == 0) {
++			return &pong_counts[i];
++		}
++	}
++	return NULL;
++}
++
++void
++pong_count_exec(proc_t p)
++{
++	int32_t pid = proc_getpid(p);
++	struct pong_count *c = pong_count_find(p);
++	uint32_t now;
++
++	pong_count_execs_total++;
++	if (pid > pong_count_max_pid) {
++		pong_count_max_pid = pid;
++	}
++	if (c == NULL) {
++		return;
++	}
++	now = pong_count_ms();
++	if (c->execs++ == 0) {
++		c->first_exec_ms = now;
++	}
++	c->last_exec_ms = now;
++	c->exec_pid = pid;
++}
++
++void
++pong_count_exit(proc_t p, int status)
++{
++	struct pong_count *c = pong_count_find(p);
++	os_reason_t reason = p->p_exit_reason;
++	int sig = status & 0177;
++
++	pong_count_exits_total++;
++	if (c == NULL) {
++		return;
++	}
++	c->exits++;
++	c->last_exit_ms = pong_count_ms();
++	c->exit_pid = proc_getpid(p);
++	c->last_status = status;
++	if (sig != 0 && sig != 0177) {
++		c->signaled++;
++	} else if (sig == 0 && ((status >> 8) & 0xff) != 0) {
++		c->failed++;
++	}
++	c->last_ns = (reason != OS_REASON_NULL) ? reason->osr_namespace : 0;
++	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
+ }
++
++/* One console line (without its newline, at most the caller's buffer), from pong-ramlog's console hook. */
++void
++pong_count_console_line(const char *s, uint32_t len)
++{
++	for (int k = 0; k < PONG_LINE_KEYS; k++) {
++		const char *key = pong_line_keys[k];
++		uint32_t klen = (uint32_t)strlen(key);
++		for (uint32_t at = 0; at + klen <= len; at++) {
++			if (s[at] != key[0] || memcmp(s + at, key, klen) != 0) {
++				continue;
++			}
++			struct pong_lines *l = &pong_lines[k];
++			uint32_t n = l->matches++;
++			char *slot = (n < PONG_LINE_FIRST) ? l->first[n] : l->last[(n - PONG_LINE_FIRST) % PONG_LINE_LAST];
++			uint32_t copy = (len < PONG_LINE_BYTES - 1) ? len : PONG_LINE_BYTES - 1;
++			for (uint32_t i = 0; i < copy; i++) {
++				char ch = s[i];
++				slot[i] = (ch >= 0x20 && ch < 0x7f) ? ch : '?';
++			}
++			slot[copy] = '\0';
++			break;
++		}
++	}
++}
++
++static int
++sysctl_pong_health SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	uint64_t sample[PONG_HEALTH_WORDS];
++	uint32_t slot;
++	int error;
++
++	if (req->newptr == USER_ADDR_NULL) {
++		return (req->oldptr == USER_ADDR_NULL) ? 0 : EPERM; /* write-only */
++	}
++	if (!kauth_cred_issuser(kauth_cred_get())) {
++		os_atomic_inc(&pong_health_rejected, relaxed);
++		return EPERM;
++	}
++	if (req->newlen != sizeof(sample)) {
++		os_atomic_inc(&pong_health_rejected, relaxed);
++		return EINVAL;
++	}
++	error = SYSCTL_IN(req, sample, sizeof(sample));
++	if (error != 0 || sample[0] != PONG_HEALTH_MAGIC) {
++		os_atomic_inc(&pong_health_rejected, relaxed);
++		return error ? error : EINVAL;
++	}
++	slot = os_atomic_inc_orig(&pong_health_reserved, relaxed);
++	if (slot >= PONG_HEALTH_SAMPLES) {
++		os_atomic_inc(&pong_health_rejected, relaxed);
++		return ENOSPC;
++	}
++	memcpy(pong_health_samples[slot], sample, sizeof(sample));
++	os_atomic_store(&pong_health_valid[slot], 1, release);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
++    "pong measurement run: owner diagnostic samples (write-only)");
++
++void
++pong_count_summary(void (*note)(const char *))
++{
++	char line[256];
++
++	snprintf(line, sizeof(line), "pong-count: v2 t=%u ms execs %u exits %u max pid %d health reserved %u rejected %u\n",
++	    pong_count_ms(), pong_count_execs_total, pong_count_exits_total, pong_count_max_pid,
++	    os_atomic_load(&pong_health_reserved, relaxed), os_atomic_load(&pong_health_rejected, relaxed));
++	note(line);
++	for (int i = 0; i < PONG_COUNT_NAMES; i++) {
++		const struct pong_count *c = &pong_counts[i];
++		if (c->execs == 0 && c->exits == 0) {
++			snprintf(line, sizeof(line), "pong-count: %s never\n", pong_count_names[i]);
++		} else {
++			snprintf(line, sizeof(line), "pong-count: %s execs %u exits %u fail %u sig %u first %u last %u lastexit %u "
++			    "execpid %d exitpid %d status %#x reason %u:%llu\n", pong_count_names[i], c->execs, c->exits, c->failed,
++			    c->signaled, c->first_exec_ms, c->last_exec_ms, c->last_exit_ms, c->exec_pid, c->exit_pid,
++			    c->last_status, c->last_ns, c->last_code);
++		}
++		note(line);
++	}
++	for (int k = 0; k < PONG_LINE_KEYS; k++) {
++		const struct pong_lines *l = &pong_lines[k];
++		uint32_t n = l->matches;
++		snprintf(line, sizeof(line), "pong-lines: %s matches %u\n", pong_line_keys[k], n);
++		note(line);
++		for (uint32_t i = 0; i < n && i < PONG_LINE_FIRST; i++) {
++			snprintf(line, sizeof(line), "pong-lines: %s first %u: %s\n", pong_line_keys[k], i, l->first[i]);
++			note(line);
++		}
++		uint32_t later = (n > PONG_LINE_FIRST) ? n - PONG_LINE_FIRST : 0;
++		uint32_t kept = (later < PONG_LINE_LAST) ? later : PONG_LINE_LAST;
++		for (uint32_t i = later - kept; i < later; i++) {
++			snprintf(line, sizeof(line), "pong-lines: %s match %u: %s\n", pong_line_keys[k], i + PONG_LINE_FIRST,
++			    l->last[i % PONG_LINE_LAST]);
++			note(line);
++		}
++	}
++	for (int s = 0; s < PONG_HEALTH_SAMPLES; s++) {
++		if (os_atomic_load(&pong_health_valid[s], acquire) == 0) {
++			continue;
++		}
++		for (int part = 0; part * 10 < PONG_HEALTH_WORDS; part++) {
++			int n = snprintf(line, sizeof(line), "pong-health: slot %d words %d:", s, part * 10);
++			for (int k = part * 10; k < PONG_HEALTH_WORDS && k < part * 10 + 10; k++) {
++				if (n > 0 && n < (int)sizeof(line) - 2) {
++					n += snprintf(line + n, sizeof(line) - 2 - n, " %llu", pong_health_samples[s][k]);
++				}
++			}
++			if (n > (int)sizeof(line) - 2) {
++				n = (int)sizeof(line) - 2;
++			}
++			line[n] = '\n';
++			line[n + 1] = '\0';
++			note(line);
++		}
++	}
++	note("pong-count: end\n");
++}
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -272,6 +272,13 @@
+ 
+ void pong_ramlog_init(void);
+ void pong_panic_reset(void);
++/* bsd/kern/kern_exit.c (UniXNU-pong pong-bootcount.patch) */
++void pong_count_console_line(const char *s, uint32_t len);
++void pong_count_summary(void (*note)(const char *));
++static bool pong_count_half_noted, pong_count_late_noted;
++static uint64_t pong_count_dumped_at;
++static char pong_count_line[160];
++static uint32_t pong_count_line_len;
+ 
+ #define PONG_PRAM_SIG           0x43474244u     /* Linux PERSISTENT_RAM_SIG ("DBGC") */
+ #define PONG_RING_MAGIC         0x32474e50u     /* "PNG2": scrambled data, header with complements */
+@@ -485,6 +492,9 @@
+ 
+ 	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
+ 	pong_note(line);
++	if (!pong_panic_reset_ran && (pong_count_dumped_at == 0 || pong_cnt() - pong_count_dumped_at > 15 * pong_freq)) {
++		pong_count_summary(pong_note);
++	}
+ 	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
+ 	if ((int32_t)r >= 0) {
+ 		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
+@@ -598,6 +608,19 @@
+ 		pong_wdt_last = now;
+ 		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
+ 	}
++	/* Boot counters at half the span and 10 s before its end, from the timer (a console pet can end pets first). */
++	if (!pong_panic_reset_ran && pong_wdt_on && !pong_count_half_noted && now - pong_wdt_armed >= pong_wdt_span / 2) {
++		pong_count_half_noted = true;
++		pong_count_dumped_at = now;
++		pong_note("\npong: half the pong-wdt span: boot counters so far\n");
++		pong_count_summary(pong_note);
++	} else if (!pong_panic_reset_ran && pong_wdt_on && !pong_count_late_noted && pong_wdt_span > 20 * pong_freq &&
++	    now - pong_wdt_armed >= pong_wdt_span - 10 * pong_freq) {
++		pong_count_late_noted = true;
++		pong_count_dumped_at = now;
++		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
++		pong_count_summary(pong_note);
++	}
+ 	if (pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
+ 		pong_warm_reset("no console output for pong-quiet seconds");
+ 	} else if (pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
+@@ -678,6 +701,16 @@
+ pong_ramlog_putc(char c)
+ {
+ 	pong_raw_putc(c);
++	/* Console lines, for the bounded first/last line records of pong-bootcount.patch. */
++	/* One bounded snapshot per character. Nested output may still mix text. */
++	const uint32_t pos = __atomic_load_n(&pong_count_line_len, __ATOMIC_RELAXED);
++	if (c == '\n') {
++		pong_count_console_line(pong_count_line, pos);
++		__atomic_store_n(&pong_count_line_len, 0u, __ATOMIC_RELAXED);
++	} else if (pos < sizeof(pong_count_line)) {
++		pong_count_line[pos] = c;
++		__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
++	}
+ 	pong_last_out = pong_cnt();
+ 	if (pong_wdt_on) {
+ 		pong_wdt_pet();

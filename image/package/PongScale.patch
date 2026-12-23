@@ -1,0 +1,102 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -17,6 +17,7 @@
+ #include <IOKit/IOWorkLoop.h>
+ #include <IOKit/IOUserClient.h>
+ #include "PongVsync.h"
++#include "PongScanout.h"
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IOInterruptEventSource.h>
+ #include <IOKit/IODeviceMemory.h>
+@@ -1820,9 +1821,10 @@
+         if(!surface) {
+             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
+             PE_Video blank={};
+-            uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
++            uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
++            constexpr uint32_t bw=PongMode::PanelW,bh=PongMode::PanelH;
+             uint64_t blankLength=(uint64_t)bw*bh*4;
+-            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
++            if(!PongMode::logical(w,h) || PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+                blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||
+                !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
+                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+@@ -1857,7 +1859,8 @@
+         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+         const bool half=nativeHalf(format,planes);
+         const uint32_t bpp=half?8u:4u;
+-        uint64_t length=(uint64_t)width*height*4;
++        constexpr uint32_t pw=PongMode::PanelW,ph=PongMode::PanelH;
++        const uint64_t length=(uint64_t)pw*ph*4;
+         uint64_t sourceStride=native_legacy_surface_stride(surface);
+         uint64_t allocation=native_legacy_surface_allocation(surface);
+         if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+@@ -1866,11 +1869,14 @@
+            !native_legacy_rect_in_bounds(dstRect,width,height) ||
+            !native_legacy_surface_bounds_bpp(srcRect[0]+srcRect[2],srcRect[1]+srcRect[3],bpp,sourceStride,allocation,memory->getLength()) ||
+            PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+-           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
+-           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
++           !PongMode::logical(width,height) || video.v_width!=pw || video.v_height!=ph ||
++           video.v_depth!=32 || video.v_rotate ||
++           !native_legacy_surface_bounds(pw,ph,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
+             native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
+-        const bool nativeFull=native_legacy_is_full_rect(srcRect,width,height) &&
++        // A frame of pong's raster takes pong's own copy and flip (PongDpu), panel-sized or not. The driver's paths for a
++        // panel-sized surface know neither the snapshots nor the climb to zero-copy.
++        const bool nativeFull=width==pw && height==ph && !PongMode::logical(width,height) && native_legacy_is_full_rect(srcRect,width,height) &&
+             native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;
+         // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
+         // as the CPU copy (int-093: accepted swaps were GPU-copied under a page that kept drawing).
+@@ -1967,9 +1973,9 @@
+         if(!nativeFull) {
+             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+-            const int blitted=native_legacy_blit_scaled(
++            const int blitted=PongMode::blit(
+                 reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+-                bootMapping->getLength(),video.v_rowBytes,width,height,
++                bootMapping->getLength(),video.v_rowBytes,
+                 reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,
+                 srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U);
+             if(!blitted) {
+@@ -2454,9 +2460,10 @@
+         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
+                    mapping->getLength()==video.v_rowBytes*video.v_height;
+         if(valid) {
+-            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++            installBootDimensions(PongMode::Width,PongMode::Height);
+             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+-            valid=width==video.v_width && height==video.v_height;
++            valid=PongMode::logical(width,height) &&
++                  video.v_width==PongMode::PanelW && video.v_height==PongMode::PanelH;
+             if(valid) {
+                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
+                 valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
+@@ -2493,7 +2500,7 @@
+     }
+     // The display as macOS reads it: one timing element and one color element, the display attributes, the transport and the
+     // source and scaling limits, as the virtual-machine display (AppleParavirtDisplay) publishes them for its single mode.
+-    // What is measured: the active size is the GOP mode this backend scans out, the refresh rate is the rate of its own refresh
++    // What is measured: the active size is the logical mode this backend accepts, the refresh rate is the rate of its own refresh
+     // tick (vsync=, 60 by default). What is derived: the blanking, from the CVT reduced-blanking rule for that size (a GOP display
+     // has no timing generator), and the pixel clock from it. The color element is 8-bit RGB SDR with sRGB chromaticities. The
+     // physical size comes only from the provider's dot pitch; without one it is left out, as no panel size is known here.
+@@ -2586,6 +2593,7 @@
+             for(unsigned i=0;i<8;++i)uuid[half*8+i]=(uint8_t)(h>>(8*i));
+         }
+         uuid[6]=(uint8_t)((uuid[6]&0x0f)|0x50);uuid[8]=(uint8_t)((uuid[8]&0x3f)|0x80);
++        PongMode::tag(uuid);
+     }
+     void publishDisplayContainer(uint32_t width,uint32_t height) {
+         uint8_t edid[256]={};
+@@ -2657,7 +2665,7 @@
+     }
+     // Family slots whose IOMobileFramebufferLegacy code answers kIOReturnUnsupported and that macOS's display clients call to bring
+     // the display up, implemented as the virtual-machine display does. The mode is the one color and timing element published
+-    // above; the active size stays the GOP mode the backend scans out.
++    // above; the active size stays the logical mode.
+     // Real Apple Silicon Macs report 0 (no color remap); a non-zero value makes QuartzCore's IOMFBDisplay::copy_surface()
+     // disable Metal GPU cloning and require an AppleM2Scaler device, freezing the built-in screen when mirroring.
+     uint32_t colorRemapMode=0;

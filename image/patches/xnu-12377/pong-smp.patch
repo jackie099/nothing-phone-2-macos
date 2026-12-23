@@ -1,0 +1,54 @@
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -435,6 +435,21 @@
+ 	while (*s != '\0') {
+ 		pong_raw_putc(*s++);
+ 	}
++}
++
++/* Thread-only SMP reports go to the same serialized console mirror as the
++ * graphics console. Do not count the reporter as user-visible boot progress
++ * for pong-quiet or pet the watchdog from it. Never call from an IRQ. */
++void pong_smp_line(const char *line);
++void
++pong_smp_line(const char *line)
++{
++	if (!is_console_initialized() || console_suspended || pong_panic_reset_ran) {
++		return;
++	}
++	lck_mtx_lock(&console_ring.flush_lock);
++	pong_note(line);
++	lck_mtx_unlock(&console_ring.flush_lock);
+ }
+ 
+ /* Only a received command can grant time. Petting, TX, automatic
+@@ -621,7 +636,7 @@
+ 		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
+ 		pong_note(line);
+ 	}
+-	pong_last_out = pong_cnt();
++	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
+ }
+ 
+ /* 1 s timer from EARLY_BOOT on: pets, the pong-quiet and pong-wdt deadlines. Runs at interrupt level. */
+@@ -662,7 +677,10 @@
+ 		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
+ 		pong_count_summary(pong_note);
+ 	}
+-	if (!held && pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
++	/* A concurrent console drain may publish a newer timestamp after
++	 * pong_tick sampled now. Do not interpret that as unsigned wrap. */
++	const uint64_t last_out = __atomic_load_n(&pong_last_out, __ATOMIC_RELAXED);
++	if (!held && pong_quiet != 0 && now >= last_out && now - last_out >= pong_quiet) {
+ 		pong_warm_reset("no console output for pong-quiet seconds");
+ 	} else if (!held && pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
+ 		pong_warm_reset("pong-wdt deadline");
+@@ -752,7 +770,7 @@
+ 		pong_count_line[pos] = c;
+ 		__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
+ 	}
+-	pong_last_out = pong_cnt();
++	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
+ 	if (pong_wdt_on) {
+ 		pong_wdt_pet();
+ 	}

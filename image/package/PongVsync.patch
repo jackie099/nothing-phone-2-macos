@@ -1,0 +1,534 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -14,13 +14,16 @@
+ #include "NativeDpuBackend.h"
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOMemoryDescriptor.h>
++#include <machine/machine_routines.h>
+ #include <IOKit/IOWorkLoop.h>
+ #include <IOKit/IOUserClient.h>
++#include "PongVsync.h"
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IOInterruptEventSource.h>
+ #include <IOKit/IODeviceMemory.h>
+ #include <kern/clock.h>
+ #include <IOKit/pwr_mgt/IOPM.h>
++#include <IOKit/pwr_mgt/RootDomain.h>
+ #include <IOKit/pwr_mgt/IOPMpowerState.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSDictionary.h>
+@@ -384,13 +387,12 @@
+ // The panel's refresh rate in Hz for the tick and the refresh properties below (0: none, the render server's own 1/60 s). By default
+ // boot-arg vsync; a platform may answer otherwise (its display device's mode).
+ extern "C" __attribute__((weak)) unsigned native_legacy_refresh_hz(void) {
+-    unsigned hz=0;PE_parse_boot_argn("vsync",&hz,sizeof(hz));return hz;
++    unsigned hz=0;PE_parse_boot_argn("vsync",&hz,sizeof(hz));return PongVsync::rate(hz);
+ }
+ // The unchanged original setDisplayRefreshProperties: publishes IOMFBDisplayRefresh from slot 301 (getRefreshAttributes below).
+ extern "C" bool native_legacy_set_refresh_properties(void *display);
+ extern "C" void native_legacy_vsync_observed(unsigned event,unsigned hz);
+ extern "C" uint64_t mach_continuous_time(void);
+-extern "C" void flush_dcache64(addr64_t addr,unsigned count,int phys);
+ // 32-bit BGRA, plain ('BGRA') or in Apple's lossless-compressed spelling ('&BGA', one plane): the GPU that renders the surface here writes plain rows
+ // either way (no compression is implemented), so the bytes are the same.
+ static inline bool nativeBgra(uint32_t format,uint32_t planes) {
+@@ -1529,52 +1531,8 @@
+     }
+     bool vsyncWanted() const {
+         const void *head=nullptr;memcpy(&head,reinterpret_cast<const unsigned char *>(this)+kLegacyVsyncClients,sizeof(head));return head;
+-    }
+-    // Selector 72's registration of a vsync client ends in kickSwapQueue (slot 290), which arms the tick; the tick stops by itself once
+-    // the last client is removed.
+-    void armVsync() {
+-        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
+-        vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
+-        if(gopHwVblank && &sheng_dpu_vblank_arm) {
+-            sheng_dpu_vblank_arm(true);
+-            uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
+-            vsyncTimer->wakeAtTime(mach_absolute_time()+wd);
+-        } else {
+-            vsyncTimer->wakeAtTime(vsyncNext);
+-        }
+-        native_legacy_vsync_observed(0,vsyncHz);
+     }
+-    static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
+-    void vsyncTick() {
+-        vsyncArmed=false;
+-        if(!vsyncTimer)return;
+-        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+-        const uint64_t now=mach_absolute_time();
+-        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+-        native_legacy_vsync_observed(1,vsyncHz);
+-        vsyncNext+=vsyncInterval;
+-        if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
+-        if(gopVsyncPll && vsyncInterval && vsyncPllMaxSlew && vsyncPllAnchor &&
+-           now>=vsyncPllAnchor && (now-vsyncPllAnchor)<=vsyncInterval*16ull && vsyncNext>vsyncPllAnchor) {
+-            const uint64_t rem=(vsyncNext-vsyncPllAnchor)%vsyncInterval;
+-            if(rem<=vsyncInterval/2) {
+-                uint64_t step=rem/2;
+-                if(step>vsyncPllMaxSlew)step=vsyncPllMaxSlew;
+-                const uint64_t minNext=now+vsyncInterval/2;
+-                if(vsyncNext>minNext) {
+-                    const uint64_t avail=vsyncNext-minNext;
+-                    if(step>avail)step=avail;
+-                    vsyncNext-=step;
+-                }
+-            } else {
+-                uint64_t step=(vsyncInterval-rem)/2;
+-                if(step>vsyncPllMaxSlew)step=vsyncPllMaxSlew;
+-                vsyncNext+=step;
+-            }
+-        }
+-        vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);
+-        if(timedKickDeferred){timedKickDeferred=false;kickSwapQueue();}
+-    }
++#include "PongVsync.inc"
+     void startVsync() {
+         unsigned hz=native_legacy_refresh_hz();
+         if(!hz || hz>240 || !primary || !bootMapping || vsyncTimer)return;
+@@ -1589,21 +1547,7 @@
+         nanoseconds_to_absolutetime(150000ull,&latchPollAbs);
+         if(vsyncInterval && vsyncPllMaxSlew>vsyncInterval/4)vsyncPllMaxSlew=vsyncInterval/4;
+         vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
+-        unsigned hwVb=1;PE_parse_boot_argn("gop-hw-vblank",&hwVb,sizeof(hwVb));
+-        if(hwVb && &sheng_dpu_vblank_register) {
+-            vblankWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::hwVblankFired);
+-            if(vblankWakeSource && loop->addEventSource(vblankWakeSource)==kIOReturnSuccess) {
+-                vblankWakeSource->enable();
+-                if(sheng_dpu_vblank_register(&NativeLegacyDisplay::hwVblankCallback,this)==0) {
+-                    gopHwVblank=true;
+-                } else {
+-                    loop->removeEventSource(vblankWakeSource);
+-                    OSSafeReleaseNULL(vblankWakeSource);
+-                }
+-            } else {
+-                OSSafeReleaseNULL(vblankWakeSource);
+-            }
+-        }
++        // No hardware vblank on the firmware GOP.
+         // A client may already have registered: arm under the gate, like the registration does.
+         loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             static_cast<NativeLegacyDisplay *>(owner)->armVsync();return kIOReturnSuccess;
+@@ -1614,8 +1558,16 @@
+         if(latchTimer)latchTimer->cancelTimeout();
+         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
+         if(!vsyncTimer)return;
+-        vsyncTimer->cancelTimeout();
+-        if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
++        if (IOWorkLoop *loop=getWorkLoop()) {
++            loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {
++                auto d=static_cast<NativeLegacyDisplay *>(owner);
++                d->pongStopping=true;
++                PongVsync::counts.running.set(0);
++                return kIOReturnSuccess;
++            },this);
++            vsyncTimer->cancelTimeout();
++            loop->removeEventSource(vsyncTimer);
++        }
+         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
+     }
+ public:
+@@ -1678,13 +1630,13 @@
+         if(logicalPM){PMstop();logicalPM=false;}
+         primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
+     }
+-    // The panel is already lit by the firmware's GOP framebuffer, which is the one thing the original code's power-state word (the "powered" word
+-    // of the state pair) is meant to say; the platform subclass that normally writes it is not part of this
+-    // port, so without it the user client's wait (selector 6) answers kIOReturnBusy forever and the compositor never presents. This is the
+-    // original state setter (the virtual the original code calls with this same request shape) with only the powered word named.
+-    void announcePoweredByFirmware() {
+-        OriginalLegacyStateRequest request={1,0,0,1,1,{}};
+-        applyStateRequest(&request,false);
++    // Synchronize the boot announcement with requests from the published service.
++    bool announcePoweredByFirmware() {
++        auto loop=getWorkLoop();
++        return loop && loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {
++            static_cast<NativeLegacyDisplay *>(owner)->pongAnnounceGated();
++            return kIOReturnSuccess;
++        },this)==kIOReturnSuccess;
+     }
+     bool start(IOService *provider) override {
+         unsigned observe=0;
+@@ -1707,7 +1659,13 @@
+         gopLatch2Stage=(gopVsyncPll && latch2Stage!=0);
+         unsigned tpMode=0;PE_parse_boot_argn("gop-timed-present",&tpMode,sizeof(tpMode));
+         gopTimedPresent=(tpMode!=0);
+-        startVsync();startDirect();return true;
++        if (PongVsync::enabled()) startVsync(); else IOLog("pong-vsync: timer disabled by boot\n");
++        if (PongVsync::enabled() && (!vsyncTimer || !vsyncArmed)) {
++            PongVsync::counts.timerError.set(kIOReturnNotReady);
++            IOLog("pong-vsync: timer unavailable, using immediate kick\n");
++        }
++        // Firmware owns MDSS. Never enter startDirect on pong, even with a stray boot argument.
++        return true;
+     }
+     // CoreAnimation reads how many layers the display scans out from IOMFBNumLayers (MaxNumLayers). Without the property it may hand a
+     // full-screen layer (an app's Metal layer) to the display as a detached layer of its own, copied through the IOSurfaceAccelerator
+@@ -1725,7 +1683,10 @@
+             volatile uint64_t (*memory)[2]=(volatile uint64_t (*)[2])IOMallocZero(sizeof(uint64_t)*2*cap);
+             if(memory) {native_legacy_ring=memory;native_legacy_ring_cap=cap;}
+         }
+-        if(primary && bootMapping)announcePoweredByFirmware();
++        if(primary && bootMapping && !announcePoweredByFirmware()) {
++            IOMobileFramebufferLegacy::stop(provider);
++            return false;
++        }
+         gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-pm",&enabled,sizeof(enabled));
+         if(!enabled)return true;
+@@ -1733,25 +1694,53 @@
+         if(enabled!=1 || phase!=4 || !provider || !bootMapping || !primary) {
+             native_legacy_pm_observed(1,kIOReturnNotReady,0);IOMobileFramebufferLegacy::stop(provider);return false;
+         }
+-        // Actual IOKit PM lifecycle for logical scanout scheduling only. GOP
+-        // provides no panel power switch: neither state advertises physical
+-        // power output, power control or a hardware power transition.
++        // Piano / AppleParavirtDisplay table. The usable state consumes
++        // and offers logical ON. Firmware owns the physical panel.
+         static IOPMPowerState states[2]={};
+         states[0].version=states[1].version=1;
+         states[1].capabilityFlags=kIOPMDeviceUsable;
++        states[1].outputPowerCharacter=kIOPMPowerOn;
++        states[1].inputPowerRequirement=kIOPMPowerOn;
+         PMinit();logicalPM=initialized;
+         if(!logicalPM){native_legacy_pm_observed(1,kIOReturnNotReady,0);IOMobileFramebufferLegacy::stop(provider);return false;}
++        // IOService::joinPMtree calls PMRegisterDevice on this plain
++        // IOService provider. A plane link precedes async parent readiness.
+         provider->joinPMtree(this);
+-        IOReturn status=registerPowerDriver(this,states,2);native_legacy_pm_observed(1,status,0);
+-        if(status==kIOReturnSuccess){status=changePowerStateToPriv(1);native_legacy_pm_observed(2,status,1);}
++        if(!inPlane(gIOPowerPlane)) {
++            if(auto *root=getPMRootDomain()) {
++                const IOReturn join=root->addPowerChild(this);
++                if(join)PongVsync::counts.pmError.set(join);
++            }
++        }
++        PongVsync::counts.plane.set(inPlane(gIOPowerPlane));
++        IOReturn status=registerPowerDriver(this,states,2);
++        native_legacy_pm_observed(1,status,0);
++        if(status==kIOReturnSuccess)status=makeUsable();
++        if(status==kIOReturnSuccess)status=changePowerStateTo(1);
++        native_legacy_pm_observed(2,status,1);
++        if(status!=kIOReturnSuccess)PongVsync::counts.pmError.set(status);
++        IOLog("pong-vsync: PM join=%u target=1 caps=0x%x io=0x%x/0x%x queued=0x%x\n",
++              PongVsync::counts.plane.get(),(unsigned)states[1].capabilityFlags,
++              (unsigned)states[1].inputPowerRequirement,(unsigned)states[1].outputPowerCharacter,status);
+         if(status!=kIOReturnSuccess){PMstop();logicalPM=false;IOMobileFramebufferLegacy::stop(provider);return false;}
+         return true;
++    }
++    // This slot is IOService's implementation in the stock Legacy class.
++    // Observe a real domain decision without changing the returned ordinal.
++    unsigned long initialPowerStateForDomainState(IOPMPowerFlags flags) override {
++        const auto result=IOService::initialPowerStateForDomainState(flags);
++        PongVsync::counts.pmDom.set((unsigned)flags);
++        if(PongVsync::counts.pmMaps.add()==1)
++            IOLog("pong-vsync: PM initial domain=0x%x ordinal=%lu\n",(unsigned)flags,result);
++        return result;
+     }
+     IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
+         if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+         if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
+         native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
++        PongVsync::counts.pmCalls.add();
+         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
++        if(status)PongVsync::counts.pmError.set(status);
+         if(status==kIOReturnSuccess) {
+             if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}
+             else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}
+@@ -1764,9 +1753,9 @@
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-register",&enabled,sizeof(enabled));
+         if(enabled!=1)native_legacy_backend_guard(84,this,__builtin_return_address(0));
+         // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
+-        // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when vsync asks for more.
++        // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, including the fixed 60 Hz GOP mode.
+         unsigned hz=native_legacy_refresh_hz();
+-        if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);
++        if(primary && hz>=60 && hz<=240)native_legacy_set_refresh_properties(this);
+         IOService::registerService(options);native_legacy_registration_observed(this);
+     }
+     bool isMainDisplay() override {return primary;}
+@@ -1778,12 +1767,12 @@
+     bool getRefreshAttributes(uint64_t *words,bool fixed) override {
+         if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
+         unsigned hz=native_legacy_refresh_hz();
+-        if(hz<=60 || hz>240)return true;
++        if(hz<60 || hz>240)return true;
+         unsigned locked=0;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
+         const uint64_t interval=(1ull<<32)/hz;
+         uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
+         words[0]=interval;words[1]=machTime;
+-        if(fixed || locked==1){words[2]=interval;words[3]=machTime;}
++        if(fixed || locked==1 || !PongVsync::variable()){words[2]=interval;words[3]=machTime;}
+         native_legacy_vsync_observed(5,hz);
+         return true;
+     }
+@@ -1792,7 +1781,11 @@
+     // previous frame until the user touched it again). A retirement inside a kick only asks the running kick to loop.
+     bool kicking=false,rekick=false;
+     void kickSwapQueue() override {
++        if (pongStopping) return;
+         armVsync();
++        // Timer handles the head even when CA chose its own CADisplayTimer.
++        // Fall through only when no timer could be installed/armed.
++        if (vsyncArmed) return;
+         if(kicking){rekick=true;return;}
+         kicking=true;
+         do {
+@@ -1803,6 +1796,12 @@
+         kicking=false;
+     }
+     void kickOnce() {
++        // Covers the immediate fallback as well as the workloop timer. Leave
++        // the head intact for the next tick/kick. Never map, fill or retire here.
++        if (ml_at_interrupt_context() || !ml_get_interrupts_enabled()) {
++            PongVsync::counts.irqSkip.add();
++            return;
++        }
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
+         stat(1);
+         if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
+@@ -1814,7 +1813,7 @@
+             stat(2);return;
+         }
+         const OriginalLegacySwapRequest *request=pendingSwapRequest();
+-        if(!request || !isValidated(request)){stat(4);return;}
++        if(!request || !pongReady(request)){stat(4);return;}
+         if(presentNotDue(request))return;
+         // This bounded first-frame transfer preserves the original queue's
+         // resource ownership. Separately gated retirement follows the copy;
+@@ -1844,6 +1843,7 @@
+                 native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
+             }
+             __asm__ volatile("dsb sy" ::: "memory");
++            PongVsync::counts.blank.add();
+             shadowValid=false;
+             transferred=true;
+             native_legacy_frame_observed(1,0,0,0,0,0);
+@@ -1965,13 +1965,15 @@
+             }
+             return;
+         }
+-        // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
+-        // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
+-        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
++        // Keep the producer's cache policy. An explicit override can change
++        // WIMG across the whole shared VM object (MAP_MEM_ONLY), even on a
++        // read-only map. Pong has CPU producers only, with Legacy readiness
++        // checked above. No GPU or DMA cache handoff is required here.
++        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapDefaultCache);
+         if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+-        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        __asm__ volatile("dsb sy" ::: "memory");
+         if(!nativeFull) {
+             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+@@ -2077,7 +2079,11 @@
+     }
+     bool retireSwap(const OriginalLegacySwapRequest *request,bool force,uint64_t confirmedTime=0) {
+         if(!retirementEnabled(force))return false;
+-        if(!activateOnlyPendingSwap(request))return false;
++        if(!confirmedTime || !activateOnlyPendingSwap(request))return false;
++        const uint32_t completedID=PongVsync::id(request);
++        // Stock completion expects an active request in state 3. Preserve
++        // Last Swap Written Registers as zero on a register-free CPU scanout.
++        pong_vsync_mark_state(this,request,3);
+         scanReturnRetired(request);
+         stat(11);note(6,-1,request);
+         removeValidated(request);
+@@ -2098,6 +2104,12 @@
+         pendingSwapTime=confirmedTime;
+ #endif
+         IOMobileFramebufferLegacy::completeCurrentSwap();
++        // The request has been released by slot 416. Use the saved ID only.
++        auto &c=PongVsync::counts;
++        c.last.set(completedID);
++        c.presented.set(PongVsync::word(this,0x21c0));
++        if (c.completed.add()==1)
++            IOLog("pong-vsync: first completed id=%u presented=%u time=%llu\n",completedID,c.presented.get(),pendingSwapTime);
+         pendingSwapTime=0;
+         pendingSwapAbsTime=0;
+         native_legacy_retirement_observed(this);
+@@ -2108,6 +2120,7 @@
+         // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
+         // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
+         if(!retireSwap(request,force,confirmedTime)) {
++            PongVsync::counts.failed.add();
+             if(!retirementEnabled(force))return;
+             removeValidated(request);
+             transferred=false;
+@@ -2127,6 +2140,7 @@
+     // request (finishGpuSwap), a request the family cancelled is no longer its queue's head, so nothing completes twice and the next
+     // frame is not held behind the cancelled one. The family only logs the result; the slot used to be a guard that panicked.
+     bool cancelSwapsAfterTimeout() override {
++        PongVsync::counts.timeouts.add();
+         native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
+         disarmFenceWatch();
+         if(fenceTimer)fenceTimer->cancelTimeout();
+@@ -2184,10 +2198,14 @@
+         const unsigned char *swap=nullptr;memcpy(&swap,self+kLegacyCurrentSwap,sizeof(swap));
+         uint32_t dropped=0;
+         if(swap)memcpy(&dropped,swap+kRequestDropReasons,4);
+-        if(!swap || dropped)return kIOReturnUnsupported;
+-        if(swapID && legacyRelbufInfoEnabled()) {
+-            const uint64_t absTs=pendingSwapAbsTime?pendingSwapAbsTime:mach_absolute_time();
+-            (void)native_legacy_relbuf_notify(this,swapID,absTs,absTs);
++        // Slot 462 is also called on cancellation. No callback for a
++        // discarded request or a synthetic tick. CPU reading ended at dsb.
++        if(!swap || !swapID || dropped || !pendingSwapTime || !pendingSwapAbsTime ||
++           PongVsync::word(swap,0x474)!=swapID)return kIOReturnUnsupported;
++        if (legacyRelbufInfoEnabled() && PongVsync::subscribed(this,7)) {
++            const IOReturn rc=native_legacy_relbuf_notify(this,swapID,pendingSwapAbsTime,pendingSwapAbsTime);
++            if (rc) PongVsync::counts.releaseError.set(rc);
++            else if (PongVsync::counts.released.add()==1) IOLog("pong-vsync: first release id=%u\n",swapID);
+         }
+         SwapInfo &info=swapInfo[swapInfoWrite];
+         info={};info.swapID=swapID;
+@@ -2213,11 +2231,16 @@
+     IOReturn doSwapInfoNotify(void *request,const void *blob) override {
+         auto r=static_cast<unsigned char *>(request);
+         auto info=static_cast<const SwapInfo *>(blob);
++        if (!request || !blob) return kIOReturnBadArgument;
+         uint32_t mask=0;memcpy(&mask,r+kNotifyMask,4);
++        // Only expose advertised indices. An unknown bit would make the
++        // user decoder index past the name table returned by selector 74.
++        mask &= 0x80000007u;
++        if (!(mask & 7)) return kIOReturnSuccess;
+         uint64_t last=0;memcpy(&last,r+kNotifyLastTime,8);
+         io_user_reference_t args[12]={mask,info->swapID};
+         unsigned count=2;
+-        for(unsigned word=0;word<5;++word) {
++        for(unsigned word=0;word<3;++word) {
+             if(!(mask>>word&1))continue;
+             const uint64_t value=word==1?((last && info->words[0]>=last)?(info->words[0]-last):0):info->words[word];
+             const unsigned need=mask>>31?2:1;
+@@ -2226,18 +2249,29 @@
+             else args[count++]=value;
+         }
+         native_legacy_c2_stats[5]=native_legacy_c2_stats[5]+1;
+-        if(info->words[0]){native_legacy_c2_stats[7]=native_legacy_c2_stats[7]+1;memcpy(r+kNotifyLastTime,&info->words[0],8);}
+         const IOReturn sendErr=nativeSendAsyncResult(reinterpret_cast<io_user_reference_t *>(r+kNotifyAsyncReference),kIOReturnSuccess,args,count,
+                                                      kIOUserNotifyOptionCanDrop);
+-        if(sendErr)native_legacy_c2_stats[6]=(uint32_t)sendErr;
++        if(sendErr) {
++            native_legacy_c2_stats[6]=(uint32_t)sendErr;
++            PongVsync::counts.frameError.set(sendErr);
++        } else {
++            if(info->words[0]){native_legacy_c2_stats[7]=native_legacy_c2_stats[7]+1;memcpy(r+kNotifyLastTime,&info->words[0],8);}
++            if (PongVsync::counts.frameSent.add()==1)
++                IOLog("pong-vsync: first frameinfo id=%u mask=0x%x count=%u\n",info->swapID,mask,count);
++        }
+         return sendErr;
+     }
+     // Swap info notifications (type 3) keep their word mask in the request; the display has no other notification type.
+     IOReturn setNotifyTagMaskGated(uint32_t type,void *request,uint32_t mask) override {
+         native_legacy_c2_stats[1]=native_legacy_c2_stats[1]+1;
+         native_legacy_c2_stats[2]=((uint64_t)type<<32)|mask;
+-        if(type!=3)return kIOReturnBadArgument;
+-        memcpy(static_cast<unsigned char *>(request)+kNotifyMask,&mask,4);return kIOReturnSuccess;
++        if(type!=3 || !request)return kIOReturnBadArgument;
++        mask &= 0x80000007u;
++        PongVsync::counts.frameMask.set(mask);
++        uint8_t *r=static_cast<uint8_t *>(request);
++        if (!(mask & 7)) bzero(r+kNotifyLastTime,8);
++        memcpy(r+kNotifyMask,&mask,4);
++        return kIOReturnSuccess;
+     }
+     // Classic OSAsyncReference64 is the only type-3 transport NativeLegacyDisplay implements;
+     // base IOMobileFramebufferLegacy::finfo_support_io_shared_queue (slot 461) returns true and
+@@ -2292,6 +2326,18 @@
+     }
+ #endif
+     bool validateSwap(const OriginalLegacySwapRequest *request) override {
++        // Stock swap_queue validates BEFORE entering its finalization gate.
++        // Serialize validated[], handoff and WS attribution with the timer.
++        auto loop=getWorkLoop();
++        if (!loop || !request) return false;
++        auto action=[](OSObject *owner,void *arg,void *,void *,void *)->IOReturn {
++            auto d=static_cast<NativeLegacyDisplay *>(owner);
++            auto r=static_cast<const OriginalLegacySwapRequest *>(arg);
++            return d->validateGated(r) ? kIOReturnSuccess : kIOReturnBadArgument;
++        };
++        return loop->runAction(action,this,const_cast<OriginalLegacySwapRequest *>(request))==kIOReturnSuccess;
++    }
++    bool validateGated(const OriginalLegacySwapRequest *request) {
+         // Qualified original request fields are packed; use memcpy for each
+         // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface
+         // with real original backing memory covering srcRect and dstRect inside
+@@ -2347,6 +2393,10 @@
+                 reason=5;accepted=true;
+             }
+         }
++        if(accepted && !isValidated(request) && validatedCount()>=8) {
++            reason=6;
++            accepted=false;
++        }
+         if(accepted){
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+             handOffConsole();
+@@ -2355,6 +2405,10 @@
+             else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}
+             addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+         else removeValidated(request);
++        if (!accepted && PongVsync::counts.failed.add()<=4)
++            IOLog("pong-vsync: reject id=%u reason=%u mask=%x/%x bg=%x options=%x/%x/%x dims=%ux%u\n",
++                  PongVsync::id(request),reason,word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8),
++                  word(kRequestOptions),word(kRequestOptions+4),word(kRequestOptions+8),word(kRequestDims),word(kRequestDims+4));
+         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
+     }
+     // The original slot-188 caller passes a uint32_t output and consumes an
+@@ -2455,6 +2509,7 @@
+     // physical size comes only from the provider's dot pitch; without one it is left out, as no panel size is known here.
+     bool publishDisplayAttributes(uint32_t width,uint32_t height) {
+         unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
++        hz=PongVsync::rate(hz);
+         uint8_t timingData[80]={};
+         uint32_t hTotal=width+160,vTotal=height+23;
+         auto word=[&](unsigned offset,uint32_t value){memcpy(timingData+offset,&value,4);};
+@@ -2551,6 +2606,7 @@
+         for(unsigned i=38;i<54;++i)edid[i]=0x01;   // no standard timings
+         // Detailed timing: the derived reduced-blanking timing of publishDisplayAttributes (blanking 160 x 23, sync 32 x 6, front 48 x 3).
+         unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
++        hz=PongVsync::rate(hz);
+         const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;
+         uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;if(clock>0xffff)clock=0xffff;
+         uint8_t *d=edid+54;
+@@ -2618,12 +2674,13 @@
+     // disable Metal GPU cloning and require an AppleM2Scaler device, freezing the built-in screen when mirroring.
+     uint32_t colorRemapMode=0;
+     IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
++        PongVsync::counts.mode.add();
+         if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+         setProperty("DisplayWidth",width,32);setProperty("DisplayHeight",height,32);setProperty("DPTimingModeId",timingID,32);
+         return kIOReturnSuccess;
+     }
+-    IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}
++    IOReturn setDisplayDevice(uint32_t) override {PongVsync::counts.device.add();return kIOReturnSuccess;}
+     // No gamma or color-matrix hardware: the scanout is the surface as given. By default (legacy-hw-color=1),
+     // accept gamma and color-matrix calls with kIOReturnSuccess (as Apple's virtual-machine display does):
+     // returning kIOReturnUnsupported causes macOS WindowServer to log "IOMFB was not able to set accessibility
+@@ -2640,10 +2697,19 @@
+         }
+         return cached!=0;
+     }
+-    IOReturn setGammaTable(void *) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
+-    IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;return kIOReturnSuccess;}
++    IOReturn setGammaTable(void *) override {
++        PongVsync::counts.gamma.add();
++        return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;
++    }
++    IOReturn setColorRemapMode(uint32_t mode) override {
++        PongVsync::counts.remap.add();
++        colorRemapMode=mode;return kIOReturnSuccess;
++    }
+     IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}
+-    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
++    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {
++        PongVsync::counts.matrix.add();
++        return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;
++    }
+ #endif
+ #define LEAF(n) __attribute__((noreturn,noinline)) void opaque##n() override { native_legacy_backend_guard(n,this,__builtin_return_address(0)); }
+     NATIVE_LEGACY_LEAVES(LEAF)

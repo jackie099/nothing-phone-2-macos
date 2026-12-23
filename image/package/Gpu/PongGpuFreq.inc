@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Included inside the platform namespace. The held worker owns HFI until
+// reset. The sysctl lock protects only the published copy and pin request.
+extern "C" {
+// Written by the touch thread on every report with a finger down.
+__attribute__((used)) uint64_t pong_gpu_touch_at = 0;
+__attribute__((used)) unsigned pong_gpu_touch_level = 0; // kern.pong_gpu_touch_level, 0 = off: no gain measured 2026-12-22 (100.1 vs 100.0 fps)
+}
+extern "C" {__attribute__((used)) unsigned pong_gpu_rule = 45;} // kern.pong_gpu_rule: how full the GPU may be in percent (8 ms rule), 0 = 32 ms rule
+static bool fingerDown()
+{
+    // 300 ms after the last report: the end of a drag and a flick's first frames.
+    uint64_t at=__atomic_load_n(&pong_gpu_touch_at,__ATOMIC_RELAXED),ns=0,now=mach_absolute_time();
+    if(!at || now<at)return at!=0;
+    absolutetime_to_nanoseconds(now-at,&ns);
+    return ns<300000000ull;
+}
+static IOLock *freqLock;
+static PongFreqStatus published;
+static int requested=-1;
+static unsigned lastIndex=2;
+static bool versionOK;
+static Mapping dist;
+static bool cycleDenied;
+static unsigned resetOwner;
+struct PongVoteGuard {
+    bool held;
+    PongVoteGuard() {
+        unsigned idle=0;
+        held=__atomic_compare_exchange_n(&resetOwner,&idle,1u,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+    }
+    ~PongVoteGuard() {if(held)__atomic_store_n(&resetOwner,0u,__ATOMIC_RELEASE);}
+};
+static unsigned gpuState() {return __atomic_load_n(&state,__ATOMIC_ACQUIRE);}
+
+static void publishFreq(PongFreqStatus &r)
+{
+    r.skipped=gmu.hfi.skipped;
+    IOLockLock(freqLock);
+    if(!r.active)requested=-1;
+    published=r;
+    __atomic_store_n(&lastIndex,r.level,__ATOMIC_RELEASE);
+    IOLockUnlock(freqLock);
+}
+
+static void completed(PongFreqStatus &r,unsigned index)
+{
+    if(index!=r.level) {
+        ++r.transitions;
+        if(index>r.level)++r.up;
+        else ++r.down;
+        r.level=index;
+        if(index>r.peak)r.peak=index;
+        r.measured=0;
+    }
+}
+
+static void stopScaling(PongFreqStatus &r,unsigned error,PongGpuStatus result=PongGpuSuccess)
+{
+    r.active=0;
+    r.error=error;
+    r.transport=result;
+    // The admission probe can only re-request the boot level. For any
+    // uncertain live transition order a final boot vote even if the last
+    // confirmed index was 2. Never reset CM3 under live WindowServer work.
+    if(gpuState()!=5)r.level=0;
+    else if(r.level!=2 || error==PongFreqVote) {
+        if(gx_live() && !PongAdrenoGmuVotePerfLevel(&gmu,2,1)) {
+            completed(r,2);
+            r.rollback=1;
+        } else {
+            r.rollback=2;
+            r.level=0; // Cannot claim 285 MHz without a fresh ACK.
+        }
+    }
+    publishFreq(r);
+    IOLog("pong-gpuclk: stopped error=%u status=%u rollback=%u level=%u skipped=%u\n",
+          r.error,r.transport,r.rollback,r.level,r.skipped);
+}
+
+// Optional telemetry uses the board's fault-contained scalar accessors.
+// Return the access status. Never report a stale word after a denied read.
+static int readCounter(const Mapping &m,size_t offset,uint32_t &value)
+{
+    if(!m.cpu || (offset&3) || offset+4>m.bytes)return EINVAL;
+    return pong_gpu_ld32(m.cpu+offset,&value);
+}
+
+static constexpr size_t gmOffset(unsigned word) {return word*4-0x68000;}
+static constexpr unsigned selectors=0x19171320; // XOCLK0 busy, XOCLK1..3 BCL
+static bool setupCounters()
+{
+    // Stock Cape GICD. Observe pending bits only. No IRQ enable or clear.
+    if(!map(dist,0x17100000,0x1000) || gpuState()!=5 || !gx_live() || healthy(nullptr))return false;
+    const auto &gm=windows[PongGpuGmu];
+    // Nothing gen7_start and gen7_gmu_register_config. Only count events.
+    // No change to AOSS ACD or the TZ-dependent BCL feature state.
+    return !pong_gpu_st32(gm.cpu+gmOffset(0x23b0e),0xff000000) &&
+           !pong_gpu_st32(gm.cpu+gmOffset(0x1f841),selectors) &&
+           !pong_gpu_st32(gm.cpu+gmOffset(0x1f840),1);
+}
+
+static bool sample(PongSample &s,PongFreqStatus &r)
+{
+    auto bad=[&](const char *check,unsigned value) {
+        r.lastSampleCheck=check;
+        r.lastSampleValue=value;
+        return false;
+    };
+    if(!gx_live())return bad("gx_live",0);
+    if(int rc=healthy(nullptr))return bad("healthy",rc);
+    const auto &gm=windows[PongGpuGmu];
+    const auto &core=windows[PongGpuCore];
+    uint32_t v,cpu,limit;
+    if(int rc=readCounter(gm,gmOffset(0x1f841),v))return bad("selectors.read",rc);
+    if(v!=selectors)return bad("selectors",v);
+    if(int rc=readCounter(gm,gmOffset(0x1f840),v))return bad("enable.read",rc);
+    if(!(v&1))return bad("enable",v);
+    if(int rc=readCounter(gm,gmOffset(0x23b0e),v))return bad("busy_mask.read",rc);
+    if(v!=0xff000000)return bad("busy_mask",v);
+    if(int rc=readCounter(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_INFO),v))return bad("gmu2host.read",rc);
+    if(v&((1u<<23)|(1u<<15)))return bad("gmu2host",v);
+    if(int rc=readCounter(gm,gmOffset(0x23b05),v))return bad("ao.read",rc);
+    if(v&0x29)return bad("ao",v);
+    // SPI 19/30/31 (CPU LMh/DCVSH), SPI 286 (GPU frequency limiter).
+    if(int rc=readCounter(dist,0x204,cpu))return bad("cpu_irq.read",rc);
+    if(int rc=readCounter(dist,0x224,limit))return bad("gpu_irq.read",rc);
+    s.signals=((cpu&0xc0080000u)?8u:0u)|((limit&(1u<<30))?16u:0u);
+    for(unsigned i=0;i<3;i++)
+        if(int rc=readCounter(gm,gmOffset(0x1f846+2*i),s.limit[i]))
+            return bad(i==0?"limit0.read":i==1?"limit1.read":"limit2.read",rc);
+    // As in fdperf, CP_ALWAYS_COUNT cycles per microsecond. Observe CP0
+    // only while it has selector 0. Never reprogram a client's counter.
+    if(int rc=readCounter(gm,gmOffset(0x1f844),s.busy))return bad("busy.read",rc);
+    if(!cycleDenied) {
+        if(readCounter(core,0x8d0*4,v))cycleDenied=true;
+        else if(!v) {
+            s.cyclesValid=!readCounter(core,0x300*4,s.cycles);
+            cycleDenied=!s.cyclesValid;
+        }
+    }
+    s.us=microseconds();
+    return true;
+}
+
+static void scale()
+{
+    PongFreqStatus r={};
+    r.peak=r.level=2;
+    r.pin=-1;
+    auto lock=IOLockAlloc();
+    if(!lock) {record("DCVS disabled, lock",1);return;}
+    published=r;
+    __atomic_store_n(&freqLock,lock,__ATOMIC_RELEASE);
+    if(!versionOK || gmu.hfi.skipped || !PongAdrenoScaleReady(&inputs,&power))
+        return stopScaling(r,PongFreqTable);
+    PongGovernor governor={};
+    {
+        PongVoteGuard guard;
+        if(!guard.held || !setupCounters())return stopScaling(r,PongFreqSetup);
+    }
+    unsigned failures=0,skip=0;
+    for(;;) {
+        if(r.active || failures) {
+            // Waiting out the whole period would start every drag with four slow frames.
+            const bool was=fingerDown();
+            const unsigned period=!failures && __atomic_load_n(&pong_gpu_rule,__ATOMIC_RELAXED)?8:32;
+            for(unsigned slept=0;slept<period;slept+=8) {
+                IOSleep(8);
+                if(!was && !failures && fingerDown())break;
+            }
+        }
+        PongVoteGuard guard;
+        if(!guard.held) {IOSleep(2);continue;}
+        if(gpuState()!=5 || cancelled())return stopScaling(r,PongFreqStopped);
+        if(pong_gpu_fault_count())return stopScaling(r,PongFreqFault);
+        if(r.active && dbgGpu.claim()){
+            unsigned level=r.level;
+            int rc=dbgMillis()>=dbgGpu.until ? ETIMEDOUT :
+                exchangeDbg(dbgGpu.in,dbgGpu.n,dbgGpu.out,dbgGpu.used,level);
+            if(!rc && level!=r.level){
+                completed(r,level);
+                governor.slow=0;
+                governor.prev.cyclesValid=false;
+                publishFreq(r);
+            }
+            dbgGpu.finish(rc);
+            if(rc && (gmu.hfi.pending_header || gmu.hfi.poisoned || rc==EIO))
+                return stopScaling(r,PongFreqVote,PongGpuIo);
+            continue;
+        }
+        if(skip) {--skip;continue;}
+        PongSample current={};
+        unsigned to=0;
+        if(sample(current,r)) {
+            if(!r.active) {
+                if(cancelled() || gpuState()!=5)return stopScaling(r,PongFreqStopped);
+                const auto probe=PongAdrenoGmuVotePerfLevel(&gmu,2,0);
+                if(probe)return stopScaling(r,PongFreqProbe,probe);
+                governor.prev=current;
+                failures=0;
+                r.active=1;
+                publishFreq(r);
+                record("DCVS ready, HFI 1..13",0,220,900);
+                continue;
+            }
+            IOLockLock(lock);
+            r.pin=requested;
+            IOLockUnlock(lock);
+            const unsigned want=__atomic_load_n(&pong_gpu_touch_level,__ATOMIC_RELAXED);
+            governor.floor=fingerDown()?(want>13?13:want):0;
+            governor.fast=__atomic_load_n(&pong_gpu_rule,__ATOMIC_RELAXED);
+            to=governor.next(current,r);
+        }
+        if(!to) {
+            if(++r.sampleErrors==1)
+                IOLog("pong-gpuclk: sample check=%s value=0x%llx level=%u\n",
+                      r.lastSampleCheck,(unsigned long long)r.lastSampleValue,r.level);
+            // Poll faults every 32 ms. Retry at 64 then 96 ms (672 ms
+            // through attempt eight, within the 1 s counter window).
+            if(++failures>=8)return stopScaling(r,PongFreqSample);
+            skip=failures==1?1:2;
+            publishFreq(r);
+            continue;
+        }
+        failures=0;
+        if(to!=r.level) {
+            if(gpuState()!=5 || cancelled())return stopScaling(r,PongFreqStopped);
+            const auto status=PongAdrenoGmuVotePerfLevel(&gmu,to,0);
+            if(status)return stopScaling(r,PongFreqVote,status);
+            completed(r,to);
+            governor.slow=0;
+            // The next rate interval straddles this transition.
+            governor.prev.cyclesValid=false;
+        }
+        publishFreq(r);
+    }
+}

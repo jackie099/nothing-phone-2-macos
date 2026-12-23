@@ -1,0 +1,524 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -1,3 +1,11 @@
++/* BootShim from UniXNU/uefi-sheng e1c225e ("expose embedded UNXNFAT1 payload via mailbox"), with the mailbox moved.
++   It copies the FD to FD_BASE and, when a UNXNFAT1 payload follows the FD in the kernel image, records the
++   payload's address and size in a 24-byte mailbox; without a payload it zeroes the mailbox. UniXNURamDiskDxe
++   reads it (pong.dsc passes it the same address). uefi-sheng uses 0xA70FF000, inside "FD Reserved"; on
++   Qualcomm, Silicium's SEC scans that region for live XBL code (PlatformPeiLib/XblProtocols.c), so pong uses
++   the last page of the FD copy instead: erased free space of FVMAIN_COMPACT, which FV walkers never read. */
++#define UNIXNU_RAMDISK_MAILBOX (FD_BASE + FD_SIZE - 0x1000)
++
+ _Head:
+   adr   x1, _Payload    /* Set _Entry address */
+   b     _Start          /* Jump to the real code */
+@@ -7,7 +15,7 @@
+   .quad FD_BASE         /* Text Offset */
+ 
+ _StackSize:
+-  .quad FD_SIZE + (_Payload - _Head) /* ARM64 image includes shim and firmware */
++  .quad FD_SIZE + (_Payload - _Head) /* Complete shim and payload */
+   .quad 0               /* Flags */
+   .quad 0               /* Reserved */
+   .quad 0               /* Reserved */
+@@ -17,6 +25,7 @@
+ #endif
+ 
+ _Start:
++  mov   x11, x1          /* Save _Payload (source FD base) */
+   mov   x4, x1
+   ldr   x5, =FD_BASE
+   cmp   x4, x5
+@@ -31,12 +40,65 @@
+   ldr   x5, =FD_BASE
+ 
+ _Entry:
++  /* Record optional embedded UNXNFAT1 payload right after SILICIUM_UEFI.fd
++     into the 24-byte mailbox UNIXNU_RAMDISK_MAILBOX (last page of the FD copy). */
++  ldr   x12, =UNIXNU_RAMDISK_MAILBOX
++  mov   x13, xzr
++  str   x13, [x12]
++  str   x13, [x12, #8]
++  str   x13, [x12, #16]
++  ldr   x14, =FD_SIZE
++  add   x14, x11, x14
++  ldr   x15, [x14]
++  ldr   x16, =0x315441464E584E55  /* "UNXNFAT1" */
++  cmp   x15, x16
++  b.ne  _NoEmbeddedRd
++  ldr   w17, [x14, #20]           /* chunk count */
++  cbz   w17, _NoEmbeddedRd
++  cmp   w17, #1024
++  b.hi  _NoEmbeddedRd
++  sub   w17, w17, #1
++  add   x15, x14, #24
++  add   x15, x15, x17, lsl #3
++  ldr   w16, [x15]                /* last chunk offset */
++  ldr   w17, [x15, #4]            /* last chunk length */
++  add   x16, x16, x17
++  add   x16, x16, #4095
++  bic   x16, x16, #4095
++  ldr   x15, =0x314B44524E584E55  /* "UNXNRDK1" */
++  str   x15, [x12]
++  str   x14, [x12, #8]
++  str   x16, [x12, #16]
++_NoEmbeddedRd:
++  dc    cvac, x12
++  dsb   sy
++  /* Publish the copied instructions before executing them. */
++  dsb   sy
++  mrs   x9, ctr_el0
++  ubfx  x9, x9, #16, #4
++  mov   x10, #4
++  lsl   x9, x10, x9
++  sub   x10, x9, #1
++  bic   x8, x5, x10
++  ldr   x7, =FD_SIZE
++  add   x7, x5, x7
++
++_CleanLoop:
++  dc    cvac, x8
++  add   x8, x8, x9
++  cmp   x8, x7
++  b.lo  _CleanLoop
++  dsb   sy
++  ic    iallu
++  dsb   sy
++  isb
+   br    x5
+ 
+ _Dead:
+   b     _Dead
+ 
+ .text
++.ltorg
+ .align 4
+ 
+ _Payload:
+diff --git a/Platforms/Nothing/pongPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Nothing/pongPkg/Library/MemoryMapLib/MemoryMapLib.c
+--- a/Platforms/Nothing/pongPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/Nothing/pongPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -26,6 +26,10 @@
+   {"Sched Heap",         0xA76D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"FV Region",          0xA7AD9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"UEFI RESV",          0xA7ED9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  // ABL loads the kernel image here (Android's kernel code starts at 0xA8000000 on this phone). A UniXNU payload
++  // embedded after the FD stays in this range and is read in place, so DXE must not allocate from it (uefi-sheng
++  // reserves the same 256 MiB).
++  {"Kernel",             0xA8000000, 0x10000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"Display Reserved",   0xB8000000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+   {"OEM VM",             0xBB000000, 0x05000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"MTE Reserved",       0xC0000000, 0x20000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+diff --git a/Platforms/Nothing/pongPkg/Include/APRIORI.inc b/Platforms/Nothing/pongPkg/Include/APRIORI.inc
+--- a/Platforms/Nothing/pongPkg/Include/APRIORI.inc
++++ b/Platforms/Nothing/pongPkg/Include/APRIORI.inc
+@@ -40,11 +40,19 @@
+   INF Binaries/pong/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+ 
+   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++!endif
+   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+ 
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF Binaries/pong/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
++!endif
+ 
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+ 
+@@ -85,9 +93,17 @@
+ 
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
++!endif
+ 
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF Binaries/pong/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
++!endif
+   INF Binaries/pong/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
+diff --git a/Platforms/Nothing/pongPkg/Include/DXE.inc b/Platforms/Nothing/pongPkg/Include/DXE.inc
+--- a/Platforms/Nothing/pongPkg/Include/DXE.inc
++++ b/Platforms/Nothing/pongPkg/Include/DXE.inc
+@@ -37,11 +37,19 @@
+ 
+   INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
+   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++!endif
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+ 
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF Binaries/pong/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
++!endif
+   INF Binaries/pong/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+@@ -68,7 +76,11 @@
+ !endif
+   INF Binaries/pong/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF Binaries/pong/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
++!endif
+   INF Binaries/pong/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+@@ -92,9 +104,17 @@
+ 
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
++!endif
+ 
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF Binaries/pong/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
++!endif
+   INF Binaries/pong/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+   INF Binaries/pong/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
+diff --git a/Platforms/Nothing/pongPkg/pong.dsc b/Platforms/Nothing/pongPkg/pong.dsc
+--- a/Platforms/Nothing/pongPkg/pong.dsc
++++ b/Platforms/Nothing/pongPkg/pong.dsc
+@@ -85,6 +85,18 @@
+   UniXNUPkg/Application/UniXNU/UniXNU.inf
+   UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+   DarwinBootPkg/Driver/DarwinBoot.inf
++  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf {
++    <LibraryClasses>
++      # Brotli chunk decoder (firmware/unixnu-ramdisk-brotli.patch in UniXNU): Mu basecore's brotli library, linked
++      # into this driver only. Its constructor registers a GUIDed-section handler, so the driver gets the DXE
++      # ExtractGuidedSectionLib instead of the PrePi one SiliciumPkg maps for every module type.
++      NULL|MdeModulePkg/Library/BrotliCustomDecompressLib/BrotliCustomDecompressLib.inf
++      ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
++    <BuildOptions>
++      # Same mailbox as pong's BootShim (last page of the FD copy); the payload must lie in the reserved Kernel region;
++      # no /chosen initrd fallback. Needs firmware/unixnu-ramdisk-mailbox-address.patch in UniXNU.
++      *_*_*_CC_FLAGS = -DUNIXNU_RAMDISK_MAILBOX=$(FD_BASE)+$(FD_SIZE)-0x1000 -DUNIXNU_RAMDISK_SOURCE_BASE=0xA8000000 -DUNIXNU_RAMDISK_SOURCE_LIMIT=0xB8000000 -DUNIXNU_RAMDISK_EMBEDDED_ONLY -DUNIXNU_RAMDISK_BROTLI
++  }
+   pongPkg/Drivers/PongBootMemoryDxe/PongBootMemoryDxe.inf
+   pongPkg/Test/PongPayloadProbe/PongPayloadProbe.inf
+   pongPkg/Test/PongInitrdTest/PongInitrdTest.inf
+diff --git a/Platforms/Nothing/pongPkg/pong.fdf b/Platforms/Nothing/pongPkg/pong.fdf
+--- a/Platforms/Nothing/pongPkg/pong.fdf
++++ b/Platforms/Nothing/pongPkg/pong.fdf
+@@ -90,6 +90,10 @@
+ !if $(PONG_INITRD_DISK_ENABLED) == 1
+   INF pongPkg/Drivers/PongBootMemoryDxe/PongBootMemoryDxe.inf
+ !endif
++!if $(PONG_UNIXNU_RAMDISK) == 1
++  # UniXNU payload: UNXNFAT1 (1 MiB UEFI-compressed or Brotli chunks) embedded after the FD, found via the BootShim mailbox.
++  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++!endif
+ 
+   # RAM Manager
+   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
+diff --git a/Silicon/Qualcomm/QcomPkg/Extra.fdf.inc b/Silicon/Qualcomm/QcomPkg/Extra.fdf.inc
+--- a/Silicon/Qualcomm/QcomPkg/Extra.fdf.inc
++++ b/Silicon/Qualcomm/QcomPkg/Extra.fdf.inc
+@@ -1,3 +1,7 @@
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF QcomPkg/Applications/MassStorage/MassStorage.inf
++!endif
+ 
+ !include SiliciumPkg/Extra.fdf.inc
+diff --git a/Silicon/Silicium/SiliciumPkg/Extra.fdf.inc b/Silicon/Silicium/SiliciumPkg/Extra.fdf.inc
+--- a/Silicon/Silicium/SiliciumPkg/Extra.fdf.inc
++++ b/Silicon/Silicium/SiliciumPkg/Extra.fdf.inc
+@@ -9,7 +9,11 @@
+   #
+   INF MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+   INF PcBdsPkg/MsBootPolicy/MsBootPolicy.inf
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: left out (see firmware/README.md in UniXNU-pong).
++!else
+   INF SiliciumPkg/Applications/UFPLoader/UFPLoader.inf
++!endif
+ !ifdef ENABLE_UFP_FACTORY
+   INF SiliciumPkg/Applications/UFP/ufpdevicefw.inf
+ !endif
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
+--- a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
+@@ -132,7 +132,7 @@
+   // Read EFI Application Section
+   Status = mFv2Protocol->ReadSection (mFv2Protocol, FileGuid, EFI_SECTION_PE32, 0, &Buffer, &Size, &AuthenticationStatus);
+   if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "%a: Failed to Read EFI Application Section from %a! Status = %r\n", __FUNCTION__, FileGuid, Status));
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Read EFI Application Section from %g! Status = %r\n", __FUNCTION__, FileGuid, Status));
+     return Status;
+   }
+ 
+@@ -150,7 +150,7 @@
+   // Init Boot Option
+   Status = EfiBootManagerInitializeLoadOption (BootOption, LoadOptionNumberUnassigned, LoadOptionTypeBoot, Attributes, Description, DevicePath, OptionalData, OptionalDataSize);
+   if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "%a: Failed to Init Boot Option for %a! Status = %r\n", __FUNCTION__, FileGuid, Status));
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Init Boot Option for %g! Status = %r\n", __FUNCTION__, FileGuid, Status));
+ 
+     // Free Buffers
+     FreePool (Buffer);
+diff --git a/Platforms/Nothing/pongPkg/Include/RAW.inc b/Platforms/Nothing/pongPkg/Include/RAW.inc
+--- a/Platforms/Nothing/pongPkg/Include/RAW.inc
++++ b/Platforms/Nothing/pongPkg/Include/RAW.inc
+@@ -190,10 +190,18 @@
+   }
+ !endif
+ 
++!if $(PONG_RAM_ONLY) == 1
++  # RAM-only image: pong's uefipil.cfg with an empty [AUTO] list (see firmware/README.md in UniXNU-pong).
+   FILE FREEFORM = 21E9BDD9-6C3F-4F10-84A5-BBEC322741F1 {
+     SECTION UI = "uefipil.cfg"
++    SECTION RAW = pongPkg/RawFiles/uefipil-ram-only.cfg
++  }
++!else
++  FILE FREEFORM = 21E9BDD9-6C3F-4F10-84A5-BBEC322741F1 {
++    SECTION UI = "uefipil.cfg"
+     SECTION RAW = Binaries/pong/RawFiles/uefipil.cfg
+   }
++!endif
+ 
+   FILE FREEFORM = 45FE4B7C-150C-45DA-A021-4BEB2048EC6F {
+     SECTION UI = "QcomChargerCfg.cfg"
+diff --git a/Platforms/Nothing/pongPkg/RawFiles/uefipil-ram-only.cfg b/Platforms/Nothing/pongPkg/RawFiles/uefipil-ram-only.cfg
+new file mode 100644
+--- /dev/null
++++ b/Platforms/Nothing/pongPkg/RawFiles/uefipil-ram-only.cfg
+@@ -0,0 +1,208 @@
++[PIL]
++CfgVersion = 1
++
++########################################################################
++## 
++##   PIL configuration, contains the base address and size of image load
++##   information region in IMEM
++##
++########################################################################\
++
++[IMAGE_LOAD_INFO_REGION]
++ImageLoadInfoBase = 0x146AA94C
++ImageLoadInfoSize = 200
++
++########################################################################
++## 
++##   PIL configuration, contains the list of images which is allowed 
++##   to be loaded by PIL in retail. PIL does not support images beyond
++##   the list
++##
++########################################################################\
++
++[RETAIL]
++ABL
++SPSS
++ImageFv
++FULL_ADSP
++
++########################################################################
++## 
++##   PIL configuration, contains the list of images which will be 
++##   loaded by PIL by default
++##
++########################################################################\
++
++[AUTO]
++# RAM-only image (UniXNU-pong): nothing is auto-loaded. pong lists ABL here, read from the abl partition;
++# this image has no partition drivers, and PILDxe calls a target panic when an [AUTO] image fails to load.
++#ABL
++
++########################################################################
++## 
++##   PIL image configuration, updated to Palima V3 memory map
++##
++########################################################################\
++[FULL_ADSP]
++Type = elf_split
++#PartiLabel = modem_a
++#PartiRootGuid = 
++PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\adsp
++SubsysID = 1
++#BSP Audio enlarge adsp mem size-7M for add voice-lvve algorithm, 2022.11.24
++ResvMemoryStart = 0x85700000
++ResvMemorySize = 0x2800000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "36FE27E1 33E9 45AD 98DA C88438CA8816"
++
++[FULL_SLPI]
++Type = elf_split
++#PartiLabel = modem_a
++#PartiRootGuid = 
++PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\slpi
++SubsysID = 12
++ResvMemoryStart = 0x88000000
++ResvMemorySize = 0x1900000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "B2DCFC34 B2A0 4BB7 BDB0 31DB01E3CC2A"
++
++[FULL_CDSP]
++Type = elf_split
++#PartiLabel = modem_a
++#PartiRootGuid = 
++PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\cdsp
++SubsysID = 18
++ResvMemoryStart = 0x89900000
++ResvMemorySize = 0x2000000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "45E14C04 D134 4EE4 AC13 7098F0A9F261"
++
++#[FULL_NPU]
++#Type = elf_split
++##PartiLabel = modem_a
++##PartiRootGuid = 
++#PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++#ImagePath = \image\npu
++#SubsysID = 23
++#ResvMemoryStart = 0x86900000
++#ResvMemorySize = 0x500000
++#ImageLoadInfo = Yes
++#OverrideElfAddr = Yes
++#ProxyGuid = "45654140 778E 4384 8EEC 703FDACE3172"
++
++[FULL_MODEM]
++Type = elf_split
++#PartiLabel = modem_a
++#PartiRootGuid = 
++PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\modem
++SubsysID = 4
++ResvMemoryStart = 0x8BC00000
++ResvMemorySize = 0x13200000  
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "61513695 E0C6 4F07 BF41 A51A7770640E"
++
++[CORE_ADSP]
++Type = elf_split
++PartiLabel = core_nhlos_a
++#PartiRootGuid = 
++#PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\adsp
++SubsysID = 1
++#BSP Audio enlarge adsp mem size-7M for add voice-lvve algorithm, 2022.11.24
++ResvMemoryStart = 0x85700000
++ResvMemorySize = 0x2800000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "36FE27E1 33E9 45AD 98DA C88438CA8816"
++
++[CORE_SLPI]
++Type = elf_split
++PartiLabel = core_nhlos_a
++#PartiRootGuid = 
++#PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\slpi
++SubsysID = 12
++ResvMemoryStart = 0x88000000
++ResvMemorySize = 0x1900000	
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "B2DCFC34 B2A0 4BB7 BDB0 31DB01E3CC2A"
++
++[CORE_CDSP]
++Type = elf_split
++PartiLabel = core_nhlos_a
++#PartiRootGuid = 
++#PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\cdsp
++SubsysID = 18
++ResvMemoryStart = 0x89900000
++ResvMemorySize = 0x2000000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "45E14C04 D134 4EE4 AC13 7098F0A9F261"
++
++#[CORE_NPU]
++#Type = elf_split
++#PartiLabel = core_nhlos_a
++##PartiRootGuid = 
++##PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++#ImagePath = \image\npu
++#SubsysID = 23
++#ResvMemoryStart = 0x86900000
++#ResvMemorySize = 0x500000
++#ImageLoadInfo = Yes
++#OverrideElfAddr = Yes
++#ProxyGuid = "45654140 778E 4384 8EEC 703FDACE3172"
++
++[CORE_MODEM]
++Type = elf_split
++PartiLabel = core_nhlos_a
++#PartiRootGuid = 
++#PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\modem
++SubsysID = 4
++ResvMemoryStart = 0x8BC00000
++ResvMemorySize = 0x13200000 
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "61513695 e0c6 4f07 bf41 a51a7770640e"
++
++[SPSS]
++Type = elf_split
++#PartiLabel = modem_a
++#PartiRootGuid = 
++PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"
++ImagePath = \image\spss1t
++SubsysID = 14
++ResvMemoryStart = 0x8BA00000
++ResvMemorySize = 0x180000
++ImageLoadInfo = Yes
++OverrideElfAddr = Yes
++ProxyGuid = "2B4DE7E9 B796 4FE7 B210 49F11C6BABC2"
++
++[ABL]
++Type = elf_fv
++#PartiLabel = abl_a
++#PartiRootGuid = 
++PartiGuid = "BD6928A1 4CE0 A038 4F3A 1495E3EDDFFB"
++SubsysID = 21
++ImageLoadInfo = No
++Unlock = Yes
++
++[ImageFv]
++Type = elf_fv
++#PartiLabel = imagefv_a
++#PartiRootGuid = 
++PartiGuid = "17911177 C9E6 4372 933C 804B678E666F"
++SubsysID = 20
++ImageLoadInfo = No
++Unlock = Yes
++

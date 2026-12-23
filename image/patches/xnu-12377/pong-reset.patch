@@ -1,0 +1,1459 @@
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -277,7 +277,6 @@
+ void pong_count_console_line(const char *s, uint32_t len);
+ void pong_count_summary(void (*note)(const char *));
+ static bool pong_count_half_noted, pong_count_late_noted;
+-static uint64_t pong_count_dumped_at;
+ static char pong_count_line[160];
+ static uint32_t pong_count_line_len;
+ 
+@@ -609,6 +608,80 @@
+ 
+ /* Only a received command can grant time. Petting, TX, automatic
+  * replays, enumeration and userspace polls cannot extend the deadline. */
++/* One outstanding event per core. No printing, lock acquisition, extra
++ * stack walk or Device access on the preemption measurement path. */
++struct pong_latency {
++	uint32_t state;
++	unsigned mode;
++	uint64_t start, end, net, threshold;
++	uintptr_t bt[3], finish;
++};
++static struct pong_latency pong_slow[8];
++static uint32_t pong_slow_count;
++void pong_latency_save(unsigned, unsigned, uint64_t, uint64_t, uint64_t, uint64_t, const uintptr_t *, uintptr_t);
++__attribute__((noinline)) void
++pong_latency_save(unsigned cpu, unsigned mode, uint64_t start, uint64_t end,
++    uint64_t net, uint64_t threshold, const uintptr_t *bt, uintptr_t finish)
++{
++	if (cpu >= 8) {
++		return;
++	}
++	(void)__atomic_add_fetch(&pong_slow_count, 1u, __ATOMIC_RELAXED);
++	struct pong_latency *slot = &pong_slow[cpu];
++	uint32_t empty = 0;
++	if (!__atomic_compare_exchange_n(&slot->state, &empty, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
++		return;
++	}
++	slot->mode = mode;
++	slot->start = start;
++	slot->end = end;
++	slot->net = net;
++	slot->threshold = threshold;
++	for (unsigned i = 0; i < 3; ++i) {
++		slot->bt[i] = bt[i];
++	}
++	slot->finish = finish;
++	__atomic_store_n(&slot->state, 2u, __ATOMIC_RELEASE);
++}
++
++/* Single reader on the existing SMP reporting thread. Keep line writes
++ * serialized with the live reader and release the mutex between lines.
++ * Deadline/reset decisions, USB expiry and Gunyah pets stay on the timer. */
++static uint32_t pong_report_pending;
++static uint32_t pong_pet_failures;
++static uint64_t pong_tick_previous, pong_tick_largest;
++void pong_report_work(void);
++__attribute__((noinline)) void
++pong_report_work(void)
++{
++	char line[320];
++	if (pong_panic_reset_ran || console_suspended || !is_console_initialized()) {
++		return;
++	}
++	for (unsigned cpu = 0; cpu < 8; ++cpu) {
++		struct pong_latency *s = &pong_slow[cpu];
++		if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != 2) {
++			continue;
++		}
++		snprintf(line, sizeof(line), "\npong-slow: cpu=%u mode=%u total=%u start=%llu end=%llu net=%llu limit=%llu bt=%lx/%lx/%lx finish=%lx\n",
++		    cpu, s->mode, __atomic_load_n(&pong_slow_count, __ATOMIC_RELAXED), s->start, s->end,
++		    s->net, s->threshold, s->bt[0], s->bt[1], s->bt[2], s->finish);
++		__atomic_store_n(&s->state, 0u, __ATOMIC_RELEASE);
++		pong_smp_line(line);
++	}
++	unsigned flags = __atomic_exchange_n(&pong_report_pending, 0u, __ATOMIC_ACQUIRE);
++	if (flags) {
++		uint64_t begin = pong_cnt();
++		pong_smp_line(flags & 2 ? "\npong: 10 s before the pong-wdt deadline: boot counters\n" :
++		    "\npong: half the pong-wdt span: boot counters so far\n");
++		pong_count_summary(pong_smp_line);
++		snprintf(line, sizeof(line), "pong-report: thread flags=%u ticks=%llu maxTickGap=%llu failedPets=%u slow=%u\n",
++		    flags, pong_cnt() - begin, __atomic_load_n(&pong_tick_largest, __ATOMIC_RELAXED),
++		    __atomic_load_n(&pong_pet_failures, __ATOMIC_RELAXED), __atomic_load_n(&pong_slow_count, __ATOMIC_RELAXED));
++		pong_smp_line(line);
++	}
++}
++
+ static uint64_t pong_usb_until;
+ static uint32_t pong_usb_reset_pending;
+ void pong_usb_dump_done(unsigned mode);
+@@ -689,9 +762,7 @@
+ 
+ 	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
+ 	pong_note(line);
+-	if (!pong_panic_reset_ran && (pong_count_dumped_at == 0 || pong_cnt() - pong_count_dumped_at > 15 * pong_freq)) {
+-		pong_count_summary(pong_note);
+-	}
++	/* Reset cannot wait for a report or spend tens of ms in an IRQ. */
+ 	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
+ 	if ((int32_t)r >= 0) {
+ 		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
+@@ -709,6 +780,65 @@
+ 	pong_note(line);
+ 	pong_wdt_on = false;
+ 	pong_quiet = 0;
++}
++
++/* One panic record, emitted by the debugger before reboot. Never acquire
++ * the console lock here. A stopped CPU can own it. Do not touch a ring
++ * header or anything outside the already mapped Android zones.
++ * Disjoint offsets across the eight mirrors keep seven ordinary copies
++ * of every tail byte available even where a capsule covers one copy. */
++struct pong_capsule {
++	uint32_t magic, cpu;
++	uint64_t caller, tick, armed;
++	uint32_t len;
++	char text[344];
++	uint32_t crc;
++};
++_Static_assert(sizeof(struct pong_capsule) == 384, "PNC4 layout");
++_Static_assert(64 + 15 * 983 + 384 <= 16384, "PNC4 slice");
++static struct pong_capsule pong_pnc;
++static inline volatile uint8_t *
++pong_pnc_slot(unsigned i, unsigned k)
++{
++	return pong_ro_ring[i] + PONG_RING_HDR + (i % 8) * 16384 + 64 + k * 983;
++}
++
++void pong_panic_record(unsigned, uint64_t, const char *, unsigned);
++__attribute__((noinline)) void
++pong_panic_record(unsigned cpu, uint64_t caller, const char *s, unsigned n)
++{
++	if (!__atomic_load_n(&pong_log_ready, __ATOMIC_ACQUIRE) ||
++	    pong_ro_rings != 16 || pong_ro_cap != 262096 || cpu >= 8) {
++		return;
++	}
++	struct pong_capsule *c = &pong_pnc;
++	c->magic = 0x34434e50; /* PNC4 */
++	c->cpu = cpu;
++	c->caller = caller;
++	c->tick = pong_cnt();
++	c->armed = pong_wdt_armed;
++	c->len = n < sizeof(c->text) ? n : (unsigned)sizeof(c->text);
++	for (unsigned j = 0; j < c->len; ++j) {
++		c->text[j] = s[j];
++	}
++	const uint8_t *p = (const uint8_t *)c;
++	uint32_t crc = ~0u;
++	for (unsigned j = 0; j < sizeof(*c) - 4; ++j) {
++		crc ^= p[j];
++		for (unsigned b = 0; b < 8; ++b) {
++			crc = (crc >> 1) ^ ((0u - (crc & 1)) & 0xedb88320u);
++		}
++	}
++	c->crc = ~crc;
++	for (unsigned k = 0; k < 16; ++k) {
++		for (unsigned i = 0; i < 16; ++i) {
++			volatile uint8_t *dst = pong_pnc_slot(i, k);
++			for (unsigned j = 0; j < sizeof(*c); ++j) {
++				dst[j] = p[j] ^ pong_mask(64 + i * 16 + k, j);
++			}
++		}
++		__builtin_arm_dsb(0xf);
++	}
+ }
+ 
+ void
+@@ -769,6 +899,25 @@
+ 			}
+ 		}
+ 	}
++	/* Invalidate any prior panic before publishing the map. */
++	if (pong_ro_rings == 16 && pong_ro_cap == 262096) {
++		for (unsigned i = 0; i < 16; i++) {
++			for (unsigned k = 0; k < 16; k++) {
++				volatile uint8_t *p = pong_pnc_slot(i, k);
++				for (unsigned j = 0; j < 4; ++j) {
++					p[j] = pong_mask(64 + i * 16 + k, j);
++				}
++			}
++		}
++	}
++	extern unsigned pong_vsync_enabled, pong_metal_observe;
++	unsigned clock = 1, metal = 1;
++	if (PE_parse_boot_argn("pong-vsync", &clock, sizeof(clock)) && !clock) {
++		pong_vsync_enabled = 0;
++	}
++	if (PE_parse_boot_argn("pong-metal", &metal, sizeof(metal)) && !metal) {
++		pong_metal_observe = 0;
++	}
+ 	/* Single boot CPU. No byte writer or USB reader can see a partial map. */
+ 	__builtin_arm_dmb(0xf);
+ 	__atomic_store_n(&pong_log_ready, true, __ATOMIC_RELEASE);
+@@ -805,36 +954,38 @@
+ 	uint64_t now = pong_cnt();
+ 	uint64_t interval = 0;
+ 
++	uint64_t previous = pong_tick_previous;
++	pong_tick_previous = now;
++	if (previous && now >= previous && now - previous > __atomic_load_n(&pong_tick_largest, __ATOMIC_RELAXED)) {
++		__atomic_store_n(&pong_tick_largest, now - previous, __ATOMIC_RELAXED);
++	}
+ 	bool held = pong_usb_active();
+ 	if (pong_wdt_on && (held || now - pong_wdt_armed < pong_wdt_span)) {
+ 		pong_wdt_last = now;
+-		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
++		if ((uint32_t)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL)) {
++			(void)__atomic_add_fetch(&pong_pet_failures, 1u, __ATOMIC_RELAXED);
++		}
+ 	}
+ 	uint32_t usb_mode = __atomic_exchange_n(&pong_usb_reset_pending, 0u, __ATOMIC_ACQUIRE);
+ 	if (!pong_panic_reset_ran && (usb_mode == 1 || usb_mode == 2)) {
+-		pong_count_dumped_at = 0;
+ 		pong_warm_reset(usb_mode == 2 ? "USB mode 2 no attach" : "USB 1b+ replay complete");
+ 		return;
+ 	}
+ 	/* Do not consume the pending probe reset during a live session. */
+ 	extern bool pong_take_reset_request(void);
+-	if (!pong_panic_reset_ran && !held && pong_take_reset_request()) {
++	/* pong-health always asks for a reset after its probes. A desktop image arms pong-wdt for a year: stay up there. */
++	if (!pong_panic_reset_ran && !held && pong_wdt_span < 86400 * pong_freq && pong_take_reset_request()) {
+-		pong_count_dumped_at = 0;
+ 		pong_warm_reset("pong-health probe complete");
+ 		return; /* PSCI returned: pong_warm_reset has stopped pets. */
+ 	}
+ 	/* Boot counters at half the span and 10 s before its end, from the timer (a console pet can end pets first). */
+ 	if (!pong_panic_reset_ran && pong_wdt_on && !pong_count_half_noted && now - pong_wdt_armed >= pong_wdt_span / 2) {
+ 		pong_count_half_noted = true;
+-		pong_count_dumped_at = now;
+-		pong_note("\npong: half the pong-wdt span: boot counters so far\n");
+-		pong_count_summary(pong_note);
++		(void)__atomic_fetch_or(&pong_report_pending, 1u, __ATOMIC_RELEASE);
+ 	} else if (!pong_panic_reset_ran && pong_wdt_on && !pong_count_late_noted && pong_wdt_span > 20 * pong_freq &&
+ 	    now - pong_wdt_armed >= pong_wdt_span - 10 * pong_freq) {
+ 		pong_count_late_noted = true;
+-		pong_count_dumped_at = now;
+-		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
+-		pong_count_summary(pong_note);
++		(void)__atomic_fetch_or(&pong_report_pending, 2u, __ATOMIC_RELEASE);
+ 	}
+ 	/* A concurrent console drain may publish a newer timestamp after
+ 	 * pong_tick sampled now. Do not interpret that as unsigned wrap. */
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1431,6 +1431,20 @@
+ #endif
+ }
+ 
++/* Mirror only the first debugger's already formatted panic string. Same
++ * formatter, same va_list traversal and console output as the stock path. */
++extern void pong_panic_record(unsigned, uint64_t, const char *, unsigned);
++static unsigned pong_panic_claim, pong_panic_len;
++static char pong_panic_buf[344];
++static void
++pong_panic_putc(char c)
++{
++	if (pong_panic_len < sizeof(pong_panic_buf)) {
++		pong_panic_buf[pong_panic_len++] = c;
++	}
++	consdebug_putc(c);
++}
++
+ /*
+  * Gather and save diagnostic information about a panic (or Debugger call).
+  *
+@@ -1515,7 +1529,12 @@
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wformat-nonliteral"
+ #pragma clang diagnostic ignored "-Wformat"
+-			_doprnt(debugger_panic_str, debugger_panic_args, consdebug_putc, 0);
++			if (!__atomic_exchange_n(&pong_panic_claim, 1u, __ATOMIC_RELAXED)) {
++				_doprnt(debugger_panic_str, debugger_panic_args, pong_panic_putc, 0);
++				pong_panic_record((unsigned)cpu_number(), debugger_panic_caller, pong_panic_buf, pong_panic_len);
++			} else {
++				_doprnt(debugger_panic_str, debugger_panic_args, consdebug_putc, 0);
++			}
+ #pragma clang diagnostic pop
+ 		}
+ 		paniclog_append_noflush("\n");
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -380,6 +380,10 @@
+ 			goto out;
+ 		}
+ 
++		extern void pong_latency_save(unsigned, unsigned, uint64_t, uint64_t, uint64_t, uint64_t, const uintptr_t *, uintptr_t);
++		_Static_assert(TO_BT_FRAMES == 3, "Pong timeout frames");
++		pong_latency_save((unsigned)cpu_number(), (unsigned)sched_preemption_disable_debug_mode,
++		    to.start_mt, to.end_mt, (uint64_t)net_duration, threshold, to.bt, (uintptr_t)__builtin_return_address(0));
+ 		if (__probable(sched_preemption_disable_debug_mode == SCHED_HYGIENE_MODE_PANIC)) {
+ 			kern_timeout_try_panic(KERN_TIMEOUT_PREEMPTION, 0, &to,
+ 			    "preemption disable timeout exceeded:", threshold);
+--- a/osfmk/kern/timeout.c
++++ b/osfmk/kern/timeout.c
+@@ -305,6 +305,10 @@
+ 		}
+ 	}
+ 
++	if (type == KERN_TIMEOUT_PREEMPTION) {
++		panic_plain("%s %s (start: %llu, end: %llu) bt=%lx/%lx/%lx%s", prefix, duration,
++		    start_mt, end_mt, to->bt[0], to->bt[1], to->bt[2], cpi);
++	}
+ 	panic_plain("%s %s (start: %llu, end: %llu)%s", prefix, duration, start_mt, end_mt, cpi);
+ }
+ 
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4004,7 +4004,8 @@
+ 	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
+ 	struct pong_surface surfaces[PONG_SURFACES];
+ };
+-static unsigned pong_metal_observe = 1;
++extern unsigned pong_metal_observe;
++unsigned pong_metal_observe = 1;
+ static struct pong_ws_run pong_ws[16];
+ static uint32_t pong_ws_runs, pong_applies;
+ static uint32_t pong_bgra_applies;
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -2816,6 +2816,12 @@
+ SYSCTL_PROC(_kern, OID_AUTO, sched_update_recommended_cores,
+     CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_LOCKED,
+     0, 0, sysctl_kern_update_sched_recommended_cores, "I", "");
++
++#if !__AMP__ && defined(__arm64__)
++extern int pong_sched_enabled;
++SYSCTL_INT(_kern, OID_AUTO, pong_sched, CTLFLAG_RW | CTLFLAG_LOCKED,
++    &pong_sched_enabled, 1, "Prefer fast cores for default and higher priorities (1), stock choice (0)");
++#endif /* !__AMP__ && __arm64__ */
+ 
+ #endif /* __arm64__ */
+ 
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -4643,7 +4643,68 @@
+ 	}
+ }
+ 
++#if !__AMP__ && defined(__arm64__)
+ /*
++ * This SMP build has one flat pset. Its searches take the lowest numbered
++ * idle CPU, on big.LITTLE boards a slow core, and a waking thread returns to
++ * its last CPU. pong 2026-12-22: 23.5 ms on a Cortex-A510 for work that takes
++ * 4.4 ms on an A710, with UI threads on the A510s. Prefer cores by priority:
++ * default and above on the CPUs the device tree marks P, the rest on E.
++ * A preference only: any idle CPU still beats waiting.
++ * kern.pong_sched=0 restores the stock choice.
++ */
++int pong_sched_enabled = 1;
++extern cpumap_t sched_fast_cpus(void);
++extern bool sched_smp_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason);
++
++cpumap_t
++sched_fast_cpus(void)
++{
++	static cpumap_t cached;
++	cpumap_t fast = os_atomic_load(&cached, relaxed);
++	if (!pong_sched_enabled) {
++		return 0;
++	}
++	if (fast == 0) {
++		const ml_topology_info_t *topology = ml_get_topology_info();
++		cpumap_t slow = 0;
++		for (unsigned i = 0; i < topology->num_cpus; i++) {
++			if (topology->cpus[i].cluster_type == CLUSTER_TYPE_P) {
++				bit_set(fast, topology->cpus[i].cpu_id);
++			} else {
++				bit_set(slow, topology->cpus[i].cpu_id);
++			}
++		}
++		if (slow == 0) {
++			fast = 0; /* All alike, no preference */
++		}
++		os_atomic_store(&cached, fast, relaxed);
++	}
++	return fast;
++}
++
++static inline bool
++sched_thread_wants_fast(thread_t thread)
++{
++	return thread->base_pri >= BASEPRI_DEFAULT || thread->sched_pri >= BASEPRI_RTQUEUES;
++}
++
++/* Clutch hook: leave a slow core once a fast one is idle. pset is locked. */
++bool
++sched_smp_thread_avoid_processor(processor_t processor, thread_t thread, __unused ast_t reason)
++{
++	cpumap_t fast = sched_fast_cpus();
++	processor_set_t pset = processor->processor_set;
++
++	if (fast == 0 || bit_test(fast, processor->cpu_id) || thread->bound_processor != PROCESSOR_NULL ||
++	    thread->sched_pri >= BASEPRI_RTQUEUES || !sched_thread_wants_fast(thread)) {
++		return false;
++	}
++	return (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & fast) != 0;
++}
++#endif /* !__AMP__ && __arm64__ */
++
++/*
+  *	choose_next_pset:
+  *
+  *	Return the next sibling pset containing
+@@ -5139,6 +5200,14 @@
+ 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
+ 					uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
+ 					uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
++#if !__AMP__ && defined(__arm64__)
++					cpumap_t fast = sched_fast_cpus();
++					cpumap_t wanted = sched_thread_wants_fast(thread) ? fast : ~fast;
++					if (fast != 0 && !bit_test(wanted, processor->cpu_id) && (idle_map & wanted) != 0) {
++						processor = PROCESSOR_NULL;
++						break;
++					}
++#endif /* !__AMP__ && __arm64__ */
+ 					/*
+ 					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
+ 					 * that needn't be avoided, don't continue running on the same core.
+@@ -5215,6 +5284,20 @@
+ 
+ 		/* there shouldn't be a pending AST if the processor is idle */
+ 		assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
++
++#if !__AMP__ && defined(__arm64__)
++		cpumap_t fast = sched_fast_cpus();
++		if (fast != 0) {
++			bool wants_fast = sched_thread_wants_fast(thread);
++			cpumap_t wanted_idle = idle_map & (wants_fast ? fast : ~fast);
++			if (wanted_idle != 0) {
++				/* UI and above: highest numbered first, the prime core. */
++				int wanted_cpu = wants_fast && thread->base_pri >= BASEPRI_FOREGROUND ?
++				    bit_first(wanted_idle) : lsb_first(wanted_idle);
++				return processor_array[wanted_cpu];
++			}
++		}
++#endif /* !__AMP__ && __arm64__ */
+ 
+ 		/*
+ 		 * Look at the preferred cores first.
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -44,6 +44,10 @@
+ 
+ #include <machine/machine_routines.h>
+ 
++#if !__AMP__ && defined(__arm64__)
++extern cpumap_t sched_fast_cpus(void);
++#endif /* !__AMP__ && __arm64__ */
++
+ #define KTRC KDBG_RELEASE
+ 
+ #pragma mark - Constants and Tunables
+@@ -1085,6 +1089,13 @@
+ 		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
+ 	}
+ 
++#if !__AMP__ && defined(__arm64__)
++	/* Fast cores first (sched_prim.c), any other core if they are all taken. */
++	cpumap_t fast = sched_fast_cpus();
++	if ((cpu_map & fast) != 0) {
++		cpu_map &= fast;
++	}
++#endif /* !__AMP__ && __arm64__ */
+ 	int rotid = lsb_first(cpu_map);
+ 	if (rotid >= 0) {
+ 		return processor_array[rotid];
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -7254,3 +7254,10 @@
+ SYSCTL_PROC(_kern, OID_AUTO, boot_payload_memory, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+     0, 0, sysctl_boot_payload_memory, "A", "memory of the loader's image by piece, and what was given back");
+ #endif /* defined(__arm64__) */
++
++/* Pong: pages switched from cached to uncached in batches, and how many of them were flushed (osfmk/arm/pmap/pmap.c). */
++extern unsigned int pong_wc_flush;
++extern unsigned long long pong_wc_pages, pong_wc_flushed;
++SYSCTL_UINT(_kern, OID_AUTO, pong_wc_flush, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_wc_flush, 0, "");
++SYSCTL_QUAD(_kern, OID_AUTO, pong_wc_pages, CTLFLAG_RD | CTLFLAG_LOCKED, &pong_wc_pages, "");
++SYSCTL_QUAD(_kern, OID_AUTO, pong_wc_flushed, CTLFLAG_RD | CTLFLAG_LOCKED, &pong_wc_flushed, "");
+--- a/bsd/kern/hvg_sysctl.c
++++ b/bsd/kern/hvg_sysctl.c
+@@ -27,6 +27,8 @@
+  */
+ 
+ #include <sys/proc.h>
++#include <sys/vnode.h>
++#include <sys/param.h>
+ #include <sys/sysctl.h>
+ #include <libkern/libkern.h>
+ #include <kern/hvg_hypercall.h>
+@@ -135,6 +137,7 @@
+ }
+ 
+ extern const char *proc_best_name(proc_t p);
++extern vnode_t proc_getexecutablevnode(proc_t p);
+ volatile uint32_t native_vmm_hide_hits = 0;
+ 
+ static bool
+@@ -159,6 +162,33 @@
+ 	return false;
+ }
+ 
++/*
++ * This phone tells the system that it is a virtual machine, because Apple's own parts are missing. Graphics code then leaves
++ * things out (VFX.framework never binds the textures of Weather's sky). These programs read 0. AMFI asks the device tree itself.
++ */
++static char pong_vmm_hide[256] = "Weather,WeatherWidget,ControlCenter,AirPlayXPCHelper,AirPlayUIAgent,AirPlay Receiver";
++static int pong_vmm_log = 0;
++
++static bool
++pong_vmm_hidden(proc_t p, const char *name)
++{
++	if (native_vmm_present_hidden_in_list(pong_vmm_hide, name)) {
++		return true;
++	}
++	if (!native_vmm_present_hidden_in_list(pong_vmm_hide, "apps")) {
++		return false;
++	}
++	char path[MAXPATHLEN];
++	int len = sizeof(path);
++	vnode_t vp = proc_getexecutablevnode(p); /* with an iocount */
++	if (vp == NULLVP) {
++		return false;
++	}
++	bool app = vn_getpath(vp, path, &len) == 0 && (strnstr(path, ".app/Contents/", sizeof(path)) != NULL || strnstr(path, ".appex/", sizeof(path)) != NULL);
++	vnode_put(vp);
++	return app;
++}
++
+ static int
+ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+     __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+@@ -181,41 +211,32 @@
+ #endif
+ 
+ 	vmm_present = !!vmm_present;
+-	if (vmm_present != 0 && req != NULL && req->p != NULL) {
+-		static char vmm_hide[256];
+-		static int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */
+-		int state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);
+-		const char *active_list = NULL;
+-		char fallback[256];
+-		if (state < 2) {
+-			int expected = 0;
+-			if (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,
+-			    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+-				bool has_arg = PE_parse_boot_arg_str("vmm-hide", vmm_hide, sizeof(vmm_hide));
+-				vmm_hide[sizeof(vmm_hide) - 1] = '\0';
+-				state = has_arg ? 3 : 2;
+-				__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);
+-			} else if (expected < 2) {
+-				if (PE_parse_boot_arg_str("vmm-hide", fallback, sizeof(fallback))) {
+-					fallback[sizeof(fallback) - 1] = '\0';
+-					active_list = fallback;
+-				}
+-			} else {
+-				state = expected;
+-			}
+-		}
+-		if (state == 3) {
+-			active_list = vmm_hide;
+-		}
+-		if (active_list != NULL &&
+-		    native_vmm_present_hidden_in_list(active_list, proc_best_name(req->p))) {
+-			vmm_present = 0;
+-			__atomic_fetch_add(&native_vmm_hide_hits, 1, __ATOMIC_RELAXED);
+-		}
++	const char *name = req != NULL && req->p != NULL ? proc_best_name(req->p) : NULL;
++	if (vmm_present != 0 && name != NULL && pong_vmm_hidden(req->p, name)) {
++		vmm_present = 0;
++		__atomic_fetch_add(&native_vmm_hide_hits, 1, __ATOMIC_RELAXED);
++	}
++	if (pong_vmm_log && name != NULL) {
++		printf("pong-vmm: %s[%d] reads hv_vmm_present = %d\n", name, proc_pid(req->p), vmm_present);
+ 	}
+ 	return SYSCTL_OUT(req, &vmm_present, sizeof(vmm_present));
+ }
+ 
++SYSCTL_STRING(_kern, OID_AUTO, pong_vmm_hide, CTLFLAG_RW | CTLFLAG_LOCKED, pong_vmm_hide, sizeof(pong_vmm_hide),
++    "programs that read hv_vmm_present as 0, comma separated; apps = every program inside an app");
++SYSCTL_INT(_kern, OID_AUTO, pong_vmm_log, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_vmm_log, 0, "print who reads hv_vmm_present");
++
++__startup_func
++static void
++pong_vmm_hide_init(void)
++{
++	char list[sizeof(pong_vmm_hide)];
++	if (PE_parse_boot_arg_str("vmm-hide", list, sizeof(list))) {
++		strlcpy(pong_vmm_hide, list, sizeof(pong_vmm_hide));
++	}
++}
++STARTUP(SYSCTL, STARTUP_RANK_MIDDLE, pong_vmm_hide_init);
++
+ static SYSCTL_NODE(_kern, OID_AUTO, hvg,
+     CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, 0,
+     "hypervisor guest");
+--- a/bsd/kern/sys_sched.c
++++ b/bsd/kern/sys_sched.c
+@@ -35,6 +35,13 @@
+ #include <kern/sched_hygiene.h>
+ #include <kern/sched_prim.h>
+ #include <kern/thread.h>
++#if __AMP__ && defined(BCM2837)
++#include <kern/kalloc.h>
++#include <kern/locks.h>
++#include <libkern/libkern.h>
++#include <machine/atomic.h>
++#include <machine/machine_routines.h>
++#endif /* __AMP__ && defined(BCM2837) */
+ 
+ #if DEVELOPMENT || DEBUG
+ 
+@@ -451,3 +458,249 @@
+ 
+ 
+ #endif /* DEVELOPMENT || DEBUG */
++
++#if __AMP__ && defined(BCM2837)
++/*
++ * pong: Edge scheduler policy and report, and the CPU clock domains. All writes need root.
++ *   kern.pong_edge                text report: policy, matrix, time and runs per CPU and QoS bucket, move counters
++ *   kern.pong_edge_buckets        bit per bucket (1 fix, 2 fg, 4 in, 8 df, 0x10 ut, 0x20 bg) that prefers the Cortex-A510
++ *   kern.pong_edge_spill          P cores full: threads may go to the A510s
++ *   kern.pong_edge_overflow       A510s full: threads that prefer them may go to the P cores
++ *   kern.pong_edge_prime*         which threads get the Cortex-X2 first, see sched_clutch.c
++ *   kern.pong_cpuclk              text report of the three CPU clock domains, reads only
++ *   kern.pong_cpuclk_max          bit per domain (1 A510, 2 A710, 4 X2): ask for its highest regular level, see below
++ */
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);     /* machine_routines.h hides it from BSD */
++extern bool pong_edge_control(int which, uint32_t value);
++extern size_t pong_edge_report(char *buf, size_t size);
++extern _Atomic uint32_t pong_edge_e_buckets;
++extern int pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_cpu;
++
++static LCK_GRP_DECLARE(pong_edge_lck_grp, "pong_edge");
++static LCK_MTX_DECLARE(pong_edge_mtx, &pong_edge_lck_grp);
++
++#define PONG_EDGE_REPORT_SIZE   8192
++
++static int
++sysctl_pong_edge SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char *text = kalloc_data(PONG_EDGE_REPORT_SIZE, Z_WAITOK | Z_ZERO);
++	if (text == NULL) {
++		return ENOMEM;
++	}
++	size_t length = pong_edge_report(text, PONG_EDGE_REPORT_SIZE);
++	int error = SYSCTL_OUT(req, text, length + 1);
++	kfree_data(text, PONG_EDGE_REPORT_SIZE);
++	return error;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_edge, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_edge, "A", "pong Edge scheduler report");
++
++static int
++sysctl_pong_edge_control SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1)
++	const int now = (arg2 == 0) ? (int)os_atomic_load(&pong_edge_e_buckets, relaxed) :
++	    (arg2 == 1) ? pong_edge_spill : pong_edge_overflow;
++	int value = now, changed = 0;
++	int error = sysctl_io_number(req, now, sizeof(now), &value, &changed);
++	if (error != 0 || !changed) {
++		return error;
++	}
++	if (value < 0) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&pong_edge_mtx);
++	const bool done = pong_edge_control(arg2, (uint32_t)value);
++	lck_mtx_unlock(&pong_edge_mtx);
++	return done ? 0 : EINVAL;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_edge_buckets, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_edge_control, "I", "pong QoS buckets that prefer the Cortex-A510");
++SYSCTL_PROC(_kern, OID_AUTO, pong_edge_spill, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1,
++    sysctl_pong_edge_control, "I", "pong P to E spill");
++SYSCTL_PROC(_kern, OID_AUTO, pong_edge_overflow, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 2,
++    sysctl_pong_edge_control, "I", "pong E to P overflow and steal");
++SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime, 0,
++    "pong Cortex-X2 first for 0 nobody 1 heavy UI threads 2 heavy threads of default QoS and above");
++SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_pct, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_pct, 0,
++    "pong percent of a core that makes a thread heavy");
++extern int pong_edge_prime_main;
++SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_main, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_main, 0,
++    "pong WindowServer's main thread: 0 like any thread, 1 placed on the Cortex-X2, 2 bound to it");
++SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_cpu, 0,
++    "pong CPU number of the Cortex-X2");
++
++/*
++ * CPU clock domains (Qualcomm EPSS, "qcom,cpufreq-epss" in Linux; register layout from drivers/cpufreq/qcom-cpufreq-hw.c).
++ * The hardware owns the clock, the voltage and their order; software only writes the index of a row of the fused table to
++ * PERF_STATE. Rows marked as turbo (core count field 1) are never requested, nor is a row above the domain's cap here,
++ * nor one that would lower the running clock. Nothing is written until kern.pong_cpuclk_max is set.
++ */
++#define PONG_EPSS_ENABLE        0x000
++#define PONG_EPSS_DOMAIN_STATE  0x020
++#define PONG_EPSS_DCVS_CTRL     0x0b0
++#define PONG_EPSS_FREQ_LUT      0x100
++#define PONG_EPSS_VOLT_LUT      0x200
++#define PONG_EPSS_PERF_STATE    0x320
++#define PONG_EPSS_ROWS          40U
++
++static struct pong_cpuclk {
++	const char      *name;
++	vm_offset_t     phys;
++	unsigned int    cores;
++	unsigned int    cap_mhz;        /* highest level Linux uses on this phone, rounded up */
++	vm_offset_t     base;
++	int             saved;          /* the firmware's index + 1 once a request replaced it */
++} pong_cpuclk[] = {
++	{ .name = "A510", .phys = 0x17d91000, .cores = 4, .cap_mhz = 1810 },
++	{ .name = "A710", .phys = 0x17d92000, .cores = 3, .cap_mhz = 2520 },
++	{ .name = "X2",   .phys = 0x17d93000, .cores = 1, .cap_mhz = 3010 },
++};
++#define PONG_CPUCLK_DOMAINS (sizeof(pong_cpuclk) / sizeof(pong_cpuclk[0]))
++
++static uint32_t
++pong_cpuclk_read(const struct pong_cpuclk *domain, uint32_t offset)
++{
++	return ml_io_read32(domain->base + offset);
++}
++
++/* A table row's clock: a multiple of the 19.2 MHz crystal, or 300 MHz from GPLL0 when the source field is 0. */
++static unsigned int
++pong_cpuclk_row_mhz(uint32_t row)
++{
++	return (row >> 30) ? (row & 0xff) * 192 / 10 : 300;
++}
++
++/* Index of the highest regular row within the cap, or -1. The table ends where a clock repeats. */
++static int
++pong_cpuclk_top(const struct pong_cpuclk *domain)
++{
++	int top = -1;
++	unsigned int previous = 0, best = 0;
++	for (uint32_t i = 0; i < PONG_EPSS_ROWS; i++) {
++		const uint32_t row = pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + i * 4);
++		const unsigned int mhz = pong_cpuclk_row_mhz(row);
++		if (i > 0 && mhz == previous) {
++			break;
++		}
++		if (((row >> 16) & 7) != 1 && mhz <= domain->cap_mhz && mhz > best) {
++			top = (int)i;
++			best = mhz;
++		}
++		previous = mhz;
++	}
++	return top;
++}
++
++static void
++pong_cpuclk_write(const struct pong_cpuclk *domain, uint32_t index)
++{
++	const bool per_core = (pong_cpuclk_read(domain, PONG_EPSS_DCVS_CTRL) & 1) != 0;
++	for (unsigned int core = 0; core < (per_core ? domain->cores : 1); core++) {
++		ml_io_write32(domain->base + PONG_EPSS_PERF_STATE + core * 4, index);
++	}
++}
++
++/* Maps the domains on first use. The caller holds pong_edge_mtx. */
++static void
++pong_cpuclk_map(void)
++{
++	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
++		if (pong_cpuclk[i].base == 0) {
++			pong_cpuclk[i].base = ml_io_map(pong_cpuclk[i].phys, 0x1000);
++		}
++	}
++}
++
++static int
++sysctl_pong_cpuclk SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char *text = kalloc_data(PONG_EDGE_REPORT_SIZE, Z_WAITOK | Z_ZERO);
++	if (text == NULL) {
++		return ENOMEM;
++	}
++	size_t used = 0;
++	lck_mtx_lock(&pong_edge_mtx);
++	pong_cpuclk_map();
++	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
++		const struct pong_cpuclk *domain = &pong_cpuclk[i];
++		const uint32_t state = pong_cpuclk_read(domain, PONG_EPSS_DOMAIN_STATE);
++		const int top = pong_cpuclk_top(domain);
++		used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used,
++		    "%s enable=0x%x state=0x%x mhz=%u request=%u dcvs=0x%x top=%d top_mhz=%u changed=%d\n", domain->name,
++		    pong_cpuclk_read(domain, PONG_EPSS_ENABLE), state, (state & 0xff) * 192 / 10,
++		    pong_cpuclk_read(domain, PONG_EPSS_PERF_STATE), pong_cpuclk_read(domain, PONG_EPSS_DCVS_CTRL), top,
++		    top < 0 ? 0 : pong_cpuclk_row_mhz(pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + (uint32_t)top * 4)), domain->saved != 0);
++		used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used, " rows index:mhz:mv:turbo");
++		unsigned int previous = 0;
++		for (uint32_t row = 0; row < PONG_EPSS_ROWS; row++) {
++			const uint32_t value = pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + row * 4);
++			const unsigned int mhz = pong_cpuclk_row_mhz(value);
++			if (row > 0 && mhz == previous) {
++				break;
++			}
++			used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used, " %u:%u:%u:%u", row, mhz,
++			    pong_cpuclk_read(domain, PONG_EPSS_VOLT_LUT + row * 4) & 0xfff, ((value >> 16) & 7) == 1);
++			previous = mhz;
++		}
++		used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used, "\n");
++	}
++	lck_mtx_unlock(&pong_edge_mtx);
++	int error = SYSCTL_OUT(req, text, used + 1);
++	kfree_data(text, PONG_EDGE_REPORT_SIZE);
++	return error;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_cpuclk, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_cpuclk, "A", "pong CPU clock domains");
++
++/* Write a bit mask of domains: a set bit requests the highest regular level, a clear bit gives back the firmware's level. */
++static int
++sysctl_pong_cpuclk_max SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int now = 0;
++	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
++		now |= (pong_cpuclk[i].saved != 0) << i;
++	}
++	int value = now, changed = 0;
++	int error = sysctl_io_number(req, now, sizeof(now), &value, &changed);
++	if (error != 0 || !changed) {
++		return error;
++	}
++	if (value < 0 || value >= (1 << PONG_CPUCLK_DOMAINS)) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&pong_edge_mtx);
++	pong_cpuclk_map();
++	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
++		struct pong_cpuclk *domain = &pong_cpuclk[i];
++		if ((value & (1 << i)) == 0) {
++			if (domain->saved != 0) {
++				pong_cpuclk_write(domain, (uint32_t)domain->saved - 1);
++				domain->saved = 0;
++			}
++			continue;
++		}
++		if (domain->saved != 0) {
++			continue;
++		}
++		const int top = pong_cpuclk_top(domain);
++		const uint32_t request = pong_cpuclk_read(domain, PONG_EPSS_PERF_STATE);
++		const unsigned int running = (pong_cpuclk_read(domain, PONG_EPSS_DOMAIN_STATE) & 0xff) * 192 / 10;
++		if ((pong_cpuclk_read(domain, PONG_EPSS_ENABLE) & 1) == 0 || top < 0 || request >= PONG_EPSS_ROWS ||
++		    request >= (uint32_t)top ||
++		    pong_cpuclk_row_mhz(pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + (uint32_t)top * 4)) <= running) {
++			continue;       /* off, already there, or a table this code does not understand */
++		}
++		domain->saved = (int)request + 1;
++		pong_cpuclk_write(domain, (uint32_t)top);
++	}
++	lck_mtx_unlock(&pong_edge_mtx);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_cpuclk_max, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_cpuclk_max, "I", "pong CPU clock domains at their highest regular level");
++#endif /* __AMP__ && defined(BCM2837) */
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1212,6 +1212,15 @@
+ 	int64_t cluster_max_cpu_phys_id[MAX_CPU_CLUSTER_PHY_ID + 1];
+ 	const boolean_t cpus_boot_arg_present = PE_parse_boot_argn("cpus", &cpu_boot_arg, sizeof(cpu_boot_arg));
+ 	const boolean_t cpumask_boot_arg_present = PE_parse_boot_argn("cpumask", &cpumask_boot_arg, sizeof(cpumask_boot_arg));
++	/*
++	 * pong-edge=0: one cluster and one core type, so one pset with every core. The Edge scheduler then has no other
++	 * pset to move a thread to and works as the flat clutch scheduler did.
++	 */
++	uint32_t pong_edge = 1;
++	(void)PE_parse_boot_argn("pong-edge", &pong_edge, sizeof(pong_edge));
++	if (pong_edge == 0) {
++		cpu_config_modified = true;     /* the scheduler otherwise asserts that both core types are present */
++	}
+ 
+ 	// The cpus=N and cpumask=N boot args cannot be used simultaneously. Flag this
+ 	// so that we trigger a panic later in the boot process, once serial is enabled.
+@@ -1295,6 +1304,9 @@
+ 		} else if (cluster_type == 'P') {
+ 			cpu->cluster_type = CLUSTER_TYPE_P;
+ 		}
++		if (pong_edge == 0) {
++			cpu->cluster_type = CLUSTER_TYPE_P;
++		}
+ 
+ 		if (ml_readprop(child, "cluster-power-down", 0)) {
+ 			topology_info.cluster_power_down = 1;
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1380,6 +1380,203 @@
+ 	queue_init(&clutch_bucket->scb_thread_timeshare_queue);
+ }
+ 
++#if CONFIG_SCHED_EDGE
++/*
++ * pong: Edge defaults for a machine without CLPC.
++ *
++ * Apple's performance controller tells Edge which cluster each thread group prefers and tunes the edge matrix at run
++ * time. Nothing does that here, and Edge's own start value sends every thread to the boot cluster, the four
++ * Cortex-A510. So the policy is fixed per QoS bucket:
++ *   - buckets in pong_edge_e_buckets prefer the E pset (background), all others the P pset;
++ *   - P to E: a thread goes to an A510 only when every P core runs or queues work of its QoS or above, and an idle P
++ *     core pulls it back (Edge's stock edge). pong_edge_spill=0 closes this edge;
++ *   - E to P: work that prefers the A510s may overflow to the P cores when the A510s are full, except background,
++ *     which only moves when a P core that would go idle takes it. pong_edge_overflow=0 closes this edge;
++ *   - pong_edge_prime: 1 gives the Cortex-X2 to user-interface threads that use at least pong_edge_prime_pct percent of
++ *     a core, 2 to all such threads of default QoS and above, 0 treats it as any other P core.
++ */
++_Atomic uint32_t pong_edge_e_buckets = (1u << TH_BUCKET_SHARE_BG);
++int pong_edge_spill = 1;
++int pong_edge_overflow = 1;
++int pong_edge_prime = 1;
++int pong_edge_prime_pct = 45;
++int pong_edge_prime_cpu = 7;
++/*
++ * One thread that always asks for the X2, however little it ran lately: WindowServer's main thread, which does the work of
++ * every frame. By CPU use alone it got the X2 only half a second into a drag, and a short swipe never. If a thread of lower
++ * priority runs on the X2 when this one wakes, that thread moves to another core. pong_edge_prime_main=0 turns it off.
++ */
++int pong_edge_prime_main = 1;
++_Atomic uint64_t pong_edge_prime_tid;
++static _Atomic bool pong_edge_ready;            /* sched_edge_cpu_init_completed() has filled the matrix */
++
++/* Written only by the CPU that owns the slot, with interrupts off; read without a lock by kern.pong_edge. */
++struct pong_edge_stats {
++	uint64_t        time[TH_BUCKET_SCHED_MAX];      /* absolute time run on this CPU */
++	uint64_t        runs[TH_BUCKET_SCHED_MAX];
++	uint64_t        placed_away[TH_BUCKET_SCHED_MAX]; /* placements on a pset the thread does not prefer */
++	uint64_t        pulled_home;                    /* queued threads taken back to the pset they prefer */
++	uint64_t        stolen;                         /* queued threads stolen for other reasons */
++	uint64_t        rebalance_ipi;                  /* running threads called back by an idle core */
++	uint64_t        prime_wakeup;                   /* heavy threads placed on the X2 when they woke */
++	uint64_t        prime_quantum;                  /* heavy threads moved to the X2 at the end of a quantum */
++	uint64_t        prime_kept_free;                /* light threads placed on another idle P core */
++	uint64_t        prime_main;                     /* the thread of pong_edge_prime_tid placed on the X2 when it woke */
++	uint64_t        prime_main_took;                /* of these: the X2 ran something else */
++} __attribute__((aligned(128)));
++static struct pong_edge_stats pong_edge_stats[MAX_CPUS];
++#define PONG_EDGE_COUNT(field) (pong_edge_stats[current_processor()->cpu_id].field++)
++
++/* The pset that threads of a QoS bucket prefer, or the boot pset while there is only one core type. */
++static pset_id_t
++pong_edge_default_pset(sched_bucket_t bucket)
++{
++	const pset_type_t type = (os_atomic_load(&pong_edge_e_buckets, relaxed) & (1u << bucket)) ? PSET_AMP_E : PSET_AMP_P;
++	for (pset_id_t pset_id = 0; pset_id < sched_num_psets; pset_id++) {
++		processor_set_t pset = pset_array[pset_id];
++		if (pset != PROCESSOR_SET_NULL && pset->pset_type == type) {
++			return pset_id;
++		}
++	}
++	return sched_boot_pset->pset_id;
++}
++
++/* The default edge between psets of two different types. */
++static sched_clutch_edge
++pong_edge_default_edge(pset_type_t src_type, sched_bucket_t bucket)
++{
++	const sched_clutch_edge closed = {.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0};
++	const sched_clutch_edge weighted = {.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
++	const sched_clutch_edge steal_only = {.sce_migration_weight = 64, .sce_migration_allowed = 0, .sce_steal_allowed = 1};
++
++	if (src_type == PSET_AMP_P) {
++		return pong_edge_spill ? weighted : closed;
++	}
++	if (!pong_edge_overflow) {
++		return closed;
++	}
++	return (bucket == TH_BUCKET_SHARE_BG) ? steal_only : weighted;
++}
++
++static bool
++pong_edge_thread_is_prime_main(thread_t thread)
++{
++	return pong_edge_prime_main > 0 && pong_edge_prime > 0 && thread->thread_id == os_atomic_load(&pong_edge_prime_tid, relaxed) &&
++	       thread->sched_pri < BASEPRI_RTQUEUES;
++}
++
++#if !SCHED_TEST_HARNESS
++extern void pong_edge_prime_current_task(void);
++
++/* The first thread of the calling task (its main thread) gets the X2 from now on. The GPU driver calls this for WindowServer. */
++void
++pong_edge_prime_current_task(void)
++{
++	const task_t task = current_task();
++	uint64_t tid = 0;
++
++	task_lock(task);
++	if (!queue_empty(&task->threads)) {
++		tid = ((thread_t)queue_first(&task->threads))->thread_id;
++	}
++	task_unlock(task);
++	if (tid != 0) {
++		os_atomic_store(&pong_edge_prime_tid, tid, relaxed);
++	}
++}
++
++/*
++ * Called by that main thread itself, once per frame (the display driver, when a frame is queued). pong_edge_prime_main=2 binds it
++ * to the X2. With 1 the thread is only placed there: it waits in the run queue that all P cores share, and in more than half of
++ * the cases another core takes it before the X2 is out of idle.
++ */
++extern void pong_edge_prime_self(void);
++
++void
++pong_edge_prime_self(void)
++{
++	const thread_t self = current_thread();
++	if (self->thread_id != os_atomic_load(&pong_edge_prime_tid, relaxed)) {
++		return;
++	}
++	const int cpu = pong_edge_prime_cpu;
++	processor_t want = PROCESSOR_NULL;
++	if (pong_edge_prime_main == 2 && pong_edge_prime > 0 && cpu >= 0 && cpu < (int)ml_get_cpu_count()) {
++		want = processor_array[cpu];
++		if (want != PROCESSOR_NULL && (want->state == PROCESSOR_OFF_LINE || want->state == PROCESSOR_PENDING_OFFLINE || !want->is_recommended)) {
++			want = PROCESSOR_NULL;
++		}
++	}
++	if (self->bound_processor != want) {
++		thread_bind(want);
++	}
++}
++#endif /* !SCHED_TEST_HARNESS */
++
++/*
++ * True for a thread that should get the fastest core: enough recent CPU use (the decayed value behind ps's %CPU) in a
++ * bucket that pong_edge_prime covers. Kernel threads and realtime threads never ask for it. Thread locked.
++ */
++static bool
++pong_edge_thread_wants_prime(thread_t thread)
++{
++	const int mode = pong_edge_prime;
++	if (pong_edge_thread_is_prime_main(thread)) {
++		return true;
++	}
++	if (mode <= 0 || thread->sched_pri >= BASEPRI_RTQUEUES ||
++	    thread->th_sched_bucket > ((mode >= 2) ? TH_BUCKET_SHARE_DF : TH_BUCKET_SHARE_FG)) {
++		return false;
++	}
++#if !SCHED_TEST_HARNESS
++	if (get_threadtask(thread) == kernel_task) {
++		return false;
++	}
++#endif /* !SCHED_TEST_HARNESS */
++	return ((uint64_t)thread->cpu_usage + thread->cpu_delta) * 60 >=
++	       (uint64_t)sched_tick_interval * (uint64_t)MAX(pong_edge_prime_pct, 0);
++}
++
++/* The X2's bit if it is an idle, usable core of this pset. Pset locked. */
++static cpumap_t
++pong_edge_prime_idle_map(processor_set_t pset)
++{
++	const int cpu = pong_edge_prime_cpu;
++	if (cpu < 0 || cpu >= MAX_CPUS) {
++		return 0;
++	}
++	return BIT(cpu) & pset->cpu_bitmask & pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask;
++}
++
++/*
++ * Processor hint for a placement in this pset: the idle X2 for a heavy thread; for any other thread that would return to
++ * the idle X2, no hint, so that choose_processor() takes another idle core if there is one.
++ */
++static processor_t
++pong_edge_prime_hint(processor_set_t pset, processor_t hint, thread_t thread, sched_options_t options)
++{
++	pset_assert_locked(pset);
++	const cpumap_t prime = pong_edge_prime_idle_map(pset);
++	if (prime == 0 || pong_edge_prime <= 0 || thread->sched_pri >= BASEPRI_RTQUEUES) {
++		return hint;
++	}
++	if (pong_edge_thread_wants_prime(thread)) {
++		if (options & SCHED_REBALANCE) {
++			PONG_EDGE_COUNT(prime_quantum);
++		} else {
++			PONG_EDGE_COUNT(prime_wakeup);
++		}
++		return processor_array[lsb_first(prime)];
++	}
++	if (hint != PROCESSOR_NULL && bit_test(prime, hint->cpu_id) &&
++	    (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & ~prime) != 0) {
++		PONG_EDGE_COUNT(prime_kept_free);
++		return PROCESSOR_NULL;
++	}
++	return hint;
++}
++#endif /* CONFIG_SCHED_EDGE */
++
+ /*
+  * sched_clutch_bucket_group_init()
+  *
+@@ -1402,7 +1599,11 @@
+ 
+ 	os_atomic_store(&clutch_bucket_group->scbg_timeshare_tick, 0, relaxed);
+ 	os_atomic_store(&clutch_bucket_group->scbg_pri_shift, INT8_MAX, relaxed);
++#if CONFIG_SCHED_EDGE
++	os_atomic_store(&clutch_bucket_group->scbg_preferred_pset, pong_edge_default_pset(bucket), relaxed);
++#else /* CONFIG_SCHED_EDGE */
+ 	os_atomic_store(&clutch_bucket_group->scbg_preferred_pset, sched_boot_pset->pset_id, relaxed);
++#endif /* CONFIG_SCHED_EDGE */
+ 	/*
+ 	 * All thread groups should be initialized to be interactive; this allows the newly launched
+ 	 * thread groups to fairly compete with already running thread groups.
+@@ -3336,6 +3537,10 @@
+ 
+ #endif /* !SCHED_TEST_HARNESS */
+ 
++#if !__AMP__ && defined(__arm64__)
++extern bool sched_smp_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason);
++#endif /* !__AMP__ && __arm64__ */
++
+ const struct sched_dispatch_table sched_clutch_dispatch = {
+ 	.sched_name                                     = "clutch",
+ 	.init                                           = sched_clutch_init,
+@@ -3356,8 +3561,13 @@
+ 	.processor_runq_count                           = sched_clutch_runq_count,
+ 	.processor_bound_count                          = sched_clutch_processor_bound_count,
+ 	.multiple_psets_enabled                         = TRUE,
++#if !__AMP__ && defined(__arm64__)
++	.avoid_processor_enabled                        = TRUE,
++	.thread_avoid_processor                         = sched_smp_thread_avoid_processor,
++#else /* __AMP__ || !__arm64__ */
+ 	.avoid_processor_enabled                        = FALSE,
+ 	.thread_avoid_processor                         = NULL,
++#endif /* __AMP__ || !__arm64__ */
+ 	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
+ 	.cpu_init_completed                             = NULL,
+ 	.thread_eligible_for_pset                       = NULL,
+@@ -4646,6 +4856,11 @@
+ static void
+ sched_edge_update_pset_avg_execution_time(processor_set_t pset, uint64_t execution_time, uint64_t curtime, sched_bucket_t sched_bucket)
+ {
++	/* Both callers account the thread that ran on this CPU. */
++	struct pong_edge_stats *stats = &pong_edge_stats[current_processor()->cpu_id];
++	stats->time[sched_bucket] += execution_time;
++	stats->runs[sched_bucket]++;
++
+ 	pset_execution_time_t old_execution_time_packed, new_execution_time_packed;
+ 	uint64_t avg_thread_execution_time = 0;
+ 
+@@ -5078,6 +5293,7 @@
+ 	/* Find highest priority runnable thread on all non-native psets */
+ 	thread = sched_edge_foreign_runnable_thread_remove(pset, ctime);
+ 	if (thread != THREAD_NULL) {
++		PONG_EDGE_COUNT(pulled_home);
+ 		return thread;
+ 	}
+ 
+@@ -5095,6 +5311,9 @@
+ 
+ 	/* No foreign-enqueued threads found; find a thread to steal from all psets based on weights/loads etc. */
+ 	thread = sched_edge_steal_thread(pset, pset->native_psets[0] | pset->foreign_psets[0]);
++	if (thread != THREAD_NULL) {
++		PONG_EDGE_COUNT(stolen);
++	}
+ 	return thread;
+ }
+ 
+@@ -5631,6 +5850,11 @@
+ 				return true;
+ 			}
+ 		}
++		/* pong: a heavy thread moves to the X2 when it is idle; choose_processor() then picks it by the same test. */
++		if (thread->bound_processor == PROCESSOR_NULL && pong_edge_prime_idle_map(processor->processor_set) != 0 &&
++		    pong_edge_thread_wants_prime(thread)) {
++			return true;
++		}
+ 	}
+ 
+ 	processor_set_t preferred_pset = pset_array[sched_edge_thread_preferred_pset(thread)];
+@@ -5860,6 +6084,7 @@
+ 			/* Finally send the IPI */
+ 			processor_t ast_processor = processor_array[best_candidate_cpuid];
+ 			sched_ipi_perform(ast_processor, ipi_type);
++			PONG_EDGE_COUNT(rebalance_ipi);
+ 			KDBG(MACHDBG_CODE(DBG_MACH_SCHED_CLUTCH, MACH_SCHED_EDGE_REBAL_RUNNING) | DBG_FUNC_NONE,
+ 			    start_candidate_pset->pset_id, idle_processor->cpu_id, best_candidate_cpuid, target_qos);
+ 			/* Core should light-weight idle using WFE since it sent out a rebalance IPI */
+@@ -6219,7 +6444,26 @@
+ 	 * factor that into the migration decisions.
+ 	 */
+ 	chosen_pset = sched_edge_migrate_candidate(preferred_pset, thread, pset, true, &processor, options_inout);
++	if (chosen_pset && pong_edge_thread_is_prime_main(thread)) {
++		const int cpu = pong_edge_prime_cpu;
++		if (cpu >= 0 && cpu < MAX_CPUS && bit_test(chosen_pset->cpu_bitmask & chosen_pset->recommended_bitmask, cpu)) {
++			const processor_t prime = processor_array[cpu];
++			const bool idle = prime->state == PROCESSOR_IDLE;
++			if (idle || ((prime->state == PROCESSOR_RUNNING || prime->state == PROCESSOR_DISPATCHING) &&
++			    prime->current_pri < thread->sched_pri)) {
++				PONG_EDGE_COUNT(prime_main);
++				if (!idle) {
++					PONG_EDGE_COUNT(prime_main_took);
++				}
++				return prime;
++			}
++		}
++	}
+ 	if (chosen_pset) {
++		processor = pong_edge_prime_hint(chosen_pset, processor, thread, *options_inout);
++		if (chosen_pset != preferred_pset) {
++			PONG_EDGE_COUNT(placed_away[thread->th_sched_bucket]);
++		}
+ 		chosen_processor = choose_processor(chosen_pset, processor, thread, options_inout);
+ 	}
+ 	return chosen_processor;
+@@ -6488,16 +6732,13 @@
+ 	/* Build policy table for setting edge weight tunables based on pset types */
+ 	sched_clutch_edge edge_config_defaults[MAX_PSET_TYPES][MAX_PSET_TYPES];
+ 	sched_clutch_edge free_spill = (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
+-	sched_clutch_edge no_spill = (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0};
+-	sched_clutch_edge weighted_spill = (sched_clutch_edge){.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
++	__unused sched_clutch_edge no_spill = (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0};
++	__unused sched_clutch_edge weighted_spill = (sched_clutch_edge){.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
+ 	/* P -> P */
+ 	edge_config_defaults[PSET_AMP_P][PSET_AMP_P] = free_spill;
+ 	/* E -> E */
+ 	edge_config_defaults[PSET_AMP_E][PSET_AMP_E] = free_spill;
+-	/* P -> E */
+-	edge_config_defaults[PSET_AMP_P][PSET_AMP_E] = weighted_spill;
+-	/* E -> P */
+-	edge_config_defaults[PSET_AMP_E][PSET_AMP_P] = no_spill;
++	/* P -> E, E -> P: per QoS bucket, see pong_edge_default_edge() */
+ #if HAS_MCORE
+ 	/* M -> M */
+ 	edge_config_defaults[PSET_AMP_M][PSET_AMP_M] = free_spill;
+@@ -6560,7 +6801,9 @@
+ 
+ 			for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
+ 				/* Set tunables for an edge based on the pset types at either ends of it */
+-				sched_clutch_edge edge_config = edge_config_defaults[src_pset->pset_type][dst_pset->pset_type];
++				sched_clutch_edge edge_config = psets_homogeneous ?
++				    edge_config_defaults[src_pset->pset_type][dst_pset->pset_type] :
++				    pong_edge_default_edge(src_pset->pset_type, bucket);
+ #if HAS_MCORE && CONFIG_SCHED_PERF_ISLANDS
+ 				if ((src_pset->pset_type == PSET_AMP_M) && (dst_pset->pset_type == PSET_AMP_M)) {
+ 					if (bucket == TH_BUCKET_SHARE_BG) {
+@@ -6599,8 +6842,144 @@
+ 	assert(sched_edge_config_verify());
+ #endif /* DEVELOPMENT || DEBUG */
+ 	splx(s);
++	os_atomic_store(&pong_edge_ready, true, release);
++}
++
++/* Rewrites the edges between the two core types from pong_edge_default_edge(), as CLPC changes the matrix at run time. */
++static void
++pong_edge_matrix_apply(void)
++{
++	sched_clutch_edge matrix[MAX_PSETS * MAX_PSETS * TH_BUCKET_SCHED_MAX] = {};
++	bool changed[MAX_PSETS * MAX_PSETS * TH_BUCKET_SCHED_MAX] = {};
++	uint32_t index = 0;
++	for (pset_id_t src = 0; src < sched_num_psets; src++) {
++		for (pset_id_t dst = 0; dst < sched_num_psets; dst++) {
++			for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++, index++) {
++				if (pset_array[src]->pset_type != pset_array[dst]->pset_type) {
++					matrix[index] = pong_edge_default_edge(pset_array[src]->pset_type, bucket);
++					changed[index] = true;
++				}
++			}
++		}
++	}
++	spl_t s = splsched();
++	sched_edge_matrix_set(matrix, changed, 0, sched_num_psets);
++	splx(s);
++}
++
++/*
++ * pong_edge_control(): change one policy value on the running system (kern.pong_edge_buckets, _spill, _overflow).
++ * The caller serializes. Fails while the cores are still starting and with a single core type (pong-edge=0).
++ */
++bool
++pong_edge_control(int which, uint32_t value)
++{
++	if (!os_atomic_load(&pong_edge_ready, acquire) || sched_num_psets < 2) {
++		return false;
++	}
++	switch (which) {
++	case PONG_EDGE_CONTROL_BUCKETS:
++		if (value >= (1u << TH_BUCKET_SCHED_MAX)) {
++			return false;
++		}
++		os_atomic_store(&pong_edge_e_buckets, value, relaxed);
++#if !SCHED_TEST_HARNESS
++		pset_id_t preferred[TH_BUCKET_SCHED_MAX];
++		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			preferred[bucket] = pong_edge_default_pset(bucket);
++		}
++		pong_edge_thread_groups_prefer(preferred);
++#endif /* !SCHED_TEST_HARNESS */
++		return true;
++	case PONG_EDGE_CONTROL_SPILL:
++		pong_edge_spill = (value != 0);
++		break;
++	case PONG_EDGE_CONTROL_OVERFLOW:
++		pong_edge_overflow = (value != 0);
++		break;
++	default:
++		return false;
++	}
++	pong_edge_matrix_apply();
++	return true;
+ }
+ 
++#if !SCHED_TEST_HARNESS
++/* kern.pong_edge: one record per line. The counters only grow; tools compare two reads. Returns the text length. */
++size_t
++pong_edge_report(char *buf, size_t size)
++{
++	static const char * const names[TH_BUCKET_SCHED_MAX] = {"fix", "fg", "in", "df", "ut", "bg"};
++	size_t used = scnprintf(buf, size, "sched=%s psets=%u ready=%u buckets_on_e=0x%x spill=%d overflow=%d prime=%d prime_pct=%d prime_cpu=%d\n",
++	    sched_string, sched_num_psets, os_atomic_load(&pong_edge_ready, relaxed), os_atomic_load(&pong_edge_e_buckets, relaxed),
++	    pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_cpu);
++
++	for (pset_id_t id = 0; id < sched_num_psets; id++) {
++		processor_set_t pset = pset_array[id];
++		used += scnprintf(buf + used, size - used, "pset=%u type=%c cpus=0x%llx recommended=0x%llx idle=0x%llx load", id,
++		    pset->pset_type == PSET_AMP_P ? 'P' : 'E', pset->cpu_bitmask, pset->recommended_bitmask, pset->cpu_state_map[PROCESSOR_IDLE]);
++		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			used += scnprintf(buf + used, size - used, " %s=%u", names[bucket], sched_edge_pset_load_metric(pset, bucket));
++		}
++		used += scnprintf(buf + used, size - used, "\n");
++		for (pset_id_t dst = 0; dst < sched_num_psets; dst++) {
++			if (dst == id) {
++				continue;
++			}
++			used += scnprintf(buf + used, size - used, "edge=%u->%u weight/migrate/steal", id, dst);
++			for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++				sched_clutch_edge edge = sched_edge_config_get(id, dst, bucket);
++				used += scnprintf(buf + used, size - used, " %s=%u/%u/%u", names[bucket], (unsigned)edge.sce_migration_weight,
++				    (unsigned)edge.sce_migration_allowed, (unsigned)edge.sce_steal_allowed);
++			}
++			used += scnprintf(buf + used, size - used, "\n");
++		}
++	}
++
++	const unsigned int cpus = ml_get_cpu_count();
++	for (unsigned int cpu = 0; cpu < cpus; cpu++) {
++		const struct pong_edge_stats *stats = &pong_edge_stats[cpu];
++		processor_t processor = processor_array[cpu];
++		used += scnprintf(buf + used, size - used, "cpu=%u type=%c us", cpu,
++		    (processor != PROCESSOR_NULL && processor->processor_set->pset_type == PSET_AMP_P) ? 'P' : 'E');
++		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			uint64_t ns;
++			absolutetime_to_nanoseconds(stats->time[bucket], &ns);
++			used += scnprintf(buf + used, size - used, " %s=%llu", names[bucket], ns / NSEC_PER_USEC);
++		}
++		used += scnprintf(buf + used, size - used, " runs");
++		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			used += scnprintf(buf + used, size - used, " %s=%llu", names[bucket], stats->runs[bucket]);
++		}
++		used += scnprintf(buf + used, size - used, "\n");
++	}
++
++	struct pong_edge_stats sum = {};
++	for (unsigned int cpu = 0; cpu < cpus; cpu++) {
++		const struct pong_edge_stats *stats = &pong_edge_stats[cpu];
++		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			sum.placed_away[bucket] += stats->placed_away[bucket];
++		}
++		sum.pulled_home += stats->pulled_home;
++		sum.stolen += stats->stolen;
++		sum.rebalance_ipi += stats->rebalance_ipi;
++		sum.prime_wakeup += stats->prime_wakeup;
++		sum.prime_quantum += stats->prime_quantum;
++		sum.prime_kept_free += stats->prime_kept_free;
++		sum.prime_main += stats->prime_main;
++		sum.prime_main_took += stats->prime_main_took;
++	}
++	used += scnprintf(buf + used, size - used, "total placed_away");
++	for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++		used += scnprintf(buf + used, size - used, " %s=%llu", names[bucket], sum.placed_away[bucket]);
++	}
++	used += scnprintf(buf + used, size - used, " pulled_home=%llu stolen=%llu rebalance_ipi=%llu prime_wakeup=%llu prime_quantum=%llu prime_kept_free=%llu prime_tid=0x%llx prime_main=%llu prime_main_took=%llu\n",
++	    sum.pulled_home, sum.stolen, sum.rebalance_ipi, sum.prime_wakeup, sum.prime_quantum, sum.prime_kept_free,
++	    os_atomic_load(&pong_edge_prime_tid, relaxed), sum.prime_main, sum.prime_main_took);
++	return used;
++}
++#endif /* !SCHED_TEST_HARNESS */
++
+ static bool
+ sched_edge_thread_eligible_for_pset(thread_t thread, processor_set_t pset)
+ {
+--- a/osfmk/kern/sched_clutch.h
++++ b/osfmk/kern/sched_clutch.h
+@@ -389,6 +389,14 @@
+  * Getter and Setter for Edge configuration. Used by CLPC to affect thread migration behavior.
+  */
+ void sched_edge_matrix_get(sched_clutch_edge *edge_matrix, bool *edge_request_bitmap, uint64_t flags, uint64_t num_psets);
++/* pong: live policy controls and report, bsd/kern/sys_sched.c (kern.pong_edge*) */
++#define PONG_EDGE_CONTROL_BUCKETS       0
++#define PONG_EDGE_CONTROL_SPILL         1
++#define PONG_EDGE_CONTROL_OVERFLOW      2
++extern bool pong_edge_control(int which, uint32_t value);
++extern size_t pong_edge_report(char *buf, size_t size);
++extern void pong_edge_thread_groups_prefer(pset_id_t preferred[TH_BUCKET_SCHED_MAX]);
++
+ void sched_edge_matrix_set(sched_clutch_edge *edge_matrix, bool *edge_changes_bitmap, uint64_t flags, uint64_t num_psets);
+ void sched_edge_tg_preferred_pset_change(struct thread_group *tg, pset_id_t tg_bucket_preferred_pset[TH_BUCKET_SCHED_MAX], sched_perfcontrol_preferred_cluster_options_t options);
+ 
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -254,6 +254,25 @@
+ 	thread_group_flags_update_unlock();
+ }
+ 
++#if CONFIG_SCHED_EDGE
++/*
++ * pong: give every thread group the same preferred pset per QoS bucket, through the call CLPC would use.
++ * A thread group stays on the queue until its clutch is destroyed, so tg_lock keeps each one alive here.
++ */
++void
++pong_edge_thread_groups_prefer(pset_id_t preferred[TH_BUCKET_SCHED_MAX])
++{
++	struct thread_group *tg;
++
++	lck_mtx_lock(&tg_lock);
++	qe_foreach_element(tg, &tg_queue, tg_queue_chain) {
++		sched_edge_tg_preferred_pset_change(tg, preferred,
++		    SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNING | SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNABLE);
++	}
++	lck_mtx_unlock(&tg_lock);
++}
++#endif /* CONFIG_SCHED_EDGE */
++
+ /*
+  * Create new thread group and add new reference to it.
+  */
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -384,6 +384,9 @@
+ #define VM_COMPRESSOR_EBOUND_DEFAULT false
+ #elif defined(XNU_TARGET_OS_XR)
+ #define VM_COMPRESSOR_EBOUND_DEFAULT false
++#elif defined(BCM2837)
++/* pong: a Cortex-A510 compresses several times slower than the other cores; vmcomp_ecluster=1 binds it there. */
++#define VM_COMPRESSOR_EBOUND_DEFAULT false
+ #else
+ #define VM_COMPRESSOR_EBOUND_DEFAULT true
+ #endif
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -7,6 +7,12 @@
+ 
+ #define NO_MONITOR 1
+ #define NO_ECORE 1
++/*
++ * pong (SM8475): four Cortex-A510 and four fast cores, so the Edge scheduler with one pset per core type.
++ * HAS_CLUSTER and HAS_IPI stay off: MPIDR Aff1 is the core number here, and Apple's IPI and cluster power
++ * registers do not exist. Boot-arg pong-edge=0 reports one core type again (ml_parse_cpu_topology()).
++ */
++#define __ARM_AMP__ 1
+ 
+ #define BCM2837
+ #define ARM_ARCH_TIMER

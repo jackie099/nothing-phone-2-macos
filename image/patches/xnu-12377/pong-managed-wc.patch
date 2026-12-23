@@ -1,0 +1,72 @@
+Pong: managed RAM above /chosen's low bank is still RAM. Use Normal-NC
+for write-combined mappings there, including IOSurfaces. Keep the same
+decision for every alias and every other cache mode, including GOP inhibit.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -6129,7 +6129,10 @@
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
+-		if (is_dram_addr(pa)) {
++		/* Pong's /chosen dram-base and dram-size describe the low bank.
++		 * DarwinBoot's high, managed RAM also supports Normal-NC. Keep
++		 * the device fallback for addresses outside both sets. */
++		if (is_dram_addr(pa) || pa_valid(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -11038,6 +11038,10 @@
+ 	} while (!OSCompareAndSwap16(pp_attr_current, pp_attr_template, &pp_attr_table[pai]));
+ }
+ 
++/* Pong: device memory traffic is not cache coherent. kern.pong_wc_flush=0 restores the old behaviour. */
++unsigned int pong_wc_flush = 1;
++unsigned long long pong_wc_pages, pong_wc_flushed;
++
+ /**
+  * Batch updates the cache attributes of a list of pages in three passes.
+  *
+@@ -11124,6 +11128,15 @@
+ 			if (wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) {
+ 				rt_cache_flush_pass_needed = true;
+ 			}
++#if !defined(__ARM_COHERENT_IO__) && !XNU_MONITOR
++			/* pmap_sync_wimg() does this for a single page. */
++			if ((wimg_bits_new & VM_MEM_NOT_CACHEABLE) && !(wimg_bits_prev & VM_MEM_NOT_CACHEABLE)) {
++				os_atomic_inc(&pong_wc_pages, relaxed);
++				if (pong_wc_flush) {
++					rt_cache_flush_pass_needed = true;
++				}
++			}
++#endif
+ 
+ 			pvh_unlock(pai);
+ 
+@@ -11220,6 +11233,24 @@
+ #endif /* XNU_MONITOR */
+ 	}
+ 
++#if !defined(__ARM_COHERENT_IO__) && !XNU_MONITOR
++	if (state == PMAP_BATCH_SET_CACHE_ATTRIBUTES_CACHEFLUSH_PASS && pong_wc_flush) {
++		/* Every alias is uncached by now, so no line can come back. Clean and invalidate by address
++		 * needs no special CPU state here: preemption stays on. */
++		while (page_index < page_cnt) {
++			const pmap_paddr_t paddr = ptoa(user_page_list[page_index].phys_addr);
++			if (!pa_valid(paddr)) {
++				panic("%s: page is not managed; addr: 0x%016llx", __func__, paddr);
++			}
++			FlushPoC_DcacheRegion(phystokv(paddr), PAGE_SIZE);
++			os_atomic_inc(&pong_wc_flushed, relaxed);
++			page_index++;
++		}
++		state = PMAP_BATCH_SET_CACHE_ATTRIBUTES_DONE;
++		page_index = 0;
++	}
++#endif
++
+ 	if (state == PMAP_BATCH_SET_CACHE_ATTRIBUTES_CACHEFLUSH_PASS) {
+ 		/* Pass 3: Flush the cache if the page is recently set to RT */
+ 		PMAP_TRACE(2, PMAP_CODE(PMAP__BATCH_UPDATE_CACHING), page_cnt, cacheattr, 0xCECC0DE3, page_index);

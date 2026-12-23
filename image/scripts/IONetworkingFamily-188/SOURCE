@@ -1,0 +1,6 @@
+Apple IONetworkingFamily-188 public headers (Apple Public Source License 2.0, see APPLE_LICENSE), unmodified.
+Source: apple-oss-distributions/IONetworkingFamily, tag IONetworkingFamily-188, commit bb910e2b458939f6b1f53c0fa6907f258b431ea4
+(copied from the local clone UniXNU/out/sheng/.../tree/.cache/IONetworkingFamily-188 on the build host; no download).
+Used by build-pong-ethernet.py as <IOKit/network/...>: compiled with __PRIVATE_SPI__ so IONetworkController's reserved
+slots 2-5 are the shipped family's methods (outputStart, setInputPacketPollingEnable, pollInputPackets,
+networkInterfaceNotification). SHA256SUMS lists every file; the build script checks its digest.

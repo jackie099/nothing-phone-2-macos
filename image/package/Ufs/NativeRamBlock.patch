@@ -1,0 +1,132 @@
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -21,6 +21,7 @@
+ #include "SparseDisk.h"
+ #include "PersistOverlay.h"
+ #include "DirectDisk.h"
++#include "PongDisk.h"
+ 
+ extern "C" {
+ extern unsigned long gPhysBase, gPhysSize;
+@@ -74,6 +75,7 @@
+   uint8_t *memory = nullptr;
+   uint64_t capacity = 0;
+   bool online = false;
++  PongDisk pong;
+   RamSparseDisk sparse = {};
+   // A disk above 2 GiB keeps only the nonzero pages of its seed (SeedDisk.h), in memory proportional to the content, and is served by the
+   // direct (store-backed) path alone: it needs the persistent store open read-write, or its requests fail.
+@@ -245,6 +247,10 @@
+     IOLockLock(gate);
+     if (storeAttached) { IOLockUnlock(gate); return; }
+     storeAttached = true;
++    if (pong.scratch) {
++      IOLockUnlock(gate);
++      return;
++    }
+     unsigned mode = &native_ufs_store_mode ? native_ufs_store_mode() : 0;
+     if (mode && (sparse.pages || isBig) && &native_ufs_store_open && &native_ufs_store_read && &native_ufs_store_write &&
+         &native_ufs_store_sync && &native_ufs_store_gpt_check) {
+@@ -340,6 +346,12 @@
+     IOLockUnlock(gate);
+   }
+ 
++  bool confirmData() {
++    IOLockLock(gate);
++    const bool ok=online && pong.select();
++    IOLockUnlock(gate);
++    return ok;
++  }
+   bool available() const { return online && (memory || sparse.pages || isBig) && capacity; }
+   bool seedInfo(uint64_t *base,uint64_t *bytes,uint8_t hash[32]) {
+     if(!gate || !base || !bytes || !hash)return false;
+@@ -354,9 +366,9 @@
+   IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
+   UInt32 doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
+   char *getVendorString() override { return const_cast<char *>("Native"); }
+-  char *getProductString() override { return const_cast<char *>("Owned RAM block storage"); }
++  char *getProductString() override { return const_cast<char *>(pong.scratch ? "PONG Data" : "Owned RAM block storage"); }
+   char *getRevisionString() override { return const_cast<char *>("1.0"); }
+-  char *getAdditionalDeviceInfoString() override { return const_cast<char *>("volatile storage; no persistent trust claim"); }
++  char *getAdditionalDeviceInfoString() override { return const_cast<char *>(pong.scratch ? "sda14 Data FUA" : "volatile storage; no persistent trust claim"); }
+   IOReturn reportBlockSize(UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
+   IOReturn reportEjectability(bool *value) override { *value = false; return kIOReturnSuccess; }
+   IOReturn reportMaxValidBlock(UInt64 *value) override { *value = capacity - 1; return kIOReturnSuccess; }
+@@ -366,6 +378,12 @@
+   IOReturn reportRemovability(bool *value) override { *value = false; return kIOReturnSuccess; }
+   IOReturn reportWriteProtection(bool *value) override { *value = false; return kIOReturnSuccess; }
+   IOReturn doSynchronizeCache() override {
++    if (pong.scratch && gate) {
++      IOLockLock(gate);
++      bool ok=online && !pong.failed;
++      IOLockUnlock(gate);
++      return ok ? kIOReturnSuccess : kIOReturnIOError;
++    }
+     if (!online) return kIOReturnNotReady;
+     // Write through: every changed page is on the medium, with its bitmap bit, before its write completed (PersistOverlay.h).
+     if (!writeBack) return kIOReturnSuccess;
+@@ -444,7 +462,14 @@
+     native_ram_block_seed_released = static_cast<uint32_t>(bytes >> 12);
+   }
+   memcpy(native_ram_block_seed_sha256,seedHash,32);
+-  native_ram_block_bytes = logical;
++  pong.probe();
++  if (pong.scratch) {
++    capacity=pmos::dataBytes/512;
++    // The loader seed is only the inactive fallback. No digest claim for mutable Data.
++    memset(seedHash,0,sizeof(seedHash));
++    memset(native_ram_block_seed_sha256,0,32);
++  }
++  native_ram_block_bytes = capacity*512;
+   native_ram_block_sparse=(sparse.pages||isBig)?1:0;
+   native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
+   // The medium is memory or, with the persistent store, flash: neither seeks. IOMediaBSDClient answers DKIOCISSOLIDSTATE from this
+@@ -534,7 +559,10 @@
+     }
+     IOLockUnlock(gate);return kIOReturnNotReady;
+   }
+-  if(sparse.pages||isBig){
++  if(pong.scratch){
++    actual=pong.io(buffer,block*512,bytes);
++    __atomic_fetch_add(buffer->getDirection()==kIODirectionOut ? &native_ram_block_writes : &native_ram_block_reads,1,__ATOMIC_RELAXED);
++  }else if(sparse.pages||isBig){
+     struct Operations {
+       IOMemoryDescriptor *buffer;
+       uint8_t *allocate(){return static_cast<uint8_t *>(IOMallocZero(4096));}
+@@ -654,6 +682,7 @@
+ 
+ void NativeRamBlock::free()
+ {
++  pong.release();
+   if (flushCall) { thread_call_cancel_wait(flushCall); thread_call_free(flushCall); flushCall = nullptr; }
+   if (dirtyBits) { IOFree(dirtyBits, dirtyBytes); dirtyBits = nullptr; dirtyBytes = 0; overlay.dirty = nullptr; }
+   if (overlayBits) { IOFree(overlayBits, persist::bitmapBlocks(sparse.bytes / 4096) * persist::kBlock); overlayBits = nullptr; }
+@@ -700,6 +729,7 @@
+   if (!iterator) return 0;
+   bool selected = false;
+   unsigned matches = 0;
++  NativeRamBlock *chosenRam = nullptr;
+   dev_t candidate = NODEV;
+   char candidatePath[64] = {};
+   uint64_t base=0,bytes=0;uint8_t hash[32]={};
+@@ -720,6 +750,8 @@
+       if (!ram) continue;
+       ram->attachStore();
+       if (!ram->seedInfo(&base,&bytes,hash)) continue;
++      ram->retain();
++      chosenRam = ram;
+       candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
+       snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());
+       selected = true;
+@@ -727,7 +759,10 @@
+     }
+   }
+   iterator->release();
+-  if (!selected || matches != 1) return 0;
++  // No persistent writes before validating the entire matching set.
++  const bool confirmed=selected && matches==1 && chosenRam && chosenRam->confirmData();
++  OSSafeReleaseNULL(chosenRam);
++  if (!confirmed) return 0;
+   *device = candidate;
+   strlcpy(path, candidatePath, size);
+   if(seedBase)*seedBase=base;

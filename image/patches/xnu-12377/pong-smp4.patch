@@ -1,0 +1,607 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -134,9 +134,10 @@
+ 
+ #if !(defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR))
+ 	// Set low reset vector before attempting any loads
+-	adrp    x0, EXT(LowExceptionVectorBase)@page
+-	add     x0, x0, EXT(LowExceptionVectorBase)@pageoff
++	adrp    x0, EXT(pong_early_vectors)@page
++	add     x0, x0, EXT(pong_early_vectors)@pageoff
+ 	msr     VBAR_EL1, x0
++	isb
+ #endif
+ 
+ 
+@@ -308,6 +309,89 @@
+ 	b		.
+ 	.align	7
+ 	b		.
++
++	// Pong secondary EL1 vectors. Valid as PA, then through the unchanged
++	// V=P mapping, then as KVA. Compute the slot from scratch without a
++	// stack, TPIDR, literals, C calls or a live register assumption.
++	.align 11, 0
++	.globl EXT(pong_early_vectors)
++LEXT(pong_early_vectors)
++	mov	w10, #0
++	b	Lpong_fault
++Lpong_fault:
++	msr	DAIFSet, #15
++	mrs	x11, ESR_EL1
++	mrs	x12, ELR_EL1
++	mrs	x13, FAR_EL1
++	mrs	x14, SPSR_EL1
++	mrs	x15, SCTLR_EL1
++	mrs	x16, MPIDR_EL1
++	adrp	x9, EXT(pong_smp_vector)@page
++	add	x9, x9, EXT(pong_smp_vector)@pageoff
++	ubfx	x16, x16, #8, #4
++	add	x9, x9, x16, lsl #7
++	ldr	w17, [x9, #48]
++	cbnz	w17, Lpong_park
++	mov	w17, #2
++	str	w17, [x9, #48]
++	str	w10, [x9, #4]
++	stp	x11, x12, [x9, #8]
++	stp	x13, x14, [x9, #24]
++	str	x15, [x9, #40]
++	mov	x16, sp
++	str	x16, [x9, #112]
++	dsb	sy
++	mov	w10, #1
++	str	w10, [x9, #48] // publish last, including vector offset zero
++	dsb	sy
++Lpong_park:
++	wfi
++	b	Lpong_park
++	.align 7, 0
++	mov	w10, #0x80
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x100
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x180
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x200
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x280
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x300
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x380
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x400
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x480
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x500
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x580
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x600
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x680
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x700
++	b	Lpong_fault
++	.align 7, 0
++	mov	w10, #0x780
++	b	Lpong_fault
+ 	.align 12, 0
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+@@ -334,8 +418,24 @@
+ 	add		lr, lr, EXT(arm_init_cpu)@pageoff
+ 	b		start_cpu
+ 
++
++	// x21 == 0 on cold entry. x27 (slot), x28 (mask) are preserved by
++	// set_mmu_ttb, this port's PAC macro, and the first C call. No flags.
++.macro PONG_STEP
++	cbz	x21, 98f
++	mov	w10, #$0
++	str	w10, [x27]
++	dsb	sy
++98:
++.endmacro
++
+ 	.align 2
+ start_cpu:
++	mov	x27, x9
++	str	x0, [x27, #80]
++	str	x15, [x27, #120]
++	PONG_STEP 4
++	ldr	w28, [x27, #52]
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+ 	// This is done right away in reset vector for pre-KTRR devices
+ 	// Set low reset vector now that we are in the KTRR-free zone
+@@ -355,6 +455,12 @@
+ 	ldr		x26, [x20, BA_BOOT_FLAGS]			// Get the kernel boot flags
+ 
+ 
++	adrp	x10, EXT(LowResetVectorBase)@page
++	add	x10, x10, EXT(LowResetVectorBase)@pageoff
++	add	x10, x10, x22
++	sub	x10, x10, x23
++	str	x10, [x27, #72]
++	PONG_STEP 5
+ 	// Set TPIDR_EL0 with cached CPU info
+ 	ldr		x0, [x21, CPU_TPIDR_EL0]
+ 	msr		TPIDR_EL0, x0
+@@ -363,6 +469,7 @@
+ 	msr		TPIDRRO_EL0, xzr
+ 
+ 
++	PONG_STEP 6
+ 	// Set the exception stack pointer
+ 	ldr		x0, [x21, CPU_EXCEPSTACK_TOP]
+ 
+@@ -382,6 +489,7 @@
+ 	msr		SPSel, #0
+ 	mov		sp, x0
+ 
++	PONG_STEP 7
+ 	// Convert lr to KVA
+ 	add		lr, lr, x22
+ 	sub		lr, lr, x23
+@@ -700,6 +808,7 @@
+ 	// Set the translation control register.
+ 	MOV64	x1, TCR_EL1_BOOT
+ 	MSR_TCR_EL1_X1
++	PONG_STEP 8
+ 
+ 
+ 	/* Set up translation table base registers.
+@@ -714,11 +823,13 @@
+ 	and		x0, x25, #(TTBR_BADDR_MASK)
+ 	mov		x19, lr
+ 	bl		EXT(set_mmu_ttb)
++	PONG_STEP 9
+ 	mov		lr, x19
+ 	add		x0, x25, PGBYTES
+ 	and		x0, x0, #(TTBR_BADDR_MASK)
+ 	MSR_TTBR1_EL1_X0
+ 
++	PONG_STEP 10
+ 	// Set up MAIR attr0 for normal memory, attr1 for device memory
+ 	mov		x0, xzr
+ 	mov		x1, #(MAIR_WRITEBACK << MAIR_ATTR_SHIFT(CACHE_ATTRINDX_WRITEBACK))
+@@ -749,6 +860,7 @@
+ #endif /* HAS_FEAT_XS */
+ 	msr		MAIR_EL1, x0
+ 	isb
++	PONG_STEP 11
+ 	tlbi	vmalle1
+ 	dsb		ish
+ 
+@@ -761,6 +873,7 @@
+ 	ic		iallu
+ #endif
+ 
++	PONG_STEP 12
+ 	/* If x21 is not 0, then this is either the start_cpu path or
+ 	 * the resume_idle_cpu path.  cpu_ttep should already be
+ 	 * populated, so just switch to the kernel_pmap now.
+@@ -769,8 +882,21 @@
+ 	cbz		x21, 1f
+ 	adrp	x0, EXT(cpu_ttep)@page
+ 	add		x0, x0, EXT(cpu_ttep)@pageoff
++	// Save the loaded root before attempting the write.
+ 	ldr		x0, [x0]
++	str	x0, [x27, #56]
++	dsb	sy
+ 	MSR_TTBR1_EL1_X0
++	mrs	x10, TTBR1_EL1
++	str	x10, [x27, #64]
++	mrs	x10, TCR_EL1
++	str	x10, [x27, #88]
++	mrs	x10, TTBR0_EL1
++	str	x10, [x27, #96]
++	PONG_STEP 13
++	// The cold CPU still needs its original VBAR. Keep the secondary
++	// catch table reachable across the MMU switch and the indirect branch.
++	b	Lpong_keep_vbar
+ 1:
+ 
+ 	// Set up the exception vectors
+@@ -790,14 +916,39 @@
+ 1:
+ 	MSR_VBAR_EL1_X0
+ 
++Lpong_keep_vbar:
+ #if HAS_APPLE_PAC
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++	PONG_STEP 14
++	cbz	x21, Lpong_pre_done
++	tbz	w28, #2, Lpong_pre_done
++	// Linux arm64 __cpu_setup and set_sctlr. Complete both local
++	// invalidations after the final TTBR write, before enabling translation.
++	isb
++	tlbi	vmalle1
++	dsb	nsh
++	ic	iallu
++	dsb	nsh
++	isb
++Lpong_pre_done:
++
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
++	PONG_STEP 15
++
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	PONG_STEP 16
++	cbz	x21, Lpong_post_done
++	tbz	w28, #3, Lpong_post_done
++	// Discard instructions speculatively fetched before the switch.
++	ic	iallu
++	dsb	nsh
++	isb
++Lpong_post_done:
++	PONG_STEP 17
+ 
+ #if !VMAPPLE
+ 	MOV64	x1, SCTLR_EL1_DEFAULT
+@@ -815,6 +966,10 @@
+ 	// Enable NEON
+ 	mov		x0, #(CPACR_FPEN_ENABLE)
+ 	msr		CPACR_EL1, x0
++	cbz	x21, Lpong_fp_done
++	tbz	w28, #4, Lpong_fp_done
++	isb
++Lpong_fp_done:
+ #endif
+ 
+ 	// Clear thread pointer
+@@ -873,7 +1028,17 @@
+ 	add		x0, x0, x22
+ 	sub		x0, x0, x23
+ 
++	// Keep the PA for the last V=P store. First VA store uses x27.
++	mov	x9, x27
++	add	x27, x27, x22
++	sub	x27, x27, x23
++	mrs	x10, CPACR_EL1
++	str	x10, [x9, #104]
++	mov	w10, #18
++	str	w10, [x9]
++	dsb	sy
+ 	// Branch to the trampoline
++	mov	w10, #19
+ 	br		x0
+ 
+ /*
+@@ -882,8 +1047,16 @@
+  */
+ 	.text
+ 	.align 2
++	.globl EXT(pong_trampoline)
++LEXT(pong_trampoline)
+ arm_init_tramp:
+ 	ARM64_JUMP_TARGET
++	str	w10, [x27]
++	dsb	sy
++	adrp	x9, EXT(pong_early_vectors)@page
++	add	x9, x9, EXT(pong_early_vectors)@pageoff
++	msr	VBAR_EL1, x9
++	isb
+ 	/* On a warm boot, the full kernel translation table is initialized in
+ 	 * addition to the bootstrap tables. The layout is as follows:
+ 	 *
+@@ -917,10 +1090,13 @@
+ 	mov		x19, lr
+ 	// Convert CPU data PA to VA and set as first argument
+ 	mov		x0, x21
++	PONG_STEP 20
+ 	bl		EXT(phystokv)
++	PONG_STEP 21
+ 
+ 	mov		lr, x19
+ 
++	PONG_STEP 22
+ 	/* Return to arm_init() */
+ 	ret
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -706,6 +706,26 @@
+ 	machine_startup(args);
+ }
+ 
++
++// The reset CPU cannot rely on TLS or even a valid CPU data pointer yet.
++static inline void
++pong_mark_init(uint32_t value)
++{
++	extern uint8_t pong_smp_vector[];
++	unsigned slot = (__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 15;
++	*(volatile uint32_t *)(pong_smp_vector + slot * 128) = value;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static inline void
++pong_normal_vectors(void)
++{
++	extern char ExceptionVectorsBase[];
++	// This board has no KTRR or alternate vector mapping. Restore XNU
++	// with a thread installed, before TTBR0 teardown or interrupt setup.
++	__asm__ volatile ("msr vbar_el1, %0\n\tisb" :: "r"(ExceptionVectorsBase) : "memory");
++}
++
+ /*
+  * Routine:        arm_init_cpu
+  * Function:
+@@ -717,6 +737,7 @@
+ 	cpu_data_t      *cpu_data_ptr,
+ 	uint64_t __unused hib_header_phys)
+ {
++	pong_mark_init(23);
+ #if __ARM_PAN_AVAILABLE__
+ 	__builtin_arm_wsr("pan", 1);
+ #endif
+@@ -724,6 +745,7 @@
+ #ifdef __arm64__
+ 	configure_timer_apple_regs();
+ 	configure_misc_apple_regs(false);
++	pong_mark_init(24);
+ #endif
+ #if HAS_ARM_FEAT_SME
+ 	if (enable_sme) {
+@@ -735,9 +757,12 @@
+ 
+ #if defined(__arm64__)
+ 	arm64_icache_check_cpu_ctr();
++	pong_mark_init(25);
+ #endif
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
++	pong_normal_vectors();
++	pong_mark_init(26);
+ 
+ 	/* IRQs masked, before cpu_running, SMR join or scheduling. Prepare the
+ 	 * fallible GIC steps here so a parked CPU is never schedulable. */
+@@ -876,6 +901,8 @@
+ #endif
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
++	pong_normal_vectors();
++	pong_mark_init(26);
+ 
+ #if __arm64__
+ 	wfe_timeout_init();
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -443,6 +443,84 @@
+ 		    (unsigned long long)pa, (unsigned long long)gPhysBase, (unsigned long long)real_phys_size);
+ 	}
+ 	return pa - gPhysBase + gVirtBase;
++}
++
++
++/*
++ * Pong CPU_ON handoff. Local dirty state can outlive a successful SMC.
++ * As in Linux arm64 head.S (dcache_clean_poc), cover code and data used
++ * with translation off. Keep unrelated live translations and lines cached.
++ * Only the boot CPU writes the input pointers. No secondary state is reset.
++ */
++static void
++pong_clean_range(uintptr_t va, size_t len)
++{
++	uintptr_t stride = 4ul << ((__builtin_arm_rsr64("CTR_EL0") >> 16) & 15);
++	for (uintptr_t p = va & ~(stride - 1); p < va + len; p += stride) {
++		__asm__ volatile ("dc cvac, %0" :: "r"(p) : "memory");
++	}
++}
++
++// Only pinned kernel VAs used during reset. This board uses 16K pages,
++// three levels and no KTRR. Stop at a block or absent descriptor.
++static void
++pong_clean_walk(uintptr_t va)
++{
++	tt_entry_t *p = cpu_tte + L1_TABLE_T1_INDEX(va, TCR_EL1_BOOT);
++	const uint64_t table = ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
++	pong_clean_range((uintptr_t)p, sizeof(*p));
++	if ((*p & table) != table) {
++		return;
++	}
++	p = L2_TABLE_VA(p) + L2_TABLE_INDEX(va);
++	pong_clean_range((uintptr_t)p, sizeof(*p));
++	if ((*p & table) == table) {
++		pong_clean_range((uintptr_t)(L3_TABLE_VA(p) + L3_TABLE_INDEX(va)), sizeof(*p));
++	}
++}
++
++uint64_t pong_smp_clean(unsigned, unsigned);
++uint64_t
++pong_smp_clean(unsigned id, unsigned mask)
++{
++	extern boot_args const_boot_args;
++	extern uint8_t pong_smp_vector[], pong_early_vectors[], pong_trampoline[];
++	extern uint8_t native_pac_keys[]; // ten words and their ready word, no inspection
++	extern void arm_init_cpu(cpu_data_t *, uint64_t);
++	cpu_data_t *cpu = CpuDataEntries[id].cpu_data_vaddr;
++	if (mask & 1) {
++		// Reset scans past CPUs other than its own, reading their physical IDs.
++		pong_clean_range((uintptr_t)&ResetHandlerData, sizeof(ResetHandlerData));
++		pong_clean_range((uintptr_t)&const_boot_args, sizeof(const_boot_args));
++		pong_clean_range((uintptr_t)CpuDataEntries, sizeof(CpuDataEntries));
++		for (unsigned i = 0; i < MAX_CPUS; i++) {
++			cpu_data_t *other = CpuDataEntries[i].cpu_data_vaddr;
++			if (other != NULL) {
++				pong_clean_range((uintptr_t)&other->cpu_phys_id, sizeof(other->cpu_phys_id));
++			}
++		}
++		pong_clean_range((uintptr_t)cpu, sizeof(*cpu));
++		pong_clean_range((uintptr_t)native_pac_keys, 11 * sizeof(uint64_t));
++		// LowResetVectorBase .. +64 KiB is cleaned in ArmCpu for all masks.
++		// The out-of-line TTBR0 helper need not be inside that span.
++		pong_clean_range((uintptr_t)VM_KERNEL_STRIP_PTR(set_mmu_ttb), 64);
++		pong_clean_range((uintptr_t)&cpu_ttep, sizeof(cpu_ttep));
++		pong_clean_range((uintptr_t)ptov_table, sizeof(ptov_table));
++	}
++	if (mask & 2) {
++		pong_clean_range((uintptr_t)bootstrap_pagetables, sizeof(bootstrap_pagetables));
++		pong_clean_walk((uintptr_t)pong_trampoline);
++		pong_clean_walk((uintptr_t)pong_early_vectors);
++		pong_clean_walk((uintptr_t)pong_smp_vector + ((cpu->cpu_phys_id >> 8) & 15) * 128);
++		pong_clean_walk((uintptr_t)VM_KERNEL_STRIP_PTR(phystokv));
++		pong_clean_walk((uintptr_t)ptov_table);
++		pong_clean_walk((uintptr_t)VM_KERNEL_STRIP_PTR(arm_init_cpu));
++		pong_clean_walk(phystokv((pmap_paddr_t)CpuDataEntries[id].cpu_data_paddr));
++		pong_clean_walk(cpu->intstack_top - 1);
++		pong_clean_walk(cpu->excepstack_top - 1);
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	return cpu_ttep;
+ }
+ 
+ vm_map_address_t
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4514,6 +4514,15 @@
+ 	char line[512];
+ };
+ static struct pong_run pong_job;
++// The existing root-only reader writes each escaped record in one write(2).
++// Track its unique thread ID without holding a thread or user pointer.
++static uint64_t pong_reader_tid;
++bool pong_run_writer(void);
++bool
++pong_run_writer(void)
++{
++	return os_atomic_load(&pong_reader_tid, acquire) == thread_tid(current_thread());
++}
+ enum { PONG_EMPTY, PONG_READY, PONG_TAKING };
+ static uint32_t pong_job_state, pong_dtr;
+ extern bool pong_usb_active(void);
+@@ -4567,6 +4576,9 @@
+ 	int error = 0;
+ 	if (pong_usb_active()) {
+ 		error = SYSCTL_OUT(req, &pong_job, sizeof(pong_job));
++		if (!error) {
++			os_atomic_store(&pong_reader_tid, thread_tid(current_thread()), release);
++		}
+ 	}
+ 	/* A failed copyout consumes the record too. Never replay a root job. */
+ 	memset(&pong_job, 0, sizeof(pong_job));
+--- a/bsd/dev/arm/cons.c
++++ b/bsd/dev/arm/cons.c
+@@ -127,6 +127,25 @@
+ int
+ cnwrite(__unused dev_t dev, struct uio *uio, int ioflag)
+ {
++	// pong-health uses a single user iovec per record. Capture before the
++	// tty splits writes, without holding any lock over copyin. Preserve
++	// ordinary console handling for all other writers and formats.
++	extern bool pong_run_writer(void);
++	extern bool pong_run_record(const char *, size_t);
++	user_size_t size = uio_resid(uio);
++	if (size >= 18 && size <= 960 && uio_isuserspace(uio) && uio_iovcnt(uio) == 1 &&
++	    uio_curriovlen(uio) == size && pong_run_writer()) {
++		char line[960];
++		if (!copyin(uio_curriovbase(uio), line, size) && line[size - 1] == '\n' &&
++		    (!memcmp(line, "pong-run: out ", 14) || !memcmp(line, "\npong-run: begin ", 17) ||
++		    !memcmp(line, "\npong-run: end ", 15))) {
++			if (!pong_run_record(line, size)) {
++				return EAGAIN; // run_write retries an unconsumed record
++			}
++			uio_update(uio, size);
++			return 0;
++		}
++	}
+ 	int error;
+ 	struct tty *constty = copy_constty();
+ 	if (constty) {
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -491,7 +491,7 @@
+ }
+ 
+ static void
+-pong_log_byte_locked(char c)
++pong_log_byte_locked(char c, bool publish)
+ {
+ 	if (c == '\r') {
+ 		return;
+@@ -502,8 +502,10 @@
+ 		if (pong_md_used < pong_md_cap) {
+ 			pong_md_used++;
+ 		}
+-		pong_md_hdr[1] = pong_md_next;
+-		pong_md_hdr[2] = pong_md_used;
++		if (publish) {
++			pong_md_hdr[1] = pong_md_next;
++			pong_md_hdr[2] = pong_md_used;
++		}
+ 	}
+ 	if (pong_ro_rings != 0) {
+ 		pong_log_bytes++;
+@@ -515,9 +517,41 @@
+ 		for (uint32_t i = 0; i < pong_ro_rings; i++) {
+ 			volatile uint8_t *r = pong_ro_ring[i];
+ 			r[PONG_RING_HDR + at] = (uint8_t)c ^ pong_mask(i, at);
+-			pong_ring_hdr((volatile uint32_t *)(uintptr_t)r, pong_ro_next, pong_ro_used);
+-		}
+-	}
++			if (publish) {
++				pong_ring_hdr((volatile uint32_t *)(uintptr_t)r, pong_ro_next, pong_ro_used);
++			}
++		}
++	}
++}
++
++// Serialize the bounded frame *before* tty chunking. Publish the cursor
++// only on its terminating LF. The device mappings already exist, and no
++// user access, printf, allocation, wait or SMC occurs under the spin lock.
++bool pong_run_record(const char *, size_t);
++bool
++pong_run_record(const char *line, size_t len)
++{
++	boolean_t saved;
++	if (!len || len > 960 || line[len - 1] != '\n' ||
++	    !__atomic_load_n(&pong_log_ready, __ATOMIC_ACQUIRE) || !pong_ro_rings ||
++	    console_suspended || pong_panic_reset_ran || !is_console_initialized()) {
++		return false;
++	}
++	lck_mtx_lock(&console_ring.flush_lock);
++	if (!pong_log_try(&saved, 128)) {
++		lck_mtx_unlock(&console_ring.flush_lock);
++		return false;
++	}
++	if (line[0] != '\n') {
++		pong_log_byte_locked('\n', false);
++	}
++	for (size_t i = 0; i < len; i++) {
++		pong_log_byte_locked(line[i], i + 1 == len);
++	}
++	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
++	pong_log_end(saved);
++	lck_mtx_unlock(&console_ring.flush_lock);
++	return true;
+ }
+ 
+ static bool
+@@ -531,7 +565,7 @@
+ 		(void)__atomic_fetch_add(&pong_log_drops, 1u, __ATOMIC_RELAXED);
+ 		return false;
+ 	}
+-	pong_log_byte_locked(c);
++	pong_log_byte_locked(c, true);
+ 	if (console) {
+ 		/* Console lines, for the bounded first/last line records of pong-bootcount.patch. */
+ 		const uint32_t pos = __atomic_load_n(&pong_count_line_len, __ATOMIC_RELAXED);

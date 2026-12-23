@@ -1,0 +1,34 @@
+# Place in board/patches/xnu-12377/ and list last for root only. Relative to patched XNU.
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -794,6 +794,8 @@
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++	extern void native_source_storage_start(void);
++	native_source_storage_start();
+ #if DEVELOPMENT || DEBUG
+ 	native_apfs_load_probe();
+ 	native_mobile_graphics_load_probe();
+@@ -1117,6 +1119,21 @@
+ 	}
+ 
+ 
++	/* Pong UFS build only. Refuse a skipped owner check, wrong signed role or RAM fallback. */
++	{
++		extern volatile int native_owner_root_accepted;
++		extern volatile dev_t native_owner_root_mount_device;
++		extern int native_verified_block_manifest_sha384(dev_t, const char *, uint8_t *);
++		uint8_t digest[48];
++		if (!native_owner_root_accepted || native_owner_root_mount_device == NODEV ||
++		    native_owner_root_mount_device != rootdev ||
++		    !native_verified_block_manifest_sha384(rootdev,
++		    "84581E99-85BE-4957-AC53-2947E887B3E4", digest)) {
++			panic("PONG expected verified read-only OS on rootdev");
++		}
++		printf("PONG owner root accepted, OS read-only dev=%x\n", (unsigned)rootdev);
++	}
++
+ #if CONFIG_NETBOOT
+ 	if (netboot) {
+ 		int err;

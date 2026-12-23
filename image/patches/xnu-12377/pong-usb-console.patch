@@ -1,0 +1,160 @@
+USB debug console for volatile pong boards, after pong-probe.patch.
+
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -437,6 +437,33 @@
+ 	}
+ }
+ 
++/* Only a received command can grant time. Petting, TX, automatic
++ * replays, enumeration and userspace polls cannot extend the deadline. */
++static uint64_t pong_usb_until;
++static uint32_t pong_usb_reset_pending;
++void pong_usb_dump_done(unsigned mode);
++bool pong_usb_active(void);
++void pong_usb_contact(bool present);
++
++void
++pong_usb_dump_done(unsigned mode)
++{
++	__atomic_store_n(&pong_usb_reset_pending, mode, __ATOMIC_RELEASE);
++}
++
++bool
++pong_usb_active(void)
++{
++	return pong_cnt() < __atomic_load_n(&pong_usb_until, __ATOMIC_ACQUIRE);
++}
++
++void
++pong_usb_contact(bool present)
++{
++	uint64_t until = present ? pong_cnt() + 120 * pong_freq : 0;
++	__atomic_store_n(&pong_usb_until, until, __ATOMIC_RELEASE);
++}
++
+ static void
+ pong_wdt_pet(void)
+ {
+@@ -444,7 +471,7 @@
+ 	if (now - pong_wdt_last < pong_freq) {
+ 		return;
+ 	}
+-	if (now - pong_wdt_armed >= pong_wdt_span) {
++	if (now - pong_wdt_armed >= pong_wdt_span && !pong_usb_active()) {
+ 		pong_wdt_on = false;
+ 		if (!pong_wdt_noted) {
+ 			pong_wdt_noted = true;
+@@ -604,12 +631,20 @@
+ 	uint64_t now = pong_cnt();
+ 	uint64_t interval = 0;
+ 
+-	if (pong_wdt_on && now - pong_wdt_armed < pong_wdt_span) {
++	bool held = pong_usb_active();
++	if (pong_wdt_on && (held || now - pong_wdt_armed < pong_wdt_span)) {
+ 		pong_wdt_last = now;
+ 		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
+ 	}
++	uint32_t usb_mode = __atomic_exchange_n(&pong_usb_reset_pending, 0u, __ATOMIC_ACQUIRE);
++	if (!pong_panic_reset_ran && (usb_mode == 1 || usb_mode == 2)) {
++		pong_count_dumped_at = 0;
++		pong_warm_reset(usb_mode == 2 ? "USB mode 2 no attach" : "USB 1b+ replay complete");
++		return;
++	}
++	/* Do not consume the pending probe reset during a live session. */
+ 	extern bool pong_take_reset_request(void);
+-	if (!pong_panic_reset_ran && pong_take_reset_request()) {
++	if (!pong_panic_reset_ran && !held && pong_take_reset_request()) {
+ 		pong_count_dumped_at = 0;
+ 		pong_warm_reset("pong-health probe complete");
+ 		return; /* PSCI returned: pong_warm_reset has stopped pets. */
+@@ -627,9 +662,9 @@
+ 		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
+ 		pong_count_summary(pong_note);
+ 	}
+-	if (pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
++	if (!held && pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
+ 		pong_warm_reset("no console output for pong-quiet seconds");
+-	} else if (pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
++	} else if (!held && pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
+ 		pong_warm_reset("pong-wdt deadline");
+ 	}
+ 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &interval);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4091,6 +4091,75 @@
+ SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
+     "pong measurement run: owner diagnostic samples (write-only)");
+ 
++/* One pending command, one USB producer. Userspace may only take a
++ * record, never supply text or time. Match package/Diagnostics/pong-run.h. */
++struct pong_run {
++	uint32_t id, seconds;
++	char line[512];
++};
++static struct pong_run pong_job;
++enum { PONG_EMPTY, PONG_READY, PONG_TAKING };
++static uint32_t pong_job_state, pong_dtr;
++extern bool pong_usb_active(void);
++extern void pong_usb_contact(bool present);
++void pong_run_session(unsigned event);
++bool pong_run_offer(uint32_t id, uint32_t seconds, const char *line);
++
++/* Called only from the USB worker. 0 close, 1 DTR high, 2 command. */
++void
++pong_run_session(unsigned event)
++{
++	if (event == 0 || (event == 2 && !pong_usb_active())) {
++		(void)os_atomic_cmpxchg(&pong_job_state, PONG_READY, PONG_EMPTY, acq_rel);
++	}
++	if (event != 1) {
++		pong_usb_contact(event == 2);
++	}
++	os_atomic_store(&pong_dtr, event != 0, release);
++}
++
++bool
++pong_run_offer(uint32_t id, uint32_t seconds, const char *line)
++{
++	if (!pong_usb_active() || os_atomic_load(&pong_job_state, acquire) != PONG_EMPTY) {
++		return false;
++	}
++	memset(&pong_job, 0, sizeof(pong_job));
++	pong_job.id = id;
++	pong_job.seconds = seconds;
++	strlcpy(pong_job.line, line, sizeof(pong_job.line));
++	os_atomic_store(&pong_job_state, PONG_READY, release);
++	return true;
++}
++
++static int
++sysctl_pong_run SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	if (!kauth_cred_issuser(kauth_cred_get()) || req->newptr != USER_ADDR_NULL) {
++		return EPERM;
++	}
++	if (req->oldptr == USER_ADDR_NULL || req->oldlen != sizeof(pong_job)) {
++		return EINVAL; /* Size probes must never dequeue a command. */
++	}
++	if (!os_atomic_load(&pong_dtr, acquire)) {
++		return ENOTCONN;
++	}
++	if (!os_atomic_cmpxchg(&pong_job_state, PONG_READY, PONG_TAKING, acquire)) {
++		return 0; /* zero-length reply */
++	}
++	int error = 0;
++	if (pong_usb_active()) {
++		error = SYSCTL_OUT(req, &pong_job, sizeof(pong_job));
++	}
++	/* A failed copyout consumes the record too. Never replay a root job. */
++	memset(&pong_job, 0, sizeof(pong_job));
++	os_atomic_store(&pong_job_state, PONG_EMPTY, release);
++	return error;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_run, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_run, "S", "pong USB console: take one command (root, read only)");
++
+ static uint32_t pong_reset_pending;
+ bool pong_take_reset_request(void);
+ 

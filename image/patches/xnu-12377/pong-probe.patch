@@ -1,0 +1,60 @@
+pong-health v4: allow a root-only magic write to request the normal reset.
+Keep the RAM log and PSCI work on the existing one-second watchdog tick.
+Force a fresh summary there even just after the half-time dump.
+
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4091,6 +4091,38 @@
+ SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
+     "pong measurement run: owner diagnostic samples (write-only)");
+ 
++static uint32_t pong_reset_pending;
++bool pong_take_reset_request(void);
++
++bool
++pong_take_reset_request(void)
++{
++	return os_atomic_xchg(&pong_reset_pending, 0, acquire) != 0;
++}
++
++static int
++sysctl_pong_reset_now SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	uint32_t magic;
++	int error;
++
++	if (!kauth_cred_issuser(kauth_cred_get()) || req->oldptr != USER_ADDR_NULL) {
++		return EPERM;
++	}
++	if (req->newptr == USER_ADDR_NULL || req->newlen != sizeof(magic)) {
++		return EINVAL;
++	}
++	error = SYSCTL_IN(req, &magic, sizeof(magic));
++	if (error != 0 || magic != 0x504f4e47u) {
++		return error ? error : EINVAL;
++	}
++	os_atomic_store(&pong_reset_pending, 1, release);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_reset_now, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_pong_reset_now, "I", "pong probe: request a warm reset (root, write only)");
++
+ void
+ pong_count_summary(void (*note)(const char *))
+ {
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -608,6 +608,12 @@
+ 		pong_wdt_last = now;
+ 		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
+ 	}
++	extern bool pong_take_reset_request(void);
++	if (!pong_panic_reset_ran && pong_take_reset_request()) {
++		pong_count_dumped_at = 0;
++		pong_warm_reset("pong-health probe complete");
++		return; /* PSCI returned: pong_warm_reset has stopped pets. */
++	}
+ 	/* Boot counters at half the span and 10 s before its end, from the timer (a console pet can end pets first). */
+ 	if (!pong_panic_reset_ran && pong_wdt_on && !pong_count_half_noted && now - pong_wdt_armed >= pong_wdt_span / 2) {
+ 		pong_count_half_noted = true;

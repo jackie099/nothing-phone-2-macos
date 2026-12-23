@@ -1,0 +1,913 @@
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c
+new file mode 100644
+index 0000000..01a44ad
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c
+@@ -0,0 +1,197 @@
++/** @file
++  Decode the Brotli chunk frames of the UNXNFAT1 payload (BrotliChunk.h).
++
++  Built only when the board passes UNIXNU_RAMDISK_BROTLI and links
++  MdeModulePkg/Library/BrotliCustomDecompressLib/BrotliCustomDecompressLib.inf (a NULL library) into
++  UniXNURamDiskDxe; Test/brotli-chunk-test.c compiles this file unchanged on the host.
++
++  SPDX-License-Identifier: BSD-2-Clause
++**/
++
++#include <Uefi.h>
++#include <Library/BaseLib.h>
++
++#include "BrotliChunk.h"
++
++#ifdef UNIXNU_RAMDISK_BROTLI
++
++//
++// The streaming decoder of the Brotli library that BrotliCustomDecompressLib builds (brotli e230f47,
++// c/include/brotli/decode.h and types.h; that library's wrapper headers define size_t as UINTN and uint8_t as
++// UINT8). It is called directly rather than through BrotliUefiDecompress: that wrapper copies output in 64 KiB
++// blocks without a bound on the destination, and its scratch allocator ASSERTs when it runs out. Here the decoder
++// writes into the chunk buffer with the chunk length as the bound, and a failed allocation is a decode error.
++//
++typedef struct BrotliDecoderStateStruct BrotliDecoderState;
++
++typedef enum {
++  BROTLI_DECODER_RESULT_ERROR             = 0,
++  BROTLI_DECODER_RESULT_SUCCESS           = 1,
++  BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT  = 2,
++  BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT = 3
++} BrotliDecoderResult;
++
++typedef VOID *(*brotli_alloc_func)(VOID *Opaque, UINTN Size);
++typedef VOID (*brotli_free_func)(VOID *Opaque, VOID *Address);
++
++BrotliDecoderState *
++BrotliDecoderCreateInstance (
++  brotli_alloc_func  AllocFunc,
++  brotli_free_func   FreeFunc,
++  VOID               *Opaque
++  );
++
++VOID
++BrotliDecoderDestroyInstance (
++  BrotliDecoderState  *State
++  );
++
++BrotliDecoderResult
++BrotliDecoderDecompressStream (
++  BrotliDecoderState  *State,
++  UINTN               *AvailableIn,
++  CONST UINT8         **NextIn,
++  UINTN               *AvailableOut,
++  UINT8               **NextOut,
++  UINTN               *TotalOut
++  );
++
++//
++// Bump allocator over the caller's scratch buffer. Freeing is a no-op: one arena serves one chunk.
++//
++typedef struct {
++  UINT8    *Next;
++  UINTN    Left;
++} BROTLI_ARENA;
++
++STATIC
++VOID *
++ArenaAlloc (
++  IN VOID   *Opaque,
++  IN UINTN  Size
++  )
++{
++  BROTLI_ARENA  *Arena;
++  UINTN         Bytes;
++  VOID          *Block;
++
++  Arena = (BROTLI_ARENA *)Opaque;
++  if (Size > Arena->Left) {
++    return NULL;
++  }
++
++  Bytes = (Size + 15) & ~(UINTN)15;
++  if (Bytes > Arena->Left) {
++    return NULL;
++  }
++
++  Block        = Arena->Next;
++  Arena->Next += Bytes;
++  Arena->Left -= Bytes;
++  return Block;
++}
++
++STATIC
++VOID
++ArenaFree (
++  IN VOID  *Opaque,
++  IN VOID  *Address
++  )
++{
++}
++
++EFI_STATUS
++UniXNUBrotliChunkInfo (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  IN  UINT32       Expected,
++  OUT UINT32       *ScratchBytes,
++  OUT UINT32       *Crc32
++  )
++{
++  UINT64  Decoded;
++  UINT64  Scratch;
++
++  if ((Frame == NULL) || (Expected == 0) || (Length <= UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE)) {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  if ((ReadUnaligned64 ((CONST UINT64 *)Frame) != UNIXNU_BROTLI_FRAME_MAGIC) ||
++      (ReadUnaligned32 ((CONST UINT32 *)(Frame + 8)) != Expected))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  Decoded = ReadUnaligned64 ((CONST UINT64 *)(Frame + UNIXNU_BROTLI_FRAME_SIZE));
++  Scratch = ReadUnaligned64 ((CONST UINT64 *)(Frame + UNIXNU_BROTLI_FRAME_SIZE + 8));
++  if ((Decoded != Expected) || (Scratch == 0) || (Scratch > UNIXNU_BROTLI_SCRATCH_LIMIT)) {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  *ScratchBytes = (UINT32)Scratch + UNIXNU_BROTLI_SCRATCH_SLACK;
++  *Crc32        = ReadUnaligned32 ((CONST UINT32 *)(Frame + 12));
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++UniXNUBrotliChunkDecode (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  OUT UINT8        *Output,
++  IN  UINT32       Expected,
++  IN  VOID         *Scratch,
++  IN  UINTN        ScratchBytes
++  )
++{
++  BROTLI_ARENA         Arena;
++  BrotliDecoderState   *State;
++  BrotliDecoderResult  Result;
++  CONST UINT8          *NextIn;
++  UINT8                *NextOut;
++  UINTN                AvailableIn;
++  UINTN                AvailableOut;
++  UINTN                TotalOut;
++  UINTN                Pad;
++
++  if ((Frame == NULL) || (Output == NULL) || (Scratch == NULL) || (Expected == 0) ||
++      (Length <= UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  //
++  // Every block 16-byte aligned (pool memory is only guaranteed 8): align the start, then round each size.
++  //
++  Pad = (16 - ((UINTN)Scratch & 15)) & 15;
++  if (ScratchBytes <= Pad) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Arena.Next = (UINT8 *)Scratch + Pad;
++  Arena.Left = ScratchBytes - Pad;
++  State      = BrotliDecoderCreateInstance (ArenaAlloc, ArenaFree, &Arena);
++  if (State == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  NextIn       = Frame + UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE;
++  AvailableIn  = Length - (UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE);
++  NextOut      = Output;
++  AvailableOut = Expected;
++  TotalOut     = 0;
++  //
++  // All input and the whole output window are available, so one call either finishes the stream or fails:
++  // NEEDS_MORE_INPUT is a truncated stream, NEEDS_MORE_OUTPUT one that decodes to more than the chunk.
++  //
++  Result = BrotliDecoderDecompressStream (State, &AvailableIn, &NextIn, &AvailableOut, &NextOut, &TotalOut);
++  BrotliDecoderDestroyInstance (State);
++  if ((Result != BROTLI_DECODER_RESULT_SUCCESS) || (AvailableIn != 0) || (AvailableOut != 0) ||
++      (TotalOut != Expected) || (NextOut != Output + Expected))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  return EFI_SUCCESS;
++}
++
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h
+new file mode 100644
+index 0000000..65ecc09
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h
+@@ -0,0 +1,62 @@
++/** @file
++  Brotli chunk frames of the UNXNFAT1 payload (UniXNURamDiskDxe.c).
++
++  A Brotli chunk is this 16-byte frame followed by exactly what EDK II BaseTools BrotliCompress writes for the
++  chunk: UINT64 decoded size, UINT64 scratch size (the tool's measurement of the decoder's memory plus its own
++  margins), then one Brotli stream. The frame's CRC32 is that of the decoded chunk (BaseLib's CalculateCrc32 and
++  zlib's crc32 compute the same value). Host side: scripts/unixnu/ramdisk.py.
++
++  SPDX-License-Identifier: BSD-2-Clause
++**/
++
++#ifndef UNIXNU_BROTLI_CHUNK_H_
++#define UNIXNU_BROTLI_CHUNK_H_
++
++#define UNIXNU_BROTLI_FRAME_MAGIC  0x315452424E584E55ULL   // "UNXNBRT1"
++#define UNIXNU_BROTLI_FRAME_SIZE   16
++#define UNIXNU_BROTLI_INFO_SIZE    16                      // BrotliCompress header: decoded size, scratch size
++// The largest scratch size a frame may ask for; the packer and the board gate refuse more.
++#define UNIXNU_BROTLI_SCRATCH_LIMIT  (8U * 1024 * 1024)
++// Added to the recorded scratch size: the decoder's arena aligns its start and rounds every allocation to 16 bytes.
++#define UNIXNU_BROTLI_SCRATCH_SLACK  4096U
++
++/**
++  Check a Brotli frame and return the scratch size its decoder needs and the recorded CRC32.
++
++  @param[in]  Frame         The chunk as the descriptor table records it.
++  @param[in]  Length        Its length in bytes.
++  @param[in]  Expected      The decoded length the payload geometry requires for this chunk.
++  @param[out] ScratchBytes  Bytes of scratch UniXNUBrotliChunkDecode needs for this frame.
++  @param[out] Crc32         The CRC32 the decoded chunk must have.
++
++  @retval EFI_SUCCESS          The frame is well formed.
++  @retval EFI_COMPROMISED_DATA Wrong magic, length or header field.
++**/
++EFI_STATUS
++UniXNUBrotliChunkInfo (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  IN  UINT32       Expected,
++  OUT UINT32       *ScratchBytes,
++  OUT UINT32       *Crc32
++  );
++
++/**
++  Decode a frame checked by UniXNUBrotliChunkInfo. Writes at most Expected bytes to Output and takes all decoder
++  memory from Scratch; the caller compares the CRC32 of Output with the recorded one.
++
++  @retval EFI_SUCCESS          Output holds Expected bytes and the stream ended exactly at the end of the frame.
++  @retval EFI_OUT_OF_RESOURCES Scratch too small for the decoder state.
++  @retval EFI_COMPROMISED_DATA Corrupt, truncated, too long or trailing data.
++**/
++EFI_STATUS
++UniXNUBrotliChunkDecode (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  OUT UINT8        *Output,
++  IN  UINT32       Expected,
++  IN  VOID         *Scratch,
++  IN  UINTN        ScratchBytes
++  );
++
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c
+new file mode 100644
+index 0000000..c4f9b75
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c
+@@ -0,0 +1,162 @@
++/*
++  Host test for BrotliChunk.c, the decoder UniXNURamDiskDxe runs on Brotli payload chunks. Compiles that file
++  unchanged against the brotli decoder of the same revision (BaseTools/Source/C/BrotliCompress/brotli, e230f47 in
++  Mu basecore, like MdeModulePkg's BrotliCustomDecompressLib), preferably with -fsanitize=address,undefined:
++
++    cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DUNIXNU_RAMDISK_BROTLI -ITest/include -I. -I$BROTLI/c/include \
++       BrotliChunk.c Test/brotli-chunk-test.c $BROTLI/c/common/[a-z]*.c $BROTLI/c/dec/[a-z]*.c -o brotli-chunk-test
++    ./brotli-chunk-test payload.packed payload.img [fuzz-rounds]
++
++  Decodes every chunk of a UNXNFAT1 payload with exact-size buffers (so ASan sees any overrun), checks the CRC32
++  and the bytes against the FAT, then feeds corrupted frames: truncation, trailing bytes, other lengths, header
++  fields and an output window shorter than the stream must be rejected; a flipped stream bit or a smaller scratch
++  budget may decode only to the exact chunk. Nothing may crash or overrun. Exit 0 = all passed.
++*/
++#include <Uefi.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include "BrotliChunk.h"
++
++#define CHUNK (1u << 20)
++
++static uint32_t crc_table[256];
++
++static void crc_init (void) {
++  for (uint32_t i = 0; i < 256; i++) {
++    uint32_t c = i;
++    for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
++    crc_table[i] = c;
++  }
++}
++
++static uint32_t crc32_of (const uint8_t *p, size_t n) {
++  uint32_t c = 0xFFFFFFFFu;
++  while (n--) c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
++  return c ^ 0xFFFFFFFFu;
++}
++
++static uint8_t *slurp (const char *path, size_t *size) {
++  FILE *f = fopen (path, "rb");
++  if (!f) { perror (path); exit (2); }
++  fseek (f, 0, SEEK_END); *size = (size_t)ftell (f); fseek (f, 0, SEEK_SET);
++  uint8_t *b = malloc (*size ? *size : 1);
++  if (fread (b, 1, *size, f) != *size) { perror (path); exit (2); }
++  fclose (f);
++  return b;
++}
++
++static uint64_t rng = 0x9E3779B97F4A7C15ull;
++static uint32_t next_rand (void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)rng; }
++
++/* Decode one frame held in an exact-size heap copy. Returns 1 = decoded with matching CRC (and bytes in *out). */
++static int try_frame (const uint8_t *frame, uint32_t length, uint32_t expected, uint32_t scratch_cut, uint8_t **out) {
++  uint8_t *copy = malloc (length ? length : 1);
++  memcpy (copy, frame, length);
++  uint32_t scratch_bytes = 0, crc = 0;
++  int ok = 0;
++  *out = NULL;
++  if (!EFI_ERROR (UniXNUBrotliChunkInfo (copy, length, expected, &scratch_bytes, &crc))) {
++    size_t give = scratch_cut ? scratch_bytes / scratch_cut : scratch_bytes;
++    uint8_t *scratch = malloc (give ? give : 1);
++    uint8_t *output = malloc (expected);
++    if (!EFI_ERROR (UniXNUBrotliChunkDecode (copy, length, output, expected, scratch, give)) &&
++        crc32_of (output, expected) == crc) {
++      ok = 1;
++      *out = output;
++    } else {
++      free (output);
++    }
++    free (scratch);
++  }
++  free (copy);
++  return ok;
++}
++
++int main (int argc, char **argv) {
++  if (argc < 3) { fprintf (stderr, "usage: %s PACKED FAT [fuzz-rounds]\n", argv[0]); return 2; }
++  crc_init ();
++  size_t psize, fsize;
++  uint8_t *packed = slurp (argv[1], &psize), *fat = slurp (argv[2], &fsize);
++  unsigned rounds = argc > 3 ? (unsigned)strtoul (argv[3], NULL, 0) : 2000;
++  uint64_t logical; uint32_t chunk, count;
++  if (psize < 24 || memcmp (packed, "UNXNFAT1", 8)) { fprintf (stderr, "not UNXNFAT1\n"); return 1; }
++  memcpy (&logical, packed + 8, 8); memcpy (&chunk, packed + 16, 4); memcpy (&count, packed + 20, 4);
++  if (chunk != CHUNK || logical != fsize || count != (logical + CHUNK - 1) / CHUNK || 24 + 8ull * count > psize) {
++    fprintf (stderr, "geometry\n"); return 1;
++  }
++  unsigned failures = 0, frames = 0;
++  uint32_t max_scratch = 0;
++  for (uint32_t i = 0; i < count; i++) {
++    uint32_t off, len, expected = (uint32_t)(logical - (uint64_t)i * CHUNK < CHUNK ? logical - (uint64_t)i * CHUNK : CHUNK);
++    memcpy (&off, packed + 24 + 8 * i, 4); memcpy (&len, packed + 28 + 8 * i, 4);
++    if ((uint64_t)off + len > psize) { fprintf (stderr, "chunk %u outside the payload\n", i); return 1; }
++    uint32_t scratch = 0, crc = 0;
++    UniXNUBrotliChunkInfo (packed + off, len, expected, &scratch, &crc);
++    if (scratch > max_scratch) max_scratch = scratch;
++    uint8_t *out;
++    if (!try_frame (packed + off, len, expected, 0, &out) || memcmp (out, fat + (size_t)i * CHUNK, expected)) {
++      fprintf (stderr, "chunk %u: decode or comparison failed\n", i); failures++;
++    }
++    free (out);
++    frames++;
++  }
++  printf ("decoded %u/%u chunks, largest scratch %u bytes\n", frames - failures, frames, max_scratch);
++  /* Corruption. Kinds that change what the frame claims (truncation, trailing bytes, another length, header
++     fields, an output window shorter than the stream) must be rejected. A flipped stream bit or a smaller scratch
++     budget may still decode to the exact chunk (padding bits, the tool's scratch margin): that is benign, but
++     any other accepted output is a failure. None may crash or overrun (exact-size heap buffers, ASan). */
++  unsigned accepted = 0, tried = 0, benign = 0, missed = 0;
++  for (unsigned r = 0; r < rounds; r++) {
++    uint32_t i = next_rand () % count, off, len;
++    uint32_t expected = (uint32_t)(logical - (uint64_t)i * CHUNK < CHUNK ? logical - (uint64_t)i * CHUNK : CHUNK);
++    memcpy (&off, packed + 24 + 8 * i, 4); memcpy (&len, packed + 28 + 8 * i, 4);
++    uint8_t *frame = malloc (len + 64);
++    memcpy (frame, packed + off, len);
++    uint32_t length = len, cut = 0, want = expected;
++    int kind = (int)(next_rand () % 8), must_reject = 1;
++    if (kind == 0) {          /* flip a bit of the Brotli stream */
++      frame[32 + next_rand () % (len - 32)] ^= (uint8_t)(1u << (next_rand () % 8));
++      must_reject = 0;
++    } else if (kind == 1) {   /* truncate */
++      length = 33 + next_rand () % (len - 33);
++    } else if (kind == 2) {   /* trailing bytes after the stream */
++      uint32_t extra = 1 + next_rand () % 64;
++      for (uint32_t k = 0; k < extra; k++) frame[len + k] = (uint8_t)next_rand ();
++      length = len + extra;
++    } else if (kind == 3) {   /* geometry asks for another length (frame unchanged) */
++      want = expected - 1 - next_rand () % (expected > 4096 ? 4096 : expected - 1);
++    } else if (kind == 4) {   /* scratch budget shorter than recorded */
++      cut = 2 + next_rand () % 8;
++      must_reject = 0;
++    } else if (kind == 5) {   /* flip a bit of the magic, length, CRC32 or decoded-size field */
++      frame[next_rand () % 24] ^= (uint8_t)(1u << (next_rand () % 8));
++    } else if (kind == 6) {   /* frame and geometry claim fewer bytes than the stream holds: output bound */
++      uint32_t shorter = expected - 1 - next_rand () % (expected > 4096 ? 4096 : expected - 1);
++      uint64_t decoded = shorter;
++      memcpy (frame + 8, &shorter, 4);
++      memcpy (frame + 16, &decoded, 8);
++      want = shorter;
++    } else {                  /* flip a bit of the recorded scratch size */
++      frame[24 + next_rand () % 8] ^= (uint8_t)(1u << (next_rand () % 8));
++      must_reject = 0;
++    }
++    uint8_t *out;
++    int ok = try_frame (frame, length, want, cut, &out);
++    if (ok && !must_reject && want == expected && memcmp (out, fat + (size_t)i * CHUNK, expected) == 0) {
++      benign++;
++    } else if (ok && must_reject) {
++      fprintf (stderr, "round %u kind %d chunk %u: frame accepted, must be rejected\n", r, kind, i);
++      missed++;
++    } else if (ok) {
++      fprintf (stderr, "round %u kind %d chunk %u: corrupted frame accepted with wrong data\n", r, kind, i);
++      accepted++;
++    }
++    free (out);
++    free (frame);
++    tried++;
++  }
++  printf ("corruption rounds %u, rejected %u, decoded to the exact chunk anyway %u (stream bit or scratch only), "
++          "wrongly accepted %u, accepted but must be rejected %u\n",
++          tried, tried - benign - accepted - missed, benign, accepted, missed);
++  return failures || accepted || missed ? 1 : 0;
++}
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h
+new file mode 100644
+index 0000000..f2a6b9a
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h
+@@ -0,0 +1,6 @@
++/* Host stand-in for EDK II BaseLib's unaligned reads (Test/brotli-chunk-test.c only). */
++#ifndef HOST_BASE_LIB_H_
++#define HOST_BASE_LIB_H_
++static inline UINT32 ReadUnaligned32 (const UINT32 *Buffer) { UINT32 Value; memcpy (&Value, Buffer, sizeof Value); return Value; }
++static inline UINT64 ReadUnaligned64 (const UINT64 *Buffer) { UINT64 Value; memcpy (&Value, Buffer, sizeof Value); return Value; }
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h
+new file mode 100644
+index 0000000..2149ccf
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h
+@@ -0,0 +1,22 @@
++/* Host stand-in for the few EDK II definitions BrotliChunk.c uses (Test/brotli-chunk-test.c only). */
++#ifndef HOST_UEFI_H_
++#define HOST_UEFI_H_
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++typedef uint8_t   UINT8;
++typedef uint32_t  UINT32;
++typedef uint64_t  UINT64;
++typedef size_t    UINTN;
++typedef void      VOID;
++typedef UINTN     EFI_STATUS;
++#define CONST   const
++#define STATIC  static
++#define IN
++#define OUT
++#define EFI_ERROR_BIT         ((UINTN)1 << 63)
++#define EFI_SUCCESS           ((EFI_STATUS)0)
++#define EFI_OUT_OF_RESOURCES  (EFI_ERROR_BIT | 9)
++#define EFI_COMPROMISED_DATA  (EFI_ERROR_BIT | 33)
++#define EFI_ERROR(Status)     (((Status) & EFI_ERROR_BIT) != 0)
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+index c210f8e..103700d 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -16,6 +16,8 @@
+ #include <Protocol/DevicePath.h>
+ #include <Protocol/Decompress.h>
+ 
++#include "BrotliChunk.h"
++
+ // Mu-Silicium SEC stores the incoming x0 value in this HOB as a UINT64.
+ STATIC CONST EFI_GUID mEntryArgHobGuid = {
+   0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
+@@ -55,6 +57,8 @@ STATIC RAM_BLOCK_DEVICE_PATH  mDevicePath = {
+ STATIC UINT8                    *mRamBase;
+ STATIC EFI_BLOCK_IO_MEDIA       mMedia;
+ STATIC EFI_DECOMPRESS_PROTOCOL  *mDecompress;
++STATIC BOOLEAN                  mPacked;
++STATIC BOOLEAN                  mBrotli;
+ STATIC UINTN                    mSourceBytes;
+ STATIC UINT64                   mLogicalBytes;
+ STATIC UINT32                   mChunkCount;
+@@ -88,6 +92,79 @@ STATIC UINT32                   mCachedChunk = MAX_UINT32;
+ #define RAMDISK_EMBEDDED_ONLY  FALSE
+ #endif
+ 
++//
++// Chunk codecs. Chunks are UEFI-compressed (EFI_DECOMPRESS_PROTOCOL) unless the first chunk is a Brotli frame
++// (BrotliChunk.h); then every chunk must be one, and each is checked against its CRC32 after decoding. Brotli needs
++// a board that passes UNIXNU_RAMDISK_BROTLI and links BrotliCustomDecompressLib into this driver; without it a
++// Brotli payload is refused (no block device).
++//
++#ifdef UNIXNU_RAMDISK_BROTLI
++#define RAMDISK_BROTLI  TRUE
++#else
++#define RAMDISK_BROTLI  FALSE
++#endif
++
++STATIC
++EFI_STATUS
++GrowScratch (
++  IN UINT32  ScratchBytes
++  )
++{
++  if (ScratchBytes > mScratchBytes) {
++    if (mScratch != NULL) {
++      FreePool (mScratch);
++    }
++    mScratch      = AllocatePool (ScratchBytes);
++    mScratchBytes = mScratch == NULL ? 0 : ScratchBytes;
++    if (mScratch == NULL) {
++      return EFI_OUT_OF_RESOURCES;
++    }
++  }
++  return EFI_SUCCESS;
++}
++
++STATIC
++EFI_STATUS
++DecodeBrotliChunk (
++  IN CONST UINT8  *Frame,
++  IN UINT32       Length,
++  IN UINT32       Expected
++  )
++{
++#ifdef UNIXNU_RAMDISK_BROTLI
++  EFI_STATUS  Status;
++  UINT32      ScratchBytes;
++  UINT32      Recorded;
++
++  Status = UniXNUBrotliChunkInfo (Frame, Length, Expected, &ScratchBytes, &Recorded);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  Status = GrowScratch (ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  //
++  // The frame's own budget, not the pool's size: whether a chunk decodes must not depend on which chunks were
++  // read before it (the host test and the gate give each frame exactly this much).
++  //
++  Status = UniXNUBrotliChunkDecode (Frame, Length, mChunkCache, Expected, mScratch, ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  //
++  // BaseLib's CRC-32 (the zlib/IEEE one), not gBS->CalculateCrc32: this driver runs from its entry point with a
++  // TRUE depex, possibly before RuntimeDxe installs that boot service (until then it returns EFI_NOT_AVAILABLE_YET).
++  //
++  if (CalculateCrc32 (mChunkCache, Expected) != Recorded) {
++    return EFI_COMPROMISED_DATA;
++  }
++  return EFI_SUCCESS;
++#else
++  return EFI_UNSUPPORTED;
++#endif
++}
++
+ STATIC
+ EFI_STATUS
+ ReadPackedChunk (
+@@ -113,21 +190,27 @@ ReadPackedChunk (
+       ((UINT64)Offset + Length > mSourceBytes)) {
+     return EFI_COMPROMISED_DATA;
+   }
++  Expected = (UINT32)MIN ((UINT64)PACKED_CHUNK_SIZE, mLogicalBytes - (UINT64)Index * PACKED_CHUNK_SIZE);
++  //
++  // The cache is invalid while it is being rewritten: a failed decode must not leave the previous index valid.
++  //
++  mCachedChunk = MAX_UINT32;
++  if (mBrotli) {
++    Status = DecodeBrotliChunk (mRamBase + Offset, Length, Expected);
++    if (EFI_ERROR (Status)) {
++      return Status;
++    }
++    mCachedChunk = Index;
++    return EFI_SUCCESS;
++  }
+   Status = mDecompress->GetInfo (mDecompress, mRamBase + Offset, Length,
+                                &DestinationBytes, &ScratchBytes);
+-  Expected = (UINT32)MIN ((UINT64)PACKED_CHUNK_SIZE, mLogicalBytes - (UINT64)Index * PACKED_CHUNK_SIZE);
+   if (EFI_ERROR (Status) || (DestinationBytes != Expected)) {
+     return EFI_COMPROMISED_DATA;
+   }
+-  if (ScratchBytes > mScratchBytes) {
+-    if (mScratch != NULL) {
+-      FreePool (mScratch);
+-    }
+-    mScratch = AllocatePool (ScratchBytes);
+-    mScratchBytes = mScratch == NULL ? 0 : ScratchBytes;
+-    if (mScratch == NULL) {
+-      return EFI_OUT_OF_RESOURCES;
+-    }
++  Status = GrowScratch (ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
+   }
+   Status = mDecompress->Decompress (mDecompress, mRamBase + Offset, Length,
+                                   mChunkCache, DestinationBytes, mScratch, ScratchBytes);
+@@ -175,7 +258,7 @@ RamBlockRead (
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+-  if (mDecompress != NULL) {
++  if (mPacked) {
+     UINT64      Position = Lba * RAM_BLOCK_SIZE;
+     UINTN       Copied = 0;
+     EFI_STATUS  Status;
+@@ -284,6 +367,7 @@ PublishInitrd (
+   mLogicalBytes = End - Start;
+   if ((mSourceBytes >= PACKED_HEADER_SIZE) && (CompareMem (mRamBase, "UNXNFAT1", 8) == 0)) {
+     UINT32 ChunkSize = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + 16));
++    UINT32 First;
+     mLogicalBytes = ReadUnaligned64 ((CONST UINT64 *)(mRamBase + 8));
+     mChunkCount = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + 20));
+     if ((ChunkSize != PACKED_CHUNK_SIZE) || (mLogicalBytes == 0) ||
+@@ -293,11 +377,20 @@ PublishInitrd (
+       DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: invalid packed geometry\n"));
+       return;
+     }
+-    Status = gBS->LocateProtocol (&gEfiDecompressProtocolGuid, NULL, (VOID **)&mDecompress);
+-    if (EFI_ERROR (Status)) {
+-      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: decompressor %r\n", Status));
++    First   = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + PACKED_HEADER_SIZE));
++    mBrotli = ((UINT64)First + sizeof (UINT64) <= mSourceBytes) &&
++              (ReadUnaligned64 ((CONST UINT64 *)(mRamBase + First)) == UNIXNU_BROTLI_FRAME_MAGIC);
++    if (mBrotli && !RAMDISK_BROTLI) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: Brotli chunks, but this driver was built without UNIXNU_RAMDISK_BROTLI\n"));
+       return;
+     }
++    if (!mBrotli) {
++      Status = gBS->LocateProtocol (&gEfiDecompressProtocolGuid, NULL, (VOID **)&mDecompress);
++      if (EFI_ERROR (Status)) {
++        DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: decompressor %r\n", Status));
++        return;
++      }
++    }
+     mChunkCache = AllocatePool (PACKED_CHUNK_SIZE);
+     if (mChunkCache == NULL) {
+       return;
+@@ -307,8 +400,9 @@ PublishInitrd (
+       DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: first packed chunk %r\n", Status));
+       return;
+     }
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed %lu decoded %lu chunks %u\n",
+-            (UINT64)mSourceBytes, mLogicalBytes, mChunkCount));
++    mPacked = TRUE;
++    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed %lu decoded %lu chunks %u codec %a\n",
++            (UINT64)mSourceBytes, mLogicalBytes, mChunkCount, mBrotli ? "brotli+crc32" : "uefi"));
+   }
+ 
+   //
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+index 1cf1f5c..1c6f150 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+@@ -8,6 +8,8 @@
+ 
+ [Sources]
+   UniXNURamDiskDxe.c
++  BrotliChunk.c
++  BrotliChunk.h
+ 
+ [Packages]
+   MdePkg/MdePkg.dec
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index ed13356..ed95804 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -21,6 +21,9 @@ from .util import Error, log, run, sha256_file, tool
+ DEFAULTS = {'header_version': 0, 'base': 0, 'kernel_offset': 0x8000, 'tags_offset': 0x1e00000, 'pagesize': 4096}
+ MKBOOTIMG_FLAGS = ('base', 'kernel_offset', 'tags_offset', 'pagesize', 'header_version', 'os_version',
+                    'os_patch_level', 'ramdisk_offset', 'second_offset', 'cmdline')
++# [bootimg.image] ramdisk_compression values that pack the FAT as UNXNFAT1 chunks (ramdisk.py). "brotli-chunks"
++# needs a firmware whose UniXNURamDiskDxe is built with UNIXNU_RAMDISK_BROTLI.
++CHUNK_CODECS = {'uefi-chunks': 'uefi', 'brotli-chunks': 'brotli'}
+ 
+ 
+ def compile_shim(uefi, base, size, requires_header, scratch):
+@@ -112,11 +115,12 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+             ramdisk_path = scratch / 'ramdisk'
+             ramdisk_path.write_bytes(b'')
+         encoding = image.get('ramdisk_compression', 'none')
+-        if encoding == 'uefi-chunks' and decoded_size:
++        if encoding in CHUNK_CODECS and decoded_size:
+             packed_ramdisk = scratch / 'ramdisk.packed'
+-            ramdisk_codec.encode(ramdisk_path, packed_ramdisk, uefi, ctx.tree if hasattr(ctx, 'tree') else ctx.work)
++            ramdisk_codec.encode(ramdisk_path, packed_ramdisk, uefi, ctx.tree if hasattr(ctx, 'tree') else ctx.work,
++                                 codec=CHUNK_CODECS[encoding])
+             ramdisk_path = packed_ramdisk
+-        elif encoding not in ('none', 'uefi-chunks'):
++        elif encoding != 'none' and encoding not in CHUNK_CODECS:
+             raise Error(f'unsupported ramdisk_compression: {encoding}')
+         maximum = image.get('ramdisk_max_bytes')
+         if maximum and ramdisk_path.stat().st_size > maximum:
+diff --git a/scripts/unixnu/ramdisk.py b/scripts/unixnu/ramdisk.py
+index a95e4ec..c5a585b 100644
+--- a/scripts/unixnu/ramdisk.py
++++ b/scripts/unixnu/ramdisk.py
+@@ -1,30 +1,52 @@
+-"""Sector-addressable FAT images with independently compressed UEFI chunks."""
++"""Sector-addressable FAT images with independently compressed chunks (UNXNFAT1).
++
++Header: magic, decoded size, chunk size (1 MiB), chunk count; then one (offset, length) entry per chunk; then the
++chunks, each 8-byte aligned. BootShim finds the payload end from the last entry, so the container is the same for
++every codec. A chunk is either UEFI-compressed (TianoCompress --uefi; EFI_DECOMPRESS_PROTOCOL decodes it) or a
++Brotli frame: 'UNXNBRT1', UINT32 decoded length, UINT32 CRC32 of the decoded bytes, then the output of EDK II
++BaseTools BrotliCompress (UINT64 decoded size, UINT64 scratch size, Brotli stream). All chunks of one payload use
++one codec. UniXNURamDiskDxe decodes Brotli frames when its board builds it with UNIXNU_RAMDISK_BROTLI
++(package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h).
++"""
++from concurrent.futures import ThreadPoolExecutor
++import os
+ from pathlib import Path
+ import shutil
+ import struct
+ import subprocess
+ import tempfile
++import zlib
+ 
+ MAGIC = b'UNXNFAT1'
+ CHUNK = 1024 * 1024
+ HEADER = struct.Struct('<8sQII')
+ ENTRY = struct.Struct('<II')
+ ROOT = Path(__file__).resolve().parents[2]
++CODECS = ('uefi', 'brotli')
++BROTLI_MAGIC = b'UNXNBRT1'
++BROTLI_FRAME = struct.Struct('<8sII')
++BROTLI_INFO = struct.Struct('<QQ')
++BROTLI_QUALITY = 11
++BROTLI_SCRATCH_LIMIT = 8 * 1024 * 1024   # UNIXNU_BROTLI_SCRATCH_LIMIT in BrotliChunk.h
+ 
+ 
+-def compressor(*roots):
+-    found = shutil.which('TianoCompress')
++def basetool(name, *roots):
++    found = shutil.which(name)
+     candidates = [Path(found)] if found else []
+     for root in (*roots, ROOT):
+         root = Path(root)
+-        candidates += [root / 'BaseTools/Source/C/bin/TianoCompress',
+-                       root / 'Common/Mu/BaseTools/Source/C/bin/TianoCompress',
+-                       root / 'refer/edk2/BaseTools/Source/C/bin/TianoCompress']
+-        candidates += sorted(root.glob('out/feeds/mu_basecore-*/BaseTools/Source/C/bin/TianoCompress'))
++        candidates += [root / 'BaseTools/Source/C/bin' / name,
++                       root / 'Common/Mu/BaseTools/Source/C/bin' / name,
++                       root / 'refer/edk2/BaseTools/Source/C/bin' / name]
++        candidates += sorted(root.glob(f'out/feeds/mu_basecore-*/BaseTools/Source/C/bin/{name}'))
+     for path in candidates:
+         if path.is_file():
+             return path.resolve()
+-    raise FileNotFoundError('Build the selected EDK II BaseTools to provide TianoCompress')
++    raise FileNotFoundError(f'Build the selected EDK II BaseTools to provide {name}')
++
++
++def compressor(*roots):
++    return basetool('TianoCompress', *roots)
+ 
+ 
+ def packed(path):
+@@ -32,27 +54,70 @@ def packed(path):
+         return stream.read(8) == MAGIC
+ 
+ 
+-def encode(source, output, *roots):
++def _run(*command):
++    subprocess.run([str(part) for part in command], check=True, capture_output=True)
++
++
++def _encode_uefi(tool, data, work):
++    (work / 'chunk').write_bytes(data)
++    _run(tool, '-e', '--uefi', '-q', '-o', work / 'compressed', work / 'chunk')
++    return (work / 'compressed').read_bytes()
++
++
++def _encode_brotli(tool, data, work):
++    (work / 'chunk').write_bytes(data)
++    _run(tool, '-e', '-q', str(BROTLI_QUALITY), '-o', work / 'compressed', work / 'chunk')
++    stream = (work / 'compressed').read_bytes()
++    decoded, scratch = BROTLI_INFO.unpack_from(stream)
++    if decoded != len(data) or not 0 < scratch <= BROTLI_SCRATCH_LIMIT:
++        raise ValueError(f'BrotliCompress header: decoded {decoded}, scratch {scratch}')
++    # Round trip through the tool's decoder (the brotli revision the firmware's BrotliCustomDecompressLib builds).
++    if _decode_brotli_stream(tool, stream, work) != data:
++        raise ValueError('Brotli chunk does not round-trip')
++    return BROTLI_FRAME.pack(BROTLI_MAGIC, len(data), zlib.crc32(data)) + stream
++
++
++def _decode_brotli_stream(tool, stream, work):
++    (work / 'stream').write_bytes(stream)
++    _run(tool, '-d', '-o', work / 'plain', work / 'stream')
++    return (work / 'plain').read_bytes()
++
++
++def encode(source, output, *roots, codec='uefi', jobs=None):
+     source, output = Path(source), Path(output)
+     size = source.stat().st_size
+     if not size or size % 512 or size > 1024**3:
+         raise ValueError('FAT size must be sector-aligned and at most 1 GiB')
+     if source.resolve() == output.resolve():
+         raise ValueError('Use separate source and output files')
+-    tool = compressor(*roots)
++    if codec not in CODECS:
++        raise ValueError(f'unknown chunk codec {codec!r}')
++    tool = basetool('BrotliCompress', *roots) if codec == 'brotli' else compressor(*roots)
++    worker = _encode_brotli if codec == 'brotli' else _encode_uefi
+     count = (size + CHUNK - 1) // CHUNK
+     output.parent.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(prefix='unixnu-ramdisk-', dir=output.parent) as directory:
+         work = Path(directory)
++
++        def one(index):
++            folder = work / str(index)
++            folder.mkdir()
++            with source.open('rb') as incoming:
++                incoming.seek(index * CHUNK)
++                data = incoming.read(CHUNK)
++            try:
++                return worker(tool, data, folder)
++            finally:
++                shutil.rmtree(folder, ignore_errors=True)
++
++        # Chunks are independent and each tool run is deterministic, so the order of completion does not matter.
++        with ThreadPoolExecutor(max_workers=jobs or os.cpu_count() or 1) as pool:
++            chunks = list(pool.map(one, range(count)))
+         entries = []
+-        with source.open('rb') as incoming, (work / 'result').open('wb') as result:
++        with (work / 'result').open('wb') as result:
+             result.write(HEADER.pack(MAGIC, size, CHUNK, count))
+             result.write(bytes(ENTRY.size * count))
+-            while data := incoming.read(CHUNK):
+-                (work / 'chunk').write_bytes(data)
+-                subprocess.run([str(tool), '-e', '--uefi', '-q', '-o', str(work / 'compressed'),
+-                                str(work / 'chunk')], check=True, capture_output=True)
+-                compressed = (work / 'compressed').read_bytes()
++            for compressed in chunks:
+                 entries.append((result.tell(), len(compressed)))
+                 result.write(compressed)
+                 result.write(bytes(-result.tell() % 8))
+@@ -69,13 +134,13 @@ def decode(source, output, *roots):
+     if not packed(source):
+         shutil.copyfile(source, output)
+         return
+-    tool = compressor(*roots)
+     with source.open('rb') as incoming:
+         magic, size, chunk, count = HEADER.unpack(incoming.read(HEADER.size))
+         if chunk != CHUNK or not size or size % 512 or size > 1024**3 or count != (size + chunk - 1) // chunk:
+             raise ValueError('Invalid compressed FAT geometry')
+         table = [ENTRY.unpack(incoming.read(ENTRY.size)) for _ in range(count)]
+         source_size = source.stat().st_size
++        codec = None
+         with tempfile.TemporaryDirectory(prefix='unixnu-ramdisk-', dir=output.parent) as directory:
+             work = Path(directory)
+             with (work / 'result').open('wb') as result:
+@@ -83,11 +148,33 @@ def decode(source, output, *roots):
+                     if offset < HEADER.size + count * ENTRY.size or length < 8 or offset + length > source_size:
+                         raise ValueError('Compressed FAT chunk exceeds its input')
+                     incoming.seek(offset)
+-                    (work / 'compressed').write_bytes(incoming.read(length))
+-                    subprocess.run([str(tool), '-d', '--uefi', '-q', '-o', str(work / 'chunk'),
+-                                    str(work / 'compressed')], check=True, capture_output=True)
+-                    data = (work / 'chunk').read_bytes()
+-                    if len(data) != min(chunk, size - index * chunk):
++                    compressed = incoming.read(length)
++                    expected = min(chunk, size - index * chunk)
++                    kind = 'brotli' if compressed[:8] == BROTLI_MAGIC else 'uefi'
++                    if codec not in (None, kind):
++                        raise ValueError(f'chunk {index} is {kind}, chunk 0 is {codec}: one codec per payload')
++                    codec = kind
++                    if kind == 'brotli':
++                        data = _decode_brotli_frame(basetool('BrotliCompress', *roots), compressed, expected, work)
++                    else:
++                        (work / 'compressed').write_bytes(compressed)
++                        _run(compressor(*roots), '-d', '--uefi', '-q', '-o', work / 'chunk', work / 'compressed')
++                        data = (work / 'chunk').read_bytes()
++                    if len(data) != expected:
+                         raise ValueError('Decoded FAT chunk has an invalid length')
+                     result.write(data)
+             (work / 'result').replace(output)
++
++
++def _decode_brotli_frame(tool, frame, expected, work):
++    """Check a Brotli frame as UniXNURamDiskDxe does (BrotliChunk.c) and decode it with the BaseTools decoder."""
++    if len(frame) <= BROTLI_FRAME.size + BROTLI_INFO.size:
++        raise ValueError('Brotli frame too short')
++    magic, length, crc = BROTLI_FRAME.unpack_from(frame)
++    decoded, scratch = BROTLI_INFO.unpack_from(frame, BROTLI_FRAME.size)
++    if magic != BROTLI_MAGIC or length != expected or decoded != expected or not 0 < scratch <= BROTLI_SCRATCH_LIMIT:
++        raise ValueError('Brotli frame header does not match the payload geometry')
++    data = _decode_brotli_stream(tool, frame[BROTLI_FRAME.size:], work)
++    if len(data) != expected or zlib.crc32(data) != crc:
++        raise ValueError('Brotli chunk length or CRC32 mismatch')
++    return data

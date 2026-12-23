@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSSymbol.h>
+#include <libkern/c++/OSBoolean.h>
+#include <mach/kmod.h>
+#include "Battery.h"
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" void battery_init(void) __asm__("__GLOBAL__sub_I_Battery.cpp");
+
+class PongBattery : public IOPMPowerSource {
+    OSDeclareDefaultStructors(PongBattery)
+    void extra(const char *key,OSObject *object) {
+        const OSSymbol *name=OSSymbol::withCString(key);
+        if (object && name) setPSProperty(name,object);
+        OSSafeReleaseNULL(name);
+    }
+    void number(const char *key,int value) {
+        OSNumber *n=OSNumber::withNumber((unsigned long long)value,32);
+        extra(key,n);
+        OSSafeReleaseNULL(n);
+    }
+public:
+    void apply(const Sample &s) {
+        setBatteryInstalled(true);
+        setExternalConnected(s.value[Usb]);
+        setExternalChargeCapable(s.value[Usb]);
+        setIsCharging(s.value[Status]==1);
+        setCurrentCapacity(s.percent());
+        setMaxCapacity(100);
+        setVoltage(s.mv());
+        setAmperage(s.ma());
+        setTimeRemaining(s.value[Status]==4 ? 0 : 0xffff);
+        number("InstantAmperage",s.ma());
+        extra("FullyCharged",s.value[Status]==4 ? kOSBooleanTrue : kOSBooleanFalse);
+        extra("USBOnline",s.value[Usb] ? kOSBooleanTrue : kOSBooleanFalse);
+        extra("PongBatteryStale",kOSBooleanFalse);
+        if (s.temp()) number("Temperature",s.value[Temperature]);
+        else {
+            properties->removeObject("Temperature");
+            removeProperty("Temperature");
+        }
+        updateStatus();
+    }
+    void stale() {
+        extra("PongBatteryStale",kOSBooleanTrue);
+        updateStatus();
+    }
+};
+OSDefineMetaClassAndStructors(PongBattery, IOPMPowerSource)
+static PongBattery *source;
+bool publishBattery(const Sample &s)
+{
+    if (!s.complete()) return false;
+    if (source) {source->apply(s);return true;}
+    void *handle=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) return false;
+    battery_init();
+    if (OSMetaClass::postModLoad(handle)!=kOSReturnSuccess) return false;
+    PongBattery *b=OSTypeAlloc(PongBattery);
+    if (!b) return false;
+    IOService *parent=IOService::getPlatform();
+    if (!parent || !b->init() || !b->attach(parent)) {b->release();return false;}
+    b->setName("PongBattery");
+    b->apply(s);
+    b->registerService();
+    source=b;
+    return true;
+}
+void staleBattery()
+{
+    if (!source) return;
+    source->stale();
+    source->terminate();
+    source->release();
+    source=nullptr;
+}
+#include "SpeakerService.h"

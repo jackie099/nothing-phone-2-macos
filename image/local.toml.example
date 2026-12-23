@@ -1,0 +1,4 @@
+# Copy to local.toml (ignored by Git) to point whole categories at local checkouts.
+[local]
+drivers = "~/Code/dev/drivers"
+kits = "~/Code/dev/kits"

@@ -1,0 +1,26 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -605,6 +605,23 @@
+ #if CONFIG_KERNEL_INTEGRITY
+ 	kernel_integrity_error_handler(esr, far);
+ #endif
++
++	/* Pong touch SMMU accessors. Recover only a synchronous same-EL
++	 * external data abort at a listed instruction, in its own direction,
++	 * with a valid FAR equal to x0. Skip to the failure return, never
++	 * retry a store or expose a failed load to the worker. */
++	if (source == PLAT_ERR_SRC_SYNC && (esr & 0xfe0007bfULL) == 0x96000010ULL) {
++		extern const char pong_touch_ldr32_insn[], pong_touch_ldr64_insn[];
++		extern const char pong_touch_str32_insn[], pong_touch_str64_insn[];
++		uintptr_t pc = get_saved_state_pc(state);
++		bool matched = (esr & 64) ?
++		    (pc == (uintptr_t)pong_touch_str32_insn || pc == (uintptr_t)pong_touch_str64_insn) :
++		    (pc == (uintptr_t)pong_touch_ldr32_insn || pc == (uintptr_t)pong_touch_ldr64_insn);
++		if (matched && far == saved_state64(state)->x[0]) {
++			add_saved_state_pc(state, 8);
++			return;
++		}
++	}
+ 
+ 	/*
+ 	 * A probe of memory that may not be the kernel's (ml_memory_probe): only a synchronous external abort

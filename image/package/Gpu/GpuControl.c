@@ -1,0 +1,200 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/sysctl.h>
+#include <sys/kauth.h>
+#include <sys/errno.h>
+extern unsigned pong_gpu_state(void);
+extern int pong_gpu_request(unsigned);
+extern bool pong_usb_active(void);
+static int
+sysctl_pong_gpu SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = (int)pong_gpu_state();
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value && !pong_usb_active()) return ENOTCONN;
+    return pong_gpu_request((unsigned)value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu, "I", "Pong A730 1 preflight 2 cold CP test 3 offscreen hold 0 cancel");
+
+extern volatile uint32_t pong_nmetal_stats[8], pong_gpu_metal[4];
+extern volatile uint64_t native_adreno_import_clean;
+static int
+sysctl_pong_nmetal SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    volatile uint32_t *s=pong_nmetal_stats;
+    char msg[256];
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof(msg));
+    int n=snprintf(msg,sizeof msg,
+        "v2=%u stage=%u ws_pid=%u ok=%u flex=%u sent=%u retired=%u rc=0x%x errors=%u impclean=%llu boot=%u",
+        s[0],pong_gpu_metal[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],
+        (unsigned long long)native_adreno_import_clean,pong_gpu_metal[3]);
+    if (n<0 || (size_t)n>=sizeof msg) return EOVERFLOW;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_nmetal, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_nmetal, "A", "Pong Metal selection and WindowServer submissions");
+
+extern volatile uint32_t pong_gpu_guest;
+static int
+sysctl_pong_gpu_guest SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = (int)pong_gpu_guest;
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1024) return EINVAL;
+    pong_gpu_guest = (uint32_t)value;
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_guest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_guest, "I", "GPU clients beside WindowServer: 0 none, 1 one root pong-gpu-oracle, N up to N apps");
+
+extern int pong_hang_read(const void **,size_t *);
+extern void pong_hang_done(void);
+extern volatile uint32_t native_adreno_recovery[8];
+static int
+sysctl_pong_gpu_hang SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    const void *data=NULL;
+    size_t size=0;
+    int rc=pong_hang_read(&data,&size);
+    if (rc) return rc;
+    if (size) rc=SYSCTL_OUT(req,req->oldptr?data:NULL,size);
+    pong_hang_done();
+    return rc;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_hang, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_hang, "S,pong_gpu_hang", "Pong GPU latest stall ring and command buffers");
+static int
+sysctl_pong_gpu_recovery SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    volatile uint32_t *s=native_adreno_recovery;
+    char msg[208];
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof msg);
+    int n=snprintf(msg,sizeof msg,
+        "hangs=%u resets=%u failed=%u fence=%u rc=0x%x replayed=%u guilty=%u kernel=%u",
+        s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7]);
+    if (n<0 || (size_t)n>=sizeof msg) return EOVERFLOW;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_recovery, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_recovery, "A", "Pong GPU hang and restart counters");
+
+#include "PongGpuFreq.h"
+static int
+sysctl_pong_gpu_freq SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    char msg[640];
+    if (req->newptr) return EPERM;
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof msg);
+    PongFreqStatus r;
+    pong_gpu_freq_snapshot(&r);
+    const PongPowerLevel *p=r.level?&PongAdrenoPowerLevels[13-r.level]:NULL;
+    int n=snprintf(msg,sizeof msg,
+        "current=%u min=%u max=%u level=%u transitions=%u up=%u down=%u "
+        "ddr=%u kBps=%u active=%u pin=%d busy_pct=%u measured_mhz=%u "
+        "samples=%u peak=%u throttles=%u reason=0x%x hold_ms=%u "
+        "error=%u transport=%u skipped=%u rollback=%u faults=%u "
+        "sampleErrors=%u lastSampleCheck=%s lastSampleValue=0x%llx",
+        p?p->hz/1000000:0,r.active?220u:(p?285u:0u),r.active?900u:(p?285u:0u),
+        r.level,r.transitions,r.up,r.down,p?p->bus:0,
+        p?PongAdrenoDdrBandwidth[p->bus]:0,r.active,r.pin,r.busy,r.measured,
+        r.samples,r.peak,r.throttles,r.reason,r.hold_ms,
+        r.error,r.transport,r.skipped,r.rollback,pong_gpu_fault_count(),
+        r.sampleErrors,r.lastSampleCheck?r.lastSampleCheck:"none",(unsigned long long)r.lastSampleValue);
+    if(n<0 || (size_t)n>=sizeof msg)return EOVERFLOW;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_freq, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_freq, "A", "Pong GMU acknowledged MHz, HFI level and governor statistics");
+
+static int
+sysctl_pong_gpu_pin SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    PongFreqStatus r;
+    pong_gpu_freq_snapshot(&r);
+    int value=r.pin;
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    return pong_gpu_pin(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_pin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_pin, "I", "Pong HFI level 1..13, -1 automatic, throttle overrides pin");
+
+extern unsigned pong_gpu_touch_level;
+static int
+sysctl_pong_gpu_touch_level SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    int value=(int)pong_gpu_touch_level;
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    if(value<0 || value>13)return EINVAL;
+    __atomic_store_n(&pong_gpu_touch_level,(unsigned)value,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_touch_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_touch_level, "I", "Lowest HFI level 1..13 while a finger is down, 0 off");
+
+extern unsigned pong_gpu_rule;
+static int
+sysctl_pong_gpu_rule SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    int value=(int)pong_gpu_rule;
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    if(value<0 || (value && value<10) || value>84)return EINVAL;
+    __atomic_store_n(&pong_gpu_rule,(unsigned)value,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_rule, "I", "Clock follows the load every 8 ms and keeps the GPU at most this full, 10..84 percent; 0 = every 32 ms in steps");
+
+/* Report resolved wire values from the immutable cold table. No MMIO. */
+static int
+sysctl_pong_gpu_table SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if(req->newptr)return EPERM;
+    const PongPowerTables *t=pong_gpu_power_table();
+    if(!t)return ENXIO;
+    if(t->performance[0]>14)return EIO;
+    char msg[1536];
+    if(!req->oldptr)return SYSCTL_OUT(req,NULL,sizeof msg);
+    size_t used=0;
+#define PONG_ROW(...) do { \
+    int n=snprintf(msg+used,sizeof(msg)-used,__VA_ARGS__); \
+    if(n<0 || (size_t)n>=sizeof(msg)-used)return EOVERFLOW; \
+    used+=(size_t)n; \
+} while(0)
+    PONG_ROW("HFI:MHz:GX_MX:CX:DDR");
+    for(unsigned i=1;i<t->performance[0];i++)
+        PONG_ROW(" %u:%u:%x:%u:%u",i,t->performance[4+3*i]/1000,t->performance[2+3*i],
+            t->performance[3+3*i],PongAdrenoPowerLevels[13-i].bus);
+    PONG_ROW(" GMU_MHz:CX_MX 200:%x 500:%x CN0=%x/%x wait=%x DDR:SH0:MC0:ACV",
+        t->performance[52],t->performance[54],t->bandwidth[11],t->bandwidth[17],t->bandwidth[4]);
+    for(unsigned i=0;i<12;i++)
+        PONG_ROW(" %u:%x:%x:%x",i,t->bandwidth[31+8*i],t->bandwidth[32+8*i],t->bandwidth[33+8*i]);
+#undef PONG_ROW
+    return SYSCTL_OUT(req,msg,used+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_table, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_table, "A", "Pong stock ARC and BCM votes");

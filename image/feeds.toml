@@ -1,0 +1,7 @@
+# The SM8475 SoC layer: soc.toml, configs/sm8475.config, dts/sm8475.dtsi and the xnu-12377 SoC patches.
+# Emilelu/UniXNU-sm8475-common is archived (read-only); its main branch carries the xnu-12377 layer.
+[[source]]
+name = "sm8475"
+kind = "soc"
+git = "https://github.com/Emilelu/UniXNU-sm8475-common.git"
+commit = "85c4ea4e94d1682c85ec26b4c0aba1c7abf81378"

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// macOS type-0 user client and ioctl ABI adapted from UniXNU-sheng
+// 358df514 package/ShengEthernet.cpp. Infrastructure only. See LICENSE.sheng.
+#pragma once
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <sys/systm.h>
+#include "PongAirFrame.h"
+static_assert(sizeof(IOEthernetInterface)==PONG_ETHERNET_INTERFACE_SIZE);
+extern "C" int pong_air_admin(void);
+
+struct AirBuffer {
+    AirFrame *frame = static_cast<AirFrame *>(IOMallocData(sizeof(AirFrame)));
+    ~AirBuffer() {
+        if (!frame) return;
+        auto p = reinterpret_cast<volatile uint8_t *>(frame);
+        for (unsigned i=0;i<sizeof(AirFrame);i++) p[i]=0;
+        IOFreeData(frame,sizeof(AirFrame));
+    }
+};
+class PongAirClient : public IOUserClient {
+    OSDeclareDefaultStructors(PongAirClient)
+    unsigned cursor = 0; // serialized with the scan snapshot
+    static bool read(IOExternalMethodArguments *a, AirFrame *f) {
+        if (auto d=a->structureInputDescriptor) {
+            if (d->getLength()!=sizeof(*f) || d->prepare()!=kIOReturnSuccess) return false;
+            bool ok=d->readBytes(0,f,sizeof(*f))==sizeof(*f);
+            d->complete();
+            return ok;
+        }
+        if (!a->structureInput || a->structureInputSize!=sizeof(*f)) return false;
+        memcpy(f,a->structureInput,sizeof(*f));
+        return true;
+    }
+public:
+    IOReturn clientClose() override {
+        if (!isInactive()) terminate();
+        return kIOReturnSuccess;
+    }
+    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *a,
+                            IOExternalMethodDispatch *,OSObject *,void *) override {
+        if (!pong_air_admin()) return kIOReturnNotPrivileged;
+        if (!a || isInactive()) return kIOReturnBadArgument;
+        if (selector==1 || selector==5 || selector==7) {
+            if (!a->structureOutput || !a->structureOutputSize) return kIOReturnBadArgument;
+            *static_cast<uint8_t *>(a->structureOutput) = selector==1; // UC requests, KEV events, no DriverKit
+            a->structureOutputSize=1;
+            return kIOReturnSuccess;
+        }
+        if (selector!=0) return kIOReturnUnsupported;
+        AirBuffer storage;
+        auto f=storage.frame;
+        if (!f) return kIOReturnNoMemory;
+        if (!read(a,f)) return kIOReturnBadArgument;
+        auto out=a->structureOutputDescriptor;
+        uint32_t room=out ? a->structureOutputDescriptorSize : a->structureOutputSize;
+        uint32_t bytes=0;
+        int rc=airFrame(*f,room,&cursor,bytes);
+        if (rc || !bytes) return rc;
+        if (out) {
+            if (out->getLength()<bytes || out->prepare()!=kIOReturnSuccess) return kIOReturnVMError;
+            bool ok=out->writeBytes(0,f->data,bytes)==bytes;
+            out->complete();
+            if (!ok) return kIOReturnVMError;
+            a->structureOutputDescriptorSize=bytes;
+        } else {
+            if (!a->structureOutput) return kIOReturnBadArgument;
+            memcpy(a->structureOutput,f->data,bytes);
+            a->structureOutputSize=bytes;
+        }
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(PongAirClient, IOUserClient)
+
+class PongAirInterface : public IOEthernetInterface {
+    OSDeclareDefaultStructors(PongAirInterface)
+    unsigned ioctlCursor = 0;
+public:
+    IOReturn attachToDataLinkLayer(IOOptionBits options,void *parameter) override {
+        if (!setInterfaceSubType(IFNET_SUBFAMILY_WIFI)) return kIOReturnError;
+        auto rc=IOEthernetInterface::attachToDataLinkLayer(options,parameter);
+        if (rc==kIOReturnSuccess) {
+            char name[16]={};
+            snprintf(name,sizeof name,"%s%u",getNamePrefix(),getUnitNumber());
+            setProperty("IOInterfaceName",name);
+        }
+        return rc;
+    }
+    SInt32 performCommand(IONetworkController *controller,unsigned long cmd,void *arg0,void *arg1) override {
+        if (cmd!=AirSet && cmd!=AirGet)
+            return IOEthernetInterface::performCommand(controller,cmd,arg0,arg1);
+        if (!pong_air_admin()) return EPERM;
+        auto q=static_cast<AirRequest *>(arg1);
+        if (!q || q->length>AirMax || (q->length && !q->address)) return EINVAL;
+        AirBuffer storage;
+        auto f=storage.frame;
+        if (!f) return ENOMEM;
+        memset(f,0,sizeof(*f));
+        f->request=*q;
+        f->op=static_cast<uint32_t>(cmd);
+        f->sent=q->length;
+        if (cmd==AirSet && q->length && copyin(q->address,f->data,q->length)) return EFAULT;
+        uint32_t n=0;
+        int rc=airFrame(*f,q->length ? q->length : 4,&ioctlCursor,n);
+        if (!rc && cmd==AirGet) {
+            if (q->length && n && (n>q->length || copyout(f->data,q->address,n))) return EFAULT;
+            q->value=f->request.value;
+            q->length=f->request.length;
+        }
+        return rc;
+    }
+    IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **handler) override {
+        if (type) return IOEthernetInterface::newUserClient(task,security,type,handler);
+        if (!pong_air_admin() || IOUserClient::clientHasPrivilege(security,kIOClientPrivilegeAdministrator))
+            return kIOReturnNotPrivileged;
+        auto client=OSTypeAlloc(PongAirClient);
+        if (!client) return kIOReturnNoMemory;
+        if (!client->initWithTask(task,security,type) || !client->attach(this)) {
+            client->release();
+            return kIOReturnError;
+        }
+        if (!client->start(this)) {
+            client->detach(this);
+            client->release();
+            return kIOReturnError;
+        }
+        *handler=client;
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(PongAirInterface, IOEthernetInterface)

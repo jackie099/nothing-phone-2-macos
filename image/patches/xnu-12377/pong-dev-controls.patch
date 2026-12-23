@@ -1,0 +1,133 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4004,6 +4004,7 @@
+ 	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
+ 	struct pong_surface surfaces[PONG_SURFACES];
+ };
++static unsigned pong_metal_observe = 1;
+ static struct pong_ws_run pong_ws[16];
+ static uint32_t pong_ws_runs, pong_applies;
+ static uint32_t pong_bgra_applies;
+@@ -4050,6 +4051,9 @@
+ void
+ pong_metal_sample(int pid)
+ {
++	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
++		return;
++	}
+ 	static const uint8_t main_id[16] = { 0x8b,0x1e,0x17,0xc6,0x72,0xd6,0x30,0x17,0x91,0xa4,0x91,0x60,0x22,0xe3,0x61,0x2e };
+ 	static const uint8_t sub_id[16] = { 0x7c,0x9b,0x5f,0xa1,0x84,0x6d,0x3c,0xde,0x85,0xd2,0x75,0x05,0x88,0x40,0x91,0x33 };
+ 	static const uint8_t sky_id[16] = { 0x33,0x18,0x22,0xb1,0x1c,0x9f,0x36,0x7b,0xad,0xd2,0x31,0x0d,0xde,0xef,0xf7,0xc9 };
+@@ -4119,6 +4123,9 @@
+ void
+ pong_metal_dst_lock(int pid, uint64_t lr, uint64_t sp, uint64_t client, uint32_t sid, uint32_t rc)
+ {
++	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
++		return;
++	}
+ 	struct pong_ws_run *r = pong_ws_find(pid);
+ 	if (!r || !os_atomic_load(&r->dst_ids, acquire) || lr != r->slide + 0x1876b780cULL ||
+ 	    os_atomic_load(&r->dst_at, acquire) || !os_atomic_cmpxchg(&r->busy, 0, 1, acquire)) {
+@@ -4173,6 +4180,9 @@
+ void
+ pong_metal_surface(int pid, uint64_t lr, uint64_t client, uint32_t sid, uint32_t selector)
+ {
++	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
++		return;
++	}
+ 	struct pong_ws_run *r = pong_ws_find(pid);
+ 	bool lock = selector == 2;
+ 	if (!r || !os_atomic_load(&r->dst_ids, acquire) ||
+@@ -4246,6 +4256,9 @@
+ void
+ pong_metal_alignment(uint64_t far, uint64_t pc)
+ {
++	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
++		return;
++	}
+ 	int pid = os_atomic_load(&pong_metal_pid, acquire);
+ 	if (!pid || pid != proc_getpid(current_proc())) {
+ 		return;
+@@ -4273,6 +4286,9 @@
+ void
+ pong_metal_dst_abort(int pid)
+ {
++	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
++		return;
++	}
+ 	struct pong_ws_run *r = pong_ws_find(pid);
+ 	uint64_t addr, value = 0;
+ 	const char prefix[] = "Unimplemented pixel format of ";
+@@ -4560,6 +4576,62 @@
+ SYSCTL_PROC(_kern, OID_AUTO, pong_run, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_pong_run, "S", "pong USB console: take one command (root, read only)");
+ 
++/* Dev controls. The USB consumer runs asynchronously, with no SPI wait
++ * under a sysctl lock. A pure read (including a size query) is inert. */
++extern unsigned pong_touch_state(void);
++extern int pong_touch_request(unsigned);
++extern unsigned pong_smp_report;
++unsigned pong_smp_report = 1;
++
++static int
++sysctl_pong_touch SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++	if (!kauth_cred_issuser(kauth_cred_get())) {
++		return EPERM;
++	}
++	int value = (int)pong_touch_state();
++	int error = sysctl_handle_int(oidp, &value, 0, req);
++	if (error || !req->newptr) {
++		return error;
++	}
++	if (value && (!os_atomic_load(&pong_dtr, acquire) || !pong_usb_active())) {
++		return ENOTCONN;
++	}
++	return pong_touch_request((unsigned)value);
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_touch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_pong_touch, "I", "Pong touch bits 1 clock 2 conditional reset 4 ID 8 poll 32 FIFO takeover 64 GPI, 0 cancel");
++
++extern void pong_smp_line(const char *);
++static int
++sysctl_pong_report SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg2)
++	if (!kauth_cred_issuser(kauth_cred_get())) {
++		return EPERM;
++	}
++	unsigned *flag = arg1;
++	int value = (int)os_atomic_load(flag, relaxed);
++	int error = sysctl_handle_int(oidp, &value, 0, req);
++	if (error || !req->newptr) {
++		return error;
++	}
++	if (value == 2 && flag == &pong_metal_observe) {
++		pong_metal_summary(pong_smp_line);
++		return 0;
++	}
++	if ((unsigned)value > 1) {
++		return EINVAL;
++	}
++	os_atomic_store(flag, (unsigned)value, relaxed);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong WS sampling 0 off 1 on 2 dump now");
++SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
++
+ static uint32_t pong_reset_pending;
+ bool pong_take_reset_request(void);
+ 
+@@ -4649,6 +4721,8 @@
+ 			note(line);
+ 		}
+ 	}
+-	pong_metal_summary(note);
++	if (os_atomic_load(&pong_metal_observe, relaxed)) {
++		pong_metal_summary(note);
++	}
+ 	note("pong-count: end\n");
+ }

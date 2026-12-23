@@ -1,0 +1,71 @@
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -65,6 +65,28 @@
+ 
+ #define PACKED_HEADER_SIZE  24
+ #define PACKED_CHUNK_SIZE   (1024 * 1024)
++
++//
++// Where BootShim records an embedded UNXNFAT1 payload (magic, address, size). A board whose BootShim writes the
++// mailbox elsewhere passes UNIXNU_RAMDISK_MAILBOX in the module's build options. A board may also pass
++// UNIXNU_RAMDISK_SOURCE_BASE and UNIXNU_RAMDISK_SOURCE_LIMIT (the reserved range the payload must lie in, end
++// exclusive) and UNIXNU_RAMDISK_EMBEDDED_ONLY (no /chosen initrd fallback when the mailbox is missing or invalid).
++//
++#ifndef UNIXNU_RAMDISK_MAILBOX
++#define UNIXNU_RAMDISK_MAILBOX  0xA70FF000ULL
++#endif
++#if defined (UNIXNU_RAMDISK_SOURCE_BASE) && defined (UNIXNU_RAMDISK_SOURCE_LIMIT)
++#define RAMDISK_IN_SOURCE(Start, Size)                                                        \
++  (((Start) >= (UINT64)(UNIXNU_RAMDISK_SOURCE_BASE)) && ((Size) <= (UINT64)(UNIXNU_RAMDISK_SOURCE_LIMIT)) && \
++   ((Start) <= (UINT64)(UNIXNU_RAMDISK_SOURCE_LIMIT) - (Size)))
++#else
++#define RAMDISK_IN_SOURCE(Start, Size)  TRUE
++#endif
++#ifdef UNIXNU_RAMDISK_EMBEDDED_ONLY
++#define RAMDISK_EMBEDDED_ONLY  TRUE
++#else
++#define RAMDISK_EMBEDDED_ONLY  FALSE
++#endif
+ 
+ STATIC
+ EFI_STATUS
+@@ -224,17 +246,21 @@
+   UINT64      End;
+   EFI_HANDLE  Handle;
+ 
+-  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;
++  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)(UNIXNU_RAMDISK_MAILBOX);
+ 
+   if ((Mailbox[0] == 0x314B44524E584E55ULL) && (Mailbox[1] != 0) &&
+       (Mailbox[2] >= PACKED_HEADER_SIZE) && (Mailbox[2] <= 256ULL * 1024 * 1024) &&
+-      (Mailbox[1] <= MAX_UINT64 - Mailbox[2]) &&
++      (Mailbox[1] <= MAX_UINT64 - Mailbox[2]) && RAMDISK_IN_SOURCE (Mailbox[1], Mailbox[2]) &&
+       (CompareMem ((CONST VOID *)(UINTN)Mailbox[1], "UNXNFAT1", 8) == 0))
+   {
+     Start = Mailbox[1];
+     End   = Mailbox[1] + Mailbox[2];
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: using embedded payload mailbox 0x%lx-0x%lx\n", Start, End));
+   } else {
++    if (RAMDISK_EMBEDDED_ONLY) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no valid embedded payload in the mailbox at 0x%lx\n", (UINT64)(UNIXNU_RAMDISK_MAILBOX)));
++      return;
++    }
+     Chosen = FdtPathOffset (Fdt, "/chosen");
+     StartProp = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength) : NULL;
+     EndProp   = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength) : NULL;
+@@ -331,6 +357,14 @@
+   EFI_HOB_GUID_TYPE  *Hob;
+   UINT64             Dtb;
+ 
++  if (RAMDISK_EMBEDDED_ONLY) {
++    //
++    // Only the BootShim mailbox is read: no device tree needed.
++    //
++    PublishInitrd (NULL);
++    return EFI_SUCCESS;
++  }
++
+   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+   if (Hob == NULL) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));

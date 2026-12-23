@@ -1,0 +1,202 @@
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -269,6 +269,7 @@
+ #include <kern/misc_protos.h> /* snprintf */
+ #include <kern/timer_call.h>
+ #include <kern/clock.h>
++#include <kern/simple_lock.h>
+ 
+ void pong_ramlog_init(void);
+ void pong_panic_reset(void);
+@@ -398,8 +399,99 @@
+ 	rh[7] = ~used;
+ }
+ 
++/* Shared by console drains, unbuffered output, timer notes and panic.
++ * A debugger can stop the owner. Never sleep, wait indefinitely or steal
++ * its lock. Keep SMC, formatting and the USB bulk copy outside the lock. */
++static hw_lock_data_t pong_log_lock;
++static bool pong_log_ready;
++static uint32_t pong_log_drops;
++static uint64_t pong_log_bytes; /* normal memory only, counts full laps */
++
++static bool
++pong_log_try(boolean_t *saved, unsigned tries)
++{
++	*saved = ml_set_interrupts_enabled(FALSE);
++	for (unsigned i = 0; i < tries; i++) {
++		if (hw_lock_try(&pong_log_lock, &console_lck_grp)) {
++			__builtin_arm_dmb(0xf); /* include the Device mapping */
++			return true;
++		}
++		__asm__ volatile ("yield");
++	}
++	(void)ml_set_interrupts_enabled(*saved);
++	return false;
++}
++
+ static void
+-pong_raw_putc(char c)
++pong_log_end(boolean_t saved)
++{
++	__builtin_arm_dmb(0xf);
++	hw_lock_unlock(&pong_log_lock);
++	(void)ml_set_interrupts_enabled(saved);
++}
++
++uint32_t pong_ramlog_drops(void);
++uint32_t
++pong_ramlog_drops(void)
++{
++	return __atomic_load_n(&pong_log_drops, __ATOMIC_RELAXED);
++}
++
++static bool
++pong_log_identity(volatile const uint32_t *h, uint32_t i)
++{
++	return h[0] == PONG_RING_MAGIC && h[1] == i &&
++	       h[4] == ~PONG_RING_MAGIC && h[5] == ~i;
++}
++
++/* Read twice under the writer lock. Never derive an address from DRAM.
++ * The only mappings returned are the permanent, boot-initialized copies
++ * in the console zone. A torn cursor may select another copy, a foreign
++ * DBGC or primary PNG2 identity vetoes all of them. */
++static bool
++pong_log_matches(volatile const uint32_t *h, uint32_t i)
++{
++	return pong_log_identity(h, i) && h[2] == pong_ro_next &&
++	       h[3] == pong_ro_used && h[6] == ~pong_ro_next && h[7] == ~pong_ro_used;
++}
++
++/* 1 valid, 0 busy or inconsistent, -1 absent or foreign primary. */
++int pong_ramlog_snapshot(uint32_t, uint32_t, volatile const uint8_t **, uint64_t *);
++int
++pong_ramlog_snapshot(uint32_t i, uint32_t cap, volatile const uint8_t **data, uint64_t *written)
++{
++	boolean_t saved;
++	if (!__atomic_load_n(&pong_log_ready, __ATOMIC_ACQUIRE) ||
++	    pong_ro_rings != PONG_RO_ZONES * PONG_RO_COPIES || !cap || cap != pong_ro_cap ||
++	    i >= PONG_RO_COPIES || !pong_ro_ring[0] || !pong_ro_ring[i]) {
++		return -1;
++	}
++	if (!pong_log_try(&saved, 8)) {
++		return 0;
++	}
++	volatile const uint32_t *zone = (volatile const uint32_t *)(uintptr_t)(pong_ro_ring[0] - PONG_PRAM_HDR);
++	volatile const uint32_t *primary = (volatile const uint32_t *)(uintptr_t)pong_ro_ring[0];
++	volatile const uint32_t *h = (volatile const uint32_t *)(uintptr_t)pong_ro_ring[i];
++	int result = 0;
++	if (zone[0] != PONG_PRAM_SIG || zone[1] != 0 || zone[2] != PONG_RO_ZONE - PONG_PRAM_HDR ||
++	    !pong_log_identity(primary, 0)) {
++		result = -1;
++	} else if (pong_ro_next == pong_log_bytes % cap &&
++	    pong_ro_used == (pong_log_bytes < cap ? (uint32_t)pong_log_bytes : cap) &&
++	    pong_log_matches(h, i)) {
++		__builtin_arm_dmb(0xf);
++		if (pong_log_matches(h, i)) {
++			*data = pong_ro_ring[i] + PONG_RING_HDR;
++			*written = pong_log_bytes;
++			result = 1;
++		}
++	}
++	pong_log_end(saved);
++	return result;
++}
++
++static void
++pong_log_byte_locked(char c)
+ {
+ 	if (c == '\r') {
+ 		return;
+@@ -414,6 +506,7 @@
+ 		pong_md_hdr[2] = pong_md_used;
+ 	}
+ 	if (pong_ro_rings != 0) {
++		pong_log_bytes++;
+ 		uint32_t at = pong_ro_next;
+ 		pong_ro_next = (at + 1 == pong_ro_cap) ? 0 : at + 1;
+ 		if (pong_ro_used < pong_ro_cap) {
+@@ -427,13 +520,41 @@
+ 	}
+ }
+ 
++static bool
++pong_raw_putc(char c, bool console)
++{
++	boolean_t saved;
++	if (!__atomic_load_n(&pong_log_ready, __ATOMIC_ACQUIRE)) {
++		return false;
++	}
++	if (!pong_log_try(&saved, kernel_debugger_entry_count || pong_panic_reset_ran ? 4 : 128)) {
++		(void)__atomic_fetch_add(&pong_log_drops, 1u, __ATOMIC_RELAXED);
++		return false;
++	}
++	pong_log_byte_locked(c);
++	if (console) {
++		/* Console lines, for the bounded first/last line records of pong-bootcount.patch. */
++		const uint32_t pos = __atomic_load_n(&pong_count_line_len, __ATOMIC_RELAXED);
++		if (c == '\n') {
++			pong_count_console_line(pong_count_line, pos);
++			__atomic_store_n(&pong_count_line_len, 0u, __ATOMIC_RELAXED);
++		} else if (pos < sizeof(pong_count_line)) {
++			pong_count_line[pos] = c;
++			__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
++		}
++		__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
++	}
++	pong_log_end(saved);
++	return true;
++}
++
+ /* pong's own lines: into the RAM copies only (not through the console, so safe from any context). */
+ /* noinline: clang otherwise unrolls short constant notes into immediates (bigger code, strings gone). */
+ __attribute__((noinline)) static void
+ pong_note(const char *s)
+ {
+ 	while (*s != '\0') {
+-		pong_raw_putc(*s++);
++		(void)pong_raw_putc(*s++, false);
+ 	}
+ }
+ 
+@@ -562,6 +683,7 @@
+ 	uint64_t paddr = 0, wdt = 0, r_set = ~0ULL, r_on = ~0ULL;
+ 	char line[200];
+ 
++	hw_lock_init(&pong_log_lock);
+ 	pong_freq = __builtin_arm_rsr64("CNTFRQ_EL0");
+ 	if (PE_parse_boot_argn("pong-wdt", &wdt, sizeof(wdt)) && wdt != 0 && pong_freq != 0) {
+ 		r_set = (uint32_t)pong_smc(PONG_GH_WDT_SET_TIME, 30000, 32000, 0, NULL);
+@@ -613,6 +735,9 @@
+ 			}
+ 		}
+ 	}
++	/* Single boot CPU. No byte writer or USB reader can see a partial map. */
++	__builtin_arm_dmb(0xf);
++	__atomic_store_n(&pong_log_ready, true, __ATOMIC_RELEASE);
+ 	snprintf(line, sizeof(line), "pong: ramlog md_UEFI_LOG %s, ramoops %u rings of %u bytes; counter %llu at %llu Hz\n",
+ 	    pong_md_hdr != NULL ? "on" : "off", pong_ro_rings, pong_ro_cap, pong_cnt(), pong_freq);
+ 	pong_note(line);
+@@ -759,18 +884,9 @@
+ static inline void
+ pong_ramlog_putc(char c)
+ {
+-	pong_raw_putc(c);
+-	/* Console lines, for the bounded first/last line records of pong-bootcount.patch. */
+-	/* One bounded snapshot per character. Nested output may still mix text. */
+-	const uint32_t pos = __atomic_load_n(&pong_count_line_len, __ATOMIC_RELAXED);
+-	if (c == '\n') {
+-		pong_count_console_line(pong_count_line, pos);
+-		__atomic_store_n(&pong_count_line_len, 0u, __ATOMIC_RELAXED);
+-	} else if (pos < sizeof(pong_count_line)) {
+-		pong_count_line[pos] = c;
+-		__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
+-	}
+-	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
++	if (!pong_raw_putc(c, true)) {
++		return;
++	}
+ 	if (pong_wdt_on) {
+ 		pong_wdt_pet();
+ 	}

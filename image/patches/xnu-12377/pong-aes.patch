@@ -1,0 +1,16 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1127,6 +1127,12 @@ bsd_autoconf(void)
+ 	}
+ 
+ 	kern_return_t result = IOKitBSDInit();
++#if (DEVELOPMENT || DEBUG) && XNU_TARGET_OS_OSX
++	if (result == KERN_SUCCESS) {
++		extern void pong_software_aes_probe(void);
++		pong_software_aes_probe();
++	}
++#endif
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
+ 	/* The original IOSurface personality requires the genuine IOBSD resource.
+ 	 * The default-off framebuffer instrument may start only after publication.

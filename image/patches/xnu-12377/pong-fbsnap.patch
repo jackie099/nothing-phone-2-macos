@@ -1,0 +1,43 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -4704,6 +4704,40 @@
+ SYSCTL_PROC(_kern, OID_AUTO, pong_reset_now, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_pong_reset_now, "I", "pong probe: request a warm reset (root, write only)");
+ 
++/* Pong framebuffer: only the two explicit sysctl -b -B sizes opt in.
++ * No side effects or advertised data length during enumeration. */
++extern int pong_fbsnap_take(const void **, size_t, const char **);
++extern void pong_fbsnap_done(void);
++static int
++sysctl_pong_fbsnap SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	if (!kauth_cred_issuser(kauth_cred_get()) || req->newptr || req->newlen) {
++		return EPERM;
++	}
++	if (!req->oldptr) {
++		return 0;
++	}
++	const void *frame = NULL;
++	const char *reason = NULL;
++	int error = pong_fbsnap_take(&frame, req->oldlen, &reason);
++	if (!error) {
++		error = SYSCTL_OUT(req, frame, req->oldlen);
++		pong_fbsnap_done();
++	} else if (reason) {
++		/* sysctl -b discards failed reads. Use a short, unambiguous
++		 * record for operational failures at either supported size. */
++		char msg[96];
++		int len = snprintf(msg, sizeof(msg), "PFBERR errno=%d reason=%s\n", error, reason);
++		if (len > 0 && (size_t)len < sizeof(msg) && (size_t)len <= req->oldlen) {
++			return SYSCTL_OUT(req, msg, (size_t)len);
++		}
++	}
++	return error;
++}
++SYSCTL_PROC(_kern, OID_AUTO, pong_fbsnap, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
++    NULL, 0, sysctl_pong_fbsnap, "S,pong_fbsnap", "Pong one-shot presented frame (root)");
++
+ void
+ pong_count_summary(void (*note)(const char *))
+ {

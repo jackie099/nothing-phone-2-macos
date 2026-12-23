@@ -1,0 +1,244 @@
+"""Adapt the shared station's request ownership to concurrent Apple80211 callers."""
+
+
+def adapt(source):
+    def replace(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise RuntimeError('Shared station request ABI changed: ' + old[:72])
+        source = source.replace(old, new)
+
+    replace('static struct { int kind; u8 ssid[32]; u8 ssid_len; u8 bssid[6]; int has_bssid; char pass[65]; int pass_len; int has_pass; } g_req;',
+            'struct join_request { int kind; u8 ssid[32]; u8 ssid_len; u8 bssid[6]; int has_bssid; char pass[65]; int pass_len; int has_pass; };\n'
+            'static struct join_request g_req, g_join;\n'
+            'static int g_scan_pending;')
+    start = source.index('static void start_connect(void) {')
+    end = source.index('/* ---- the data path ---- */', start)
+    connect = source[start:end].replace('g_req.', 'g_join.')
+    connect = connect.replace('  if (C.state != NW_STA_IDLE && C.state != NW_STA_SCANNING) return;',
+                              '  if (C.state >= NW_STA_AUTH) { teardown(0, 0); C.state = NW_STA_IDLE; }')
+    source = source[:start] + connect + source[end:]
+    start = source.index('int nw_wifi_scan(')
+    end = source.index('void nw_wifi_status_get(', start)
+    source = source[:start] + '''/* Scans cannot replace an accepted join or its credentials. The worker owns
+ * g_join until it finishes cancelling a running firmware scan. */
+int nw_wifi_scan(const uint8_t *ssid, size_t len) {
+  if (len > 32 || (len && !ssid)) return -1;
+  lock();
+  if (g_req.kind != REQ_NONE || g_connect_waits) { unlock(); return -2; }
+  g_scan_pending = 1; g_scan_directed = len != 0; g_scan_ssid_len = len;
+  memset(g_scan_ssid, 0, sizeof g_scan_ssid);
+  if (len) memcpy(g_scan_ssid, ssid, len);
+  unlock(); return 0;
+}
+int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {
+  if (!ssid || !len || len > 32 || plen > 64 || (pass && plen < 8)) return -1;
+  lock(); memset(&g_req, 0, sizeof g_req); g_req.kind = REQ_CONNECT;
+  g_req.ssid_len = len; memcpy(g_req.ssid, ssid, len);
+  g_req.has_bssid = bssid != 0; if (bssid) memcpy(g_req.bssid, bssid, 6);
+  g_req.has_pass = pass != 0; g_req.pass_len = pass ? plen : 0;
+  if (pass) memcpy(g_req.pass, pass, plen);
+  g_scan_pending = 0; unlock(); return 0;
+}
+void nw_wifi_disconnect(void) {
+  lock(); memset(&g_req, 0, sizeof g_req); g_req.kind = REQ_DISCONNECT;
+  g_scan_pending = 0; unlock();
+}
+''' + source[end:]
+    start = source.index('void nw_sta_run(void) {')
+    end = source.index('/* The firmware\'s beacon miss', start)
+    source = source[:start] + '''void nw_sta_run(void) {
+  /* Do not discard requests before add_interface has completed. Never let
+   * another CPU mutate the join snapshot while the worker uses it. */
+  if (!g_vif) return;
+  struct join_request request; u8 ssid[32], len = 0; int scan = 0;
+  lock(); request = g_req; memset(&g_req, 0, sizeof g_req);
+  if (request.kind == REQ_NONE && !g_connect_waits && g_scan_pending) {
+    scan = 1; len = g_scan_directed ? g_scan_ssid_len : 0;
+    memcpy(ssid, g_scan_ssid, sizeof ssid); g_scan_pending = 0;
+  }
+  unlock();
+  if (request.kind == REQ_DISCONNECT) {
+    g_connect_waits = 0; memset(&g_join, 0, sizeof g_join);
+    if (C.state >= NW_STA_AUTH) teardown(0, 0);
+    C.state = NW_STA_IDLE;
+  } else if (request.kind == REQ_CONNECT) {
+    g_join = request;
+    if (g_scan_running) {
+      if (!g_connect_waits) {
+        g_connect_waits = 1;
+        lx_log(6, "wifi: accepted join cancels the running scan");
+        g_ops->cancel_hw_scan(g_hw, g_vif);
+      }
+    } else { g_connect_waits = 0; start_connect(); memset(&g_join, 0, sizeof g_join); }
+  } else if (scan) do_scan(len ? ssid : 0, len);
+  memset(&request, 0, sizeof request);
+  if (g_connect_waits && !g_scan_running) {
+    g_connect_waits = 0; start_connect(); memset(&g_join, 0, sizeof g_join);
+  }
+  if (C.state >= NW_STA_AUTH) send_queued();
+}
+''' + source[end:]
+    replace('  g_req.kind = REQ_SCAN; g_scan_directed = 0;',
+            '  lock(); if (g_req.kind == REQ_NONE) { g_scan_pending = 1; g_scan_directed = 0; } unlock();')
+    source += """
+void nw_wifi_scrub(void){
+ memset(&g_req,0,sizeof g_req);memset(&g_join,0,sizeof g_join);
+ if(C.ptk_key)memset(C.ptk_key->key,0,16);
+ if(C.gtk_key)memset(C.gtk_key->key,0,16);
+ memset(&C,0,sizeof C);
+}
+"""
+    from pathlib import Path
+    glue=Path(__file__).resolve().parents[1]/'drivers/PongWifi/ath11k'
+    def span(a,b,body):
+        nonlocal source
+        i=source.index(a)
+        j=source.index(b,i)
+        source=source[:i]+body+source[j:]
+    # The firmware does the CCMP data plane. Enforce the matching RSN
+    # suites and reject open requests, 64-byte aliases, and disabled bands.
+    replace('plen > 64 || (pass && plen < 8)','!pass || plen > 63 || plen < 8')
+    span('if (end - p < 2) return -1; p += 2;', '  if (end - p < 2) return -1; unsigned n',
+         '''if (end-p<6 || p[0]!=1 || p[1] || memcmp(p+2,OUI_RSN,3) || p[5]!=4) return -1;
+  p+=6;
+''')
+    replace('if (!ch) return -ENODEV;', 'if (!ch || (ch->flags & IEEE80211_CHAN_DISABLED)) return -ENODEV;')
+    replace('if (!best || b->signal > best->signal) best = b;',
+            '''if (!is_valid_ether_addr(b->bssid) || b->freq>=5925 || !(b->caps&WLAN_CAPABILITY_PRIVACY)) continue;
+    if (!best || (rsn_check(find_rsn(best->ie,best->ie_len)) && !rsn_check(find_rsn(b->ie,b->ie_len))) ||
+        ((!rsn_check(find_rsn(best->ie,best->ie_len)) == !rsn_check(find_rsn(b->ie,b->ie_len))) && b->signal>best->signal)) best=b;''')
+    span('    if (g_join.pass_len == 64)', 'nw_pbkdf2_sha1(', '    ')
+    span('  lx_log(6, "wifi: connecting to', '  send_auth();', '  lx_log(6, "wifi: authentication submitted");\n')
+    replace('  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);',
+            '''  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);
+  static const u8 wmm[]={221,7,0,0x50,0xf2,2,0,1,0};
+  skb_put_data(skb,wmm,sizeof wmm);''')
+    replace('    if (seq != 2) return;', '    if (seq != 2 || m->u.auth.auth_alg) return;')
+    replace('  C.chanctx_up = 1;', '  C.chanctx_up = 0;')
+    replace('  r = add_station();', '  C.chanctx_up = 1;\n  r = add_station();')
+    replace('if (C.ctx) { g_ops->unassign_vif_chanctx','if (C.ctx) { if(C.chanctx_up) g_ops->unassign_vif_chanctx')
+    replace('  info->control.vif = g_vif;\n  struct ieee80211_hdr',
+            '''  info->control.vif = g_vif;
+  if (skb->protocol == cpu_to_be16(ETH_P_PAE)) info->flags|=IEEE80211_TX_CTL_REQ_TX_STATUS;
+  struct ieee80211_hdr''')
+    span('/* Once a second while connected:', '/* ---- association results ---- */',
+         (glue/'Personal.inc').read_text())
+    span('void nw_sta_rx(struct sk_buff *skb)', '/* ---- the connection', (glue/'Receive.inc').read_text())
+    replace('case NW_STA_UP: heartbeat(now);','case NW_STA_UP:')
+    replace('if (C.hs_stage == 3) C.m4_done = 1;', 'if (C.hs_stage == 3 && acked) C.m4_done = 1;')
+    replace('if (C.hs_stage < 3) return;', 'if (C.hs_stage != 3) return;')
+    # Linux can call lx_pump while a WMI command waits for completion.
+    # Station transitions, key installation and teardown are outer-loop only.
+    replace('static struct delayed_work g_timer; static struct delayed_work g_scan_timer;', 'static u64 next_tick;')
+    replace('lx_cancel_delayed(&g_timer);', 'next_tick=0;')
+    replace('  INIT_DELAYED_WORK(&g_timer, timer_fn);','  next_tick=0;')
+    assert source.count('lx_queue_delayed(&g_timer, 100);')==2
+    source=source.replace('lx_queue_delayed(&g_timer, 100);','next_tick=lx_now_ms()+100;')
+    replace('  if (C.state >= NW_STA_AUTH) send_queued();',
+            """  if (C.state >= NW_STA_AUTH) send_queued();
+  if ((next_tick && lx_now_ms()>=next_tick) || (C.state==NW_STA_KEYS&&C.m4_done)) {
+    next_tick=0;timer_fn(0);
+  }""")
+    # Only the completion of M4 may authorize key installation. No
+    # time-based assertion that the frame reached the AP.
+    replace('  skb->protocol = cpu_to_be16(ETH_P_PAE);',
+            '  skb->mark = k->info[0] == 3 ? 4 : 2; skb->protocol = cpu_to_be16(ETH_P_PAE);')
+    span('    if (C.hs_stage == 3 && (C.m4_done', '    if (C.state == NW_STA_KEYS && now',
+         """    if (C.hs_stage == 3 && C.m4_done) {install_keys();break;}
+""")
+    replace('connect_done(C.hs_stage ? NW_RES_BAD_KEY : NW_RES_TIMEOUT);','connect_done(NW_RES_TIMEOUT);')
+    replace('  C.hs_stage = 4;', '  lx_log(6,"wifi: PTK and GTK installed");memset(C.pmk,0,sizeof C.pmk);memset(C.gtk,0,sizeof C.gtk);\n  C.hs_stage = 4;')
+    replace('lx_free(kc); return r;', 'memset(kc->key,0,len);lx_free(kc); return r;')
+    for key in ('C.ptk_key','C.gtk_key'):
+        replace('lx_free('+key+');','memset('+key+'->key,0,16);lx_free('+key+');')
+    replace('  if (notify_lost) {', '''  memset(C.pmk,0,sizeof C.pmk);memset(C.ptk,0,sizeof C.ptk);memset(C.gtk,0,sizeof C.gtk);
+  if (notify_lost) {''')
+    replace('  skb_put_data(skb, e, len);', '  skb->mark=1; skb_put_data(skb, e, len);')
+    # One owner: send straight into ath11k from the outer dispatcher. No
+    # second unbounded lifetime for a packet queued before peer teardown.
+    span('struct txq_item {', '/* ---- the connection', '''unsigned nw_wifi_m4_cookie;
+static unsigned peer_frames;
+extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
+''')
+    replace('static void tx_eth(', 'static int tx_eth(')
+    replace('new_frame(len); if (!skb) return;\n  skb->mark=1;', 'new_frame(len); if (!skb) return -1;\n  skb->mark=1;')
+    replace('g_ops->tx(g_hw, &ctl, skb); }\n\n/* ---- the access point', 'g_ops->tx(g_hw, &ctl, skb); return 0; }\n\n/* ---- the access point')
+    span('static void send_queued(void)', '/* ---- requests from the board', '''int nw_wifi_tx(const uint8_t *eth, size_t len) {
+  if (C.state != NW_STA_UP || !C.ptk_key || len < 14 || len > 1514) return -1;
+  return tx_eth(eth, len);
+}
+
+''')
+    replace('  if (C.state >= NW_STA_AUTH) send_queued();','')
+    # Never accept a delayed completion for an earlier handshake.
+    replace('k->info[0] == 3 ? 4 : 2', 'k->info[0] == 3 ? nw_wifi_m4_cookie : 2')
+    replace('  struct bss *best = 0;', '''  nw_wifi_m4_cookie = (nw_wifi_m4_cookie + 8u) | 4u;
+  struct bss *best = 0;''')
+    replace('u64 hb_at; unsigned hb_frames, hb_beacons, hb_quiet;', 'u64 peer_tsf; unsigned acked, unacked, rewound;')
+    replace('C.hb_at = lx_now_ms(); C.hb_frames = nw_wifi_stats.frames; C.hb_beacons = nw_wifi_stats.beacons; C.hb_quiet = 0;',
+            'C.acked = nw_wifi_data_acked; C.unacked = nw_wifi_data_unacked;')
+    replace('static void beacon_miss_check(u64 now);', 'static void peer_beacon(const u8 *);\nstatic void beacon_miss_check(u64 now);')
+    replace('  if (C.sta) {\n    if (C.ptk_key)', '''  next_tick=0;
+  C.state=NW_STA_IDLE;
+  if (notify_lost && g_ev.link_lost) g_ev.link_lost(reason);
+  if (C.sta) {
+    if (C.ptk_key)''')
+    for peer,k in [('C.sta','C.ptk_key'),('0','C.gtk_key')]:
+        cmd='g_ops->set_key(g_hw, DISABLE_KEY, g_vif, '+peer+', '+k+')'
+        replace(cmd+';', 'if ('+cmd+') { lx_plat->halt(); return; }')
+    replace('C.sta_state - 1)) break;', 'C.sta_state - 1)) { lx_plat->halt(); return; }')
+    replace('  if (notify_lost) { C.state = NW_STA_IDLE; if (g_ev.link_lost) g_ev.link_lost(reason); } }',
+        '''  memset(g_vif->cfg.ssid,0,sizeof g_vif->cfg.ssid); g_vif->cfg.ssid_len=0;
+  memset(g_vif->cfg.ap_addr,0,sizeof g_vif->cfg.ap_addr);
+  u16 seq=C.seq;
+  memset(&C,0,sizeof C); C.state=NW_STA_IDLE; C.seq=seq;
+}''')
+    span("/* The firmware's beacon miss", 'void nw_sta_ready(', (glue/'Link.inc').read_text())
+    replace('  next_tick=lx_now_ms()+100; }', '  if (C.state>=NW_STA_AUTH) next_tick=lx_now_ms()+100; }')
+    replace('  if (res != NW_RES_OK) { teardown', '  if (res == NW_RES_OK) next_tick=lx_now_ms()+100;\n  if (res != NW_RES_OK) { teardown')
+    # In case the scan request itself cannot be allocated, complete it
+    # as a failed scan, rather than killing the worker at its deadline.
+    replace('if (!rq) return;', 'if (!rq) { nw_wifi_stats.last_err=-ENOMEM; if(g_ev.scan_done)g_ev.scan_done(); return; }')
+    # A derived PMK is a separate internal entry. A 32 byte passphrase
+    # still follows the normal derivation path. No text/hex aliasing.
+    replace('struct join_request { int kind;', 'struct join_request { int raw_pmk; int kind;')
+    replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else nw_pbkdf2_sha1(g_join.pass,')
+    replace('int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {',
+            'static int station_queue(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen,int raw) {')
+    replace('g_req.kind = REQ_CONNECT;', 'g_req.kind = REQ_CONNECT; g_req.raw_pmk=raw;')
+    replace('void nw_wifi_disconnect(void) {', """int nw_wifi_connect(const uint8_t *s,size_t n,const uint8_t *b,const char *pass,size_t len){
+  return station_queue(s,n,b,pass,len,0);
+}
+int nw_wifi_connect_pmk(const uint8_t *s,size_t n,const uint8_t *b,const uint8_t *pmk){
+  return station_queue(s,n,b,(const char *)pmk,32,1);
+}
+void nw_wifi_disconnect(void) {""")
+    replace('  memset(&request, 0, sizeof request);',
+            '  { volatile u8 *p=(volatile u8 *)&request; for (size_t i=0;i<sizeof request;i++) p[i]=0; }')
+    replace('  g_bss[at] = b;', """  if (C.state == NW_STA_UP && C.ap.freq == b.freq &&
+      !memcmp(C.ap.bssid,b.bssid,6) && b.signal<0) C.ap.signal=b.signal;
+  g_bss[at] = b;""")
+    source += """
+/* Dispatcher-only snapshots. Do not touch Linux from Apple80211 threads. */
+unsigned nw_wifi_channels(uint16_t *mhz,unsigned limit) {
+  unsigned n=0;
+  if(!g_hw || !g_hw->wiphy)return 0;
+  for(int band=0;band<NUM_NL80211_BANDS;band++){
+    struct ieee80211_supported_band *sb=g_hw->wiphy->bands[band];
+    if(!sb || (band!=NL80211_BAND_2GHZ && band!=NL80211_BAND_5GHZ))continue;
+    for(int i=0;i<sb->n_channels && n<limit;i++)
+      if(!(sb->channels[i].flags&IEEE80211_CHAN_DISABLED))
+        mhz[n++]=sb->channels[i].center_freq;
+  }
+  return n;
+}
+void nw_wifi_current(struct nw_bss_info *o) {
+  memset(o,0,sizeof *o);
+  if(C.state!=NW_STA_UP)return;
+  memcpy(o->bssid,C.ap.bssid,6); memcpy(o->ssid,C.ssid,C.ssid_len);o->ssid_len=C.ssid_len;
+  o->freq_mhz=C.ap.freq; o->signal_dbm=C.ap.signal; o->caps=C.ap.caps;
+  o->beacon_int=C.ap.interval; o->ie_len=C.ap.ie_len; memcpy(o->ie,C.ap.ie,C.ap.ie_len);
+}
+"""
+    return source

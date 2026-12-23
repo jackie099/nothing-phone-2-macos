@@ -1,0 +1,32 @@
+# Nothing Phone (2), macOS 27.3 (26C5035r), stage 2: platform, CPU, crypto, software AES and pthread.
+# Applied after arch:configs/common.config, soc:configs/sm8475.config and os:configs/macos.config.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_ARM64_16K_PAGES=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+# As on the reference port: no code-signing hash cache.
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+# The board archive (scripts/build-pong-board.py): inert board symbols for this stage.
+# The software AES accelerator (scripts/build-pong-aes.py): NativeAES with deferred start, bound to the KC family.
+CONFIG_XNU_NATIVE_AES=n
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/pong-board/libPongBoard.a -Wl,-force_load,{tree}/build/pong-aes/libPongAES.a -Wl,-force_load,{tree}/build/pong-ethernet/libPongEthernet.a -Wl,-force_load,{tree}/build/pong-storage/libPongRoot.a -Wl,-force_load,{tree}/build/pong-usb/libPongUsb.a -Wl,-force_load,{tree}/build/pong-hid/libPongHid.a -Wl,-force_load,{tree}/build/pong-gpu/libPongGpu.a -Wl,-force_load,{tree}/build/pong-wifi/libPongWifi.a"
+# The firmware GOP scanout published as IOMobileFramebufferLegacy (scripts/build-pong-display.py): bsd_init and
+# IOUserClient compiled with XNU_NATIVE_LEGACY_DISPLAY, build/native-legacy-display/libNativeLegacyDisplay.late.a linked.
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+# Read-only UFS root: source storage + owner root audit/trust/cache/boot manifest/SystemOS union and volatile APFS Data.
+# CONFIG_XNU_NATIVE_UFS is not set
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+# build kernel --data-ramdisk replaces this in .config with the actual APFS volume UUID.
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
+# No panic region yet: Android's ramoops region is not ours to reuse.
+# CONFIG_XNU_DT_PANIC_REGION is not set
