@@ -17,6 +17,7 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <mach/mach_time.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
@@ -27,7 +28,19 @@ extern "C" const uint8_t PongAdrenoSqeFirmware[], PongAdrenoZapMdt[], PongAdreno
 extern "C" const size_t PongAdrenoSqeFirmwareBytes, PongAdrenoZapMdtBytes, PongAdrenoZapCodeBytes, PongAdrenoZapSignatureBytes;
 extern "C" uint64_t (*native_adreno_vm_now_us)(void);
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
+extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
 extern "C" int get_preemption_level(void);
+// PongGpuIfpc.inc: whether the GPU's core (GX) may sleep, and the right to touch it
+extern "C" {
+unsigned pong_gx_enter(uint32_t);
+void pong_gx_leave(unsigned);
+bool pong_gx_may_sleep(void);
+bool pong_gx_irq_enter(void);
+void pong_gx_irq_leave(void);
+unsigned pong_gx_irq_blocked(void);
+const char *pong_gx_stay(void);
+void pong_gx_allow(void);
+}
 namespace {
 /* SM8475 DT gfx3d_user: SID 0 / mask 0x400; gfx3d_lpac: SID 1 / mask 0x400.
  * SQE boots LPAC before consuming the first PM4 packet; both share bank 0.
@@ -58,9 +71,19 @@ struct Device {
     size_t bank_offset = 0;
     unsigned input_bits = 0, output_bits = 0;
     bool prepared = false, started = false, poisoned = false, irq_attached = false;
+    bool ifpc = false;      // the GMU was told of IFPC (pong-gpu-ifpc)
 };
 
 Device *gpu = nullptr;
+
+// GX stays up while one of these lives. Each register does that for itself too (gpu_read), but one wait for the GMU is better than thirty.
+struct Awake {
+    const unsigned right=pong_gx_enter(0);
+    Awake()=default;
+    ~Awake() {pong_gx_leave(right);}
+    Awake(const Awake &)=delete;
+    Awake &operator=(const Awake &)=delete;
+};
 
 static uint64_t now(void *)
 {
@@ -218,12 +241,35 @@ static bool faulted(bool stalled=false,bool preserve=false)
     return true;
 }
 
+// The interrupt came while GX was going down, so its handler could not look at it. It is a level and stays: masked at the GIC there, let
+// in again here with GX held. Four in a row that way and something is wrong with the GMU.
+static thread_call_t rescue_call;
+static void rescue(thread_call_param_t,thread_call_param_t)
+{
+    const Awake up;
+    if (!up.right || pong_gx_irq_blocked()>=4) {
+        __atomic_fetch_or(&gpu->irq_fatal, 0x80000000u, __ATOMIC_RELEASE);
+        IOLog("pong-gpu: FAIL IRQ blocked by the GMU's fence, GX %s\n",up.right?"held":"not granted");
+        native_adreno_gpu_interrupt(0);
+        return;
+    }
+    const uint32_t before=__atomic_load_n(&gpu->irq_count,__ATOMIC_ACQUIRE);
+    (void)armcpu_spi_mask(332,false);
+    for (unsigned ms=0;ms<10 && __atomic_load_n(&gpu->irq_count,__ATOMIC_ACQUIRE)==before;ms++) IOSleep(1);
+}
+
 // ArmCpu registrations are permanent. Closing admission and draining all
 // prior admissions is required before GX is released, including on error.
 static void interrupt(void *)
 {
     const uint32_t gate=__atomic_fetch_add(&gpu->irq_gate,1u,__ATOMIC_SEQ_CST);
     if (gate & 0x80000000u) {
+        __atomic_fetch_sub(&gpu->irq_gate,1u,__ATOMIC_SEQ_CST);
+        return;
+    }
+    if (!pong_gx_irq_enter()) {
+        (void)armcpu_spi_mask(332,true);
+        (void)thread_call_enter(rescue_call);
         __atomic_fetch_sub(&gpu->irq_gate,1u,__ATOMIC_SEQ_CST);
         return;
     }
@@ -240,6 +286,7 @@ static void interrupt(void *)
         gpu->ops.registers.write32(gpu->ops.registers.cookie, GEN7_RBBM_INT_0_MASK, 0);
         gpu->ops.registers.barrier(gpu->ops.registers.cookie);
     }
+    pong_gx_irq_leave();
     native_adreno_gpu_interrupt(result.status);
     __atomic_fetch_sub(&gpu->irq_gate,1u,__ATOMIC_SEQ_CST);
 }
@@ -404,6 +451,14 @@ static IOReturn cp_error(const char *step, IOReturn status=kIOReturnIOError, uin
     return status;
 }
 
+// System cache (PongLlcc.c): the number that the GPU's bus puts on its requests, as Linux's a7xx_llc_activate(). 0: no part of it.
+static uint32_t gpu_slc;
+static bool slc_route()
+{
+    const uint32_t id=__atomic_load_n(&gpu_slc,__ATOMIC_ACQUIRE);
+    return wr(0x3c02,id*0x02108421u) && wr(0x3c01,id ? id<<10 | 1u<<8 : 0);     // GBIF_SCACHE_CNTL1, _CNTL0
+}
+
 static bool hardware_init()
 {
     if (!wr(GEN7_GBIF_HALT, 0) || !wr(GEN7_RBBM_GBIF_HALT, 0)) return cp_failed("FAIL CP GBIF release");
@@ -415,6 +470,7 @@ static bool hardware_init()
         return cp_failed("FAIL CP TSB setup");
     for (const auto &p : PongCpGbif)
         if (!wr(p[0], p[1])) return cp_failed("FAIL CP GBIF config",p[0]);
+    if (gpu_slc && !slc_route()) return cp_failed("FAIL CP system cache route");
     if (!wr(GEN7_RBBM_INT_0_MASK, 0) || !wr(GEN7_UCHE_GBIF_GX_CONFIG, 0x10240e0) ||
         !wr(GEN7_RBBM_PERFCTR_GPU_BUSY_MASKED, 0xffffffff) ||
         !wr64(GEN7_UCHE_TRAP_BASE_LO, 0x1fffffffff000ULL) ||
@@ -444,15 +500,23 @@ static bool hardware_init()
     for (const auto &p : PongCpHwcg)
         if (!wr(p[0], p[1])) return cp_failed("FAIL CP HWCG",p[0]);
     if (!wr(GEN7_RBBM_CLOCK_CNTL, 0x8aa8aa82) || rd(GEN7_RBBM_CLOCK_CNTL) != 0x8aa8aa82) return cp_failed("FAIL CP clock control");
-    constexpr unsigned count = sizeof(PongCpRestore) / sizeof(*PongCpRestore);
-    uint32_t values[count] = {};
-    for (unsigned i = 0; i < count; i++) values[i] = rd(PongCpRestore[i]);
+    // What the SQE writes back whenever GX comes up again (CP_ME_INIT names the list): first the registers that only IFPC loses, then those
+    // that preemption loses too. The same registers as in KGSL's two lists for gen7. PongCpRestore lacks UCHE_GMEM_RANGE_MIN and _MAX.
+    // Without IFPC the list stays as it was.
+    constexpr unsigned known = sizeof(PongCpRestore) / sizeof(*PongCpRestore), protects = 48, most = 4 + protects;
+    const unsigned count = gpu->ifpc ? known + 4 : known, sleepers = gpu->ifpc ? most : 0;
+    uint32_t regs[known + 4] = {}, values[known + 4] = {}, sleep_regs[most] = {
+        0xb604 /* TPL1_NC_MODE_CNTL */, 0x843 /* CP_DBG_ECO_CNTL */, 0x84f /* CP_PROTECT_CNTL */, 0x98d /* CP_AHB_CNTL */}, sleep_values[most] = {};
+    for (unsigned i = 0; i < protects; i++) sleep_regs[4 + i] = 0x850 + i;     // CP_PROTECT_REG
+    for (unsigned i = 0; i < count; i++) regs[i] = i < known ? PongCpRestore[i] : 0xe0b + (i - known);
+    for (unsigned i = 0; i < count; i++) values[i] = rd(regs[i]);
+    for (unsigned i = 0; i < sleepers; i++) sleep_values[i] = rd(sleep_regs[i]);
     const uint32_t dynamic[] = {0, GEN7_RBBM_PERFCTR_CNTL, 1};
     size_t written = 0;
     static uint8_t pwrup_buf[GpuPageBytes];
     bzero(pwrup_buf, sizeof(pwrup_buf));
-    const NativeAdrenoPwrupCounts counts = {0, count, 1};
-    if (NativeAdrenoPwrupList::pack(counts, nullptr, nullptr, PongCpRestore, values, dynamic,
+    const NativeAdrenoPwrupCounts counts = {sleepers, count, 1};
+    if (NativeAdrenoPwrupList::pack(counts, sleep_regs, sleep_values, regs, values, dynamic,
                                     pwrup_buf, sizeof(pwrup_buf), &written))
         return cp_failed("FAIL CP restore list pack");
     for (size_t i = 0; i < sizeof(pwrup_buf); ++i) gpu->gpu_cpu[3][i] = pwrup_buf[i];
@@ -483,6 +547,28 @@ extern "C" int pong_pas12(unsigned cmd,uint64_t a,uint64_t b)
     int rc=scm4(0x42000200u|cmd,info,12,a,b,0,&transport,&secure);
     IOLog("pong-slpi: PAS12 cmd=%u rc=%d x0=%d x1=%lld\n",cmd,rc,transport,(long long)secure);
     return rc || transport || secure;
+}
+
+// The video decoder's firmware is PAS id 9. Its calls come from a table with fixed arguments (Iris/PongIris.h, enum iris_scm):
+// the caller only names one, and gives the address of the headers for the second. 0, or nonzero for a refusal.
+extern "C" int pong_iris_scm(unsigned call,uint64_t metadata,int64_t *answer)
+{
+    static const struct {uint32_t function, info; uint64_t argument[4];} calls[]={
+        {0x42000207, 1, {9}},                                                   // is it supported: answers 1
+        {0x42000201, 0x82, {9}},                                                // headers and hashes, by address
+        {0x42000202, 3, {9, 0x9fd00000, 0x700000}},                             // its memory
+        {0x42000205, 1, {9}},                                                   // check and start
+        {0x42000206, 1, {9}},                                                   // stop
+        {0x42000c08, 4, {0, 0x25800000, 0x01000000, 0x24800000}},               // address layout, as in Linux (tz_cp_config)
+    };
+    if (call>=sizeof(calls)/sizeof(*calls) || (call==1)!=(metadata!=0)) return -1;
+    const auto &c=calls[call];
+    int32_t transport=-1;
+    int64_t secure=-1;
+    const int rc=scm4(c.function,c.info,c.argument[0],call==1 ? metadata : c.argument[1],c.argument[2],c.argument[3],&transport,&secure);
+    IOLog("pong-iris: SCM %x rc=%d x0=%d x1=%lld\n",c.function,rc,transport,(long long)secure);
+    *answer=secure;
+    return rc || transport || secure!=(call==0);
 }
 
 IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
@@ -602,6 +688,7 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
         return kIOReturnNotReady;
     }
     note("GX clocks active",0);
+    gpu->ifpc = gmu->ifpc==2;
     if (!hardware_init()) {
         note("CP hw_init failed", 1);
         return kIOReturnIOError;
@@ -650,6 +737,8 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
     uint32_t route = 0;
     uint64_t affinity = 0;
     /* SM8475 GPU IRQ: GIC_SPI 300 (architectural INTID 332), level-high. */
+    rescue_call = thread_call_allocate(rescue, nullptr);
+    if (!rescue_call) return cp_error("FAIL CP IRQ rescue",kIOReturnNoMemory);
     if (!status) {
         irq_step="FAIL CP IRQ route";
         status = armcpu_spi_attach(332, false, interrupt, nullptr, &route, &affinity);
@@ -665,7 +754,12 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
         return cp_error(irq_step,status);
     }
     gpu->irq_attached = true;
-    NativeAdrenoTimeIo timer = {gpu->ops.registers.cookie,gpu->ops.registers.read32};
+    // CP_ALWAYS_ON_COUNTER is in GX. The GMU's counts the same clock and never sleeps, so it stands in while GX may (KGSL and Linux
+    // read only that one on this GPU).
+    NativeAdrenoTimeIo timer = {gpu->ops.registers.cookie,[](void *cookie,uint32_t reg,uint32_t *value) {
+        if (reg-0x980u<2 && pong_gx_may_sleep()) reg+=0x1f888u-0x980u;
+        return gpu->ops.registers.read32(cookie,reg,value);
+    }};
     uint64_t before=0,after=0;
     if (gpu->timer.attach(&timer,NativeAdrenoTimeCp)) return cp_error("FAIL CP timer attach",kIOReturnNotReady);
     if (gpu->timer.read(&before) || !before) return cp_error("FAIL CP timer initial",kIOReturnNotReady);
@@ -725,9 +819,38 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *,NativeAdrenoSubmit *,
 extern "C" volatile uint32_t native_adreno_wc_enabled;
 extern "C" bool pong_gpu_held_power();
 
+// Now if the GPU runs, else when it starts. 0: done
+extern "C" int pong_gpu_slc_route(unsigned id)
+{
+    if(id>31)return 1;
+    __atomic_store_n(&gpu_slc,id,__ATOMIC_RELEASE);
+    if(!gpu || !gpu->started)return 0;
+    const Awake up;
+    if(!up.right || !pong_gpu_held_power() || !slc_route())return 1;
+    return rd(0x3c02)!=id*0x02108421u || rd(0x3c01)!=(id ? id<<10 | 1u<<8 : 0);
+}
 extern "C" bool pong_gpu_irq_failed()
 {
     return gpu && __atomic_load_n(&gpu->irq_fatal,__ATOMIC_ACQUIRE);
+}
+
+// Why GX may not sleep now, or NULL. While it may, the ring's read pointer comes from memory, where the CP leaves it: see that it does.
+extern "C" const char *pong_cp_may_sleep()
+{
+    if(!gpu || !gpu->started || !gpu->publishing)return "the CP does not run";
+    if(gpu->poisoned || pong_gpu_irq_failed())return "the CP has failed";
+    if(gpu->ring.preemption())return "the ring is preemptible";
+    const auto *shadow=reinterpret_cast<volatile uint32_t *>(gpu->gpu_cpu[2]);
+    for(unsigned n=0;n<200;n++) {
+        const uint32_t before=*shadow;
+        __asm__ volatile("dsb sy" ::: "memory");
+        const uint32_t rptr=rd(GEN7_CP_RB_RPTR);
+        __asm__ volatile("dsb sy" ::: "memory");
+        if(gpu->poisoned)return "the CP's read pointer cannot be read";
+        if(rptr && (rptr==before || rptr==*shadow))return nullptr;
+        IOSleep(1);
+    }
+    return "the CP does not leave its read pointer in memory";
 }
 
 // Main session gpufault (2026-12-21): a terminated user page fault is logged and cleared; the GPU goes on (Linux msm behaviour).
@@ -772,15 +895,36 @@ extern "C" IOReturn pong_gpu_held_check(uint32_t *hits)
     const auto gate=__atomic_load_n(&gpu->irq_gate,__ATOMIC_ACQUIRE);
     if(!gpu->irq_attached || (gate&0x80000000u))return cp_error("FAIL held IRQ gate",kIOReturnNotReady,gate);
     if(!pong_gpu_held_power())return kIOReturnNotReady;
+    if(hits)*hits=__atomic_load_n(&gpu->fence_irqs,__ATOMIC_ACQUIRE);
+    // On every submission. While GX may sleep, only what can be seen without it: the SMMU's faults (CX) and what the interrupt handler
+    // caught. The CP reports its own errors by interrupt. Anything there: wake GX and look at all of it.
+    if(pong_gx_may_sleep() && !gpu->poisoned && !pong_gpu_irq_failed() &&
+       !(sr(gpu->bank_offset+0x58)&SmmuContextFaultMask) && !(sr(0x48)&0x3ffu) && !gpu->poisoned)return kIOReturnSuccess;
+    const Awake up;
+    if(!up.right)return cp_error("FAIL held GX wake",kIOReturnNotReady);
     (void)pong_clear_user_fault();
     if(faulted())return cp_error("FAIL held CP health");
-    if(hits)*hits=__atomic_load_n(&gpu->fence_irqs,__ATOMIC_ACQUIRE);
     return kIOReturnSuccess;
 }
 
 #include "PongRecovery.inc"
 static void pongCoherenceProbe(NativeAdrenoVm *vm);
 static void pongPublishMetal();
+// qcom_scm_set_gpu_smmu_aperture(0), as adreno_hw_init() calls it: the secure world lets the CP reach context bank 0 of the GPU's SMMU,
+// so CP_SMMU_TABLE_UPDATE in the ring can switch the table. Asked first whether the call exists (QCOM_SCM_INFO_IS_CALL_AVAIL).
+extern "C" volatile uint32_t native_adreno_cp_aperture[4];
+static void openCpAperture()
+{
+    int32_t transport=0;
+    int64_t result=0;
+    // SMC64 SIP: SVC_INFO 0x06 / IS_CALL_AVAIL 0x01 about SVC_MP 0x0c / CP_SMMU_APERTURE_ID 0x1b
+    int rc=scm4(0x42000601u,1,0x02000c1bu,0,0,0,&transport,&result);
+    native_adreno_cp_aperture[0]=rc || transport?0x80000000u|uint32_t(rc?1:transport):uint32_t(result);
+    native_adreno_cp_aperture[1]=0xffffffffu;
+    if(rc || transport || !result)return;
+    rc=scm4(0x42000c1bu,4,0xffff0000u,0xffffffffu,0xffffffffu,0xffffffffu,&transport,&result);
+    native_adreno_cp_aperture[1]=rc?0xfffffffeu:uint32_t(transport);
+}
 IOReturn PongAdrenoCpPublishOffscreen()
 {
     uint32_t irqs=0,fence=0;
@@ -807,6 +951,7 @@ IOReturn PongAdrenoCpPublishOffscreen()
         PongAdrenoHighestBankBit,6,1,4,NativeAdrenoDeviceClientIova,0};
     note("held CP fence and IRQ",0,fence,irqs);
     pongCoherenceProbe(vm);
+    openCpAperture();
     note("held VA start and size",0,gpu->info.va_start,gpu->info.va_size);
     unsigned reset=1;
     PE_parse_boot_argn("pong-gpu-recover",&reset,sizeof reset);
@@ -821,7 +966,8 @@ IOReturn PongAdrenoCpPublishOffscreen()
 // Locked service path only, after pong_gpu_held_check confirmed power.
 extern "C" bool pong_gpu_held_stalled(bool preserve)
 {
-    return !faulted(true,preserve);
+    const Awake up;
+    return up.right && !faulted(true,preserve);
 }
 
 static IOReturn ibFailure(const char *why)
@@ -881,16 +1027,18 @@ extern "C" IOReturn pong_gpu_publish_ib(NativeAdrenoVm *vm,const NativeAdrenoSub
     // and took references. This board publishes one non-preemptible ring.
     auto *ctx=NativeAdrenoGpuContextObject();
     uint64_t ttbr=0;
-    if(!ctx || ctx->readTtbr0(&ttbr) || ttbr!=vm->ttbr0() || ttbr>>48<16)
+    // The GPU's own switch waits in the ring behind the jobs before it, so the bank may hold another table now.
+    const bool cpu=gpu->submit->tableMode()!=2;
+    if(!ctx || vm->ttbr0()>>48<16 || (cpu && (ctx->readTtbr0(&ttbr) || ttbr!=vm->ttbr0())))
         return ibFailure("FAIL IB process TTBR");
     const uint32_t fence=gpu->ring.lastSubmitted()+1;
-    if(fence==3) {
+    if(cpu && fence==3) {
         if(gpu->ring.idle(&gpu->clock,100000) || vm->invalidateTlb())return ibFailure("FAIL IB CB0 sync");
         if(sampleIb(buffers[0],1))return kIOReturnIOError;
     }
     NativeAdrenoVm::PongPublishStats stats{};
     if(vm->pongPublishSystem(buffers[0].handle,stats))return ibFailure("FAIL IB publish");
-    if(fence==3 && sampleIb(buffers[0],2))return kIOReturnIOError;
+    if(cpu && fence==3 && sampleIb(buffers[0],2))return kIOReturnIOError;
     return kIOReturnSuccess;
 }
 
@@ -1140,8 +1288,10 @@ static void pongGpuAutoWorker(void *,wait_result_t)
           (unsigned long long)(a/1000000),(unsigned long long)((b-a)/1000000),(unsigned long long)((c-b)/1000000));
     thread_terminate(current_thread());
 }
+extern "C" void pong_llcc_start(void);              // PongLlcc.c
 extern "C" void pong_gpu_auto_probe(void)
 {
+    pong_llcc_start();
     unsigned on=1;
     PE_parse_boot_argn("pong-gpu-auto",&on,sizeof on);
     if(!on) {IOLog("pong-gpu: auto off (pong-gpu-auto=0)\n");return;}

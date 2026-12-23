@@ -41,11 +41,14 @@ void announce(uint64_t t){
 bool open(){
  uint16_t channels[128]={};
  unsigned n=nw_wifi_channels(channels,128);
- lock=IOLockAlloc();
+ const bool first=!lock;
+ if(first)lock=IOLockAlloc();
  if(!lock || n>128)return false;
+ Guard guard;
  view.channelCount=n;
  memcpy(view.channels,channels,n*sizeof(uint16_t));
- view.on=true;view.scanning=true;
+ if(first)view.on=true; // later it is as macOS has set it
+ view.away=false;view.scanning=true;
  return true;
 }
 void scanStart(){if(lock){Guard guard;view.scanning=true;}}
@@ -119,6 +122,27 @@ void shutdown(){
  }
  completed(2);
 }
+// Restart.h. For macOS the access point is gone. Nothing is accepted until open().
+void pause(){
+ if(!lock)return;
+ bool waiting;
+ {
+  Guard guard;
+  view.away=true;
+  wipe(&view.target,sizeof view.target);
+  if(view.queued){view.queued=false;view.started=true;}
+  waiting=view.scanning||view.scan;
+  view.scanning=view.scan=view.disconnect=view.resume=view.afterLeave=false;
+ }
+ completed(2,nullptr,true);
+ if(waiting)post(10);
+}
+// The dispatcher's part as before the first start: macOS hears "driver available" again and selects first.
+void again(){
+ background=nativeJoin=selectionClosed=false;
+ notices=0;
+ notifyAt=lastScan=linkAt=sampleAt=fallbackAt=backgroundUntil=0;
+}
 void activated(){
  nw_bss_info current={};nw_wifi_current(&current);
  if(valid(current))completed(1,&current);
@@ -166,7 +190,7 @@ void detachStation(bool timeout,const char *cause="port"){
  disconnected(cause);
 }
 void tick(){
- if(!lock)return;
+ if(!lock||view.away)return;
  uint64_t t=now();
  refresh(t);
  // No new scan or association while the previous hardware scan drains.

@@ -36,6 +36,8 @@ static struct {
     // to the sysctls (value+1, zero when taken), the rest to the gate.
     Counter hold,order,autoOrder,automatic,goal,phase,tries,good,waitMs;
     Counter climbs,drops,resumes,repeats,falls,lastFault,lastReason,lastWire,lastLatch;
+    // Compressed front buffers.
+    Counter decoder,pairs,paired,unpaired,unfit,packedMaps,packedFlips,packedErrors,packedDark,lastPacked;
 } stats;
 // Sticky first failure until a new survey. Keep the stage and the final
 // sample together even when the GOP recovery immediately polls again.
@@ -85,6 +87,104 @@ static IOLock *enterLink(bool panel) {
 }
 static void quiet();
 struct Driver;
+// Compressed (UBWC) front buffers. The GPU driver may draw a surface of WindowServer into a compressed companion, and names
+// it here by the surface's first physical page. The flip then shows the companion. The surface itself is stale from then on:
+// no copy, mirror or snapshot may read it. The driver asks for the mode every two seconds and goes back to the surface itself
+// when it is not 2, so a fault here costs a moment of black and never the picture.
+namespace Pairs {
+struct Pair {uint64_t first;IOMemoryDescriptor *mem;Packed layout;};
+static Pair pairs[16];
+static IOLock *lock;
+static uint64_t shown[Slots]; // first pages of the surfaces that are being flipped, for the driver's question
+static unsigned mode;         // 0 off, 1 apps, 2 WindowServer as well
+static unsigned serving;      // the panel is reading surfaces of WindowServer by itself at this moment
+static bool enter() {
+    IOLock *p=__atomic_load_n(&lock,__ATOMIC_ACQUIRE);
+    if(!p) {
+        IOLock *fresh=IOLockAlloc();
+        if(!fresh)return false;
+        if(__atomic_compare_exchange_n(&lock,&p,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))p=fresh;
+        else IOLockFree(fresh);
+    }
+    IOLockLock(p);
+    return true;
+}
+static void leave() {IOLockUnlock(lock);}
+static unsigned wanted() {return __atomic_load_n(&mode,__ATOMIC_RELAXED);}
+static bool ready() {return wanted() && stats.decoder.get()==1;}
+// The caller owns a reference to what it gets.
+static Pair find(uint64_t first) {
+    Pair found={};
+    if(!first || !stats.paired.get() || !enter())return found;
+    for(auto &p:pairs)if(p.mem && p.first==first){found=p;p.mem->retain();break;}
+    leave();
+    return found;
+}
+static bool put(uint64_t first,IOMemoryDescriptor *mem,const Packed &layout) {
+    if(!ready() || !first || (first&(Page-1)) || !mem || !layout.ok() || layout.bytes>mem->getLength()) {
+        stats.unfit.add();return false;
+    }
+    if(!enter())return false;
+    Pair *at=nullptr;
+    for(auto &p:pairs)if(p.mem && p.first==first){at=&p;break;}
+    if(!at)for(auto &p:pairs)if(!p.mem){at=&p;break;}
+    IOMemoryDescriptor *old=nullptr;
+    if(at) {
+        old=at->mem;mem->retain();*at={first,mem,layout};
+        if(!old)stats.paired.add();
+        stats.pairs.add();
+    }
+    leave();
+    OSSafeReleaseNULL(old);
+    return at!=nullptr;
+}
+// The driver draws into the surface itself again.
+static void forget(uint64_t first) {
+    if(!first || !stats.paired.get() || !enter())return;
+    IOMemoryDescriptor *old=nullptr;
+    for(auto &p:pairs)if(p.mem && p.first==first){old=p.mem;p={};stats.paired.set(stats.paired.get()-1);break;}
+    leave();
+    if(old)stats.unpaired.add();
+    OSSafeReleaseNULL(old);
+}
+static void drop(IOMemoryDescriptor *mem) {
+    if(!mem || !stats.paired.get() || !enter())return;
+    unsigned n=0;
+    for(auto &p:pairs)if(p.mem==mem){p={};++n;}
+    if(n)stats.paired.set(stats.paired.get()-n);
+    leave();
+    while(n--)mem->release();
+}
+}
+extern "C" bool native_adreno_dpu_ubwc_ready(void) {return Pairs::ready();}
+extern "C" bool native_adreno_is_dpu_scanout_surface(uint64_t first) {
+    if(first && Pairs::ready())for(auto &page:Pairs::shown)if(__atomic_load_n(&page,__ATOMIC_ACQUIRE)==first)return true;
+    return false;
+}
+extern "C" bool native_adreno_note_ubwc_companion(uint64_t first,void *mem,uint32_t bytes,uint32_t pixels,uint32_t pitch,uint32_t flags) {
+    return Pairs::put(first,static_cast<IOMemoryDescriptor *>(mem),{bytes,pixels,pitch,flags});
+}
+extern "C" void native_adreno_forget_ubwc_companion(uint64_t first) {Pairs::forget(first);}
+extern "C" void native_adreno_clear_ubwc_by_companion(void *mem) {Pairs::drop(static_cast<IOMemoryDescriptor *>(mem));}
+// Compressed in place: every companion is announced so before it is paired, and so are compressed surfaces of apps. The panel only
+// ever reads surfaces of WindowServer, which have no room for the flags, so there is nothing to remember.
+extern "C" bool native_adreno_note_ubwc_surface(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t) {return true;}
+extern "C" void native_adreno_clear_ubwc_surface(uint64_t) {}
+extern "C" int pong_ubwc(int v) {
+    // While the CPU copies the picture nothing may be compressed, so the driver reads 0 then.
+    if(v<0)return Pairs::ready() && __atomic_load_n(&Pairs::serving,__ATOMIC_ACQUIRE)?int(Pairs::wanted()):0;
+    if(v>2)return EINVAL;
+    if(v && stats.decoder.get()==2)return ENOTSUP;
+    __atomic_store_n(&Pairs::mode,unsigned(v),__ATOMIC_RELEASE);
+    return 0;
+}
+extern "C" int pong_ubwc_format(char *buf,size_t capacity) {
+    const auto &s=stats;
+    return snprintf(buf,capacity,"mode=%u serving=%u decoder=%u paired=%u pairs=%u unpaired=%u unfit=%u maps=%u flips=%u errors=%x dark=%u now=%u",
+        Pairs::wanted(),__atomic_load_n(&Pairs::serving,__ATOMIC_RELAXED),s.decoder.get(),s.paired.get(),s.pairs.get(),
+        s.unpaired.get(),s.unfit.get(),s.packedMaps.get(),s.packedFlips.get(),
+        s.packedErrors.get(),s.packedDark.get(),s.lastPacked.get());
+}
 } // namespace PongDpu
 namespace PongLtpo {
 static void beforeFrame(PongDpu::Driver &);
@@ -317,18 +417,24 @@ static void clean(void *base,unsigned size) {
 }
 struct Surface {
     OSObject *object;
-    IOMemoryDescriptor *mem;
+    IOMemoryDescriptor *mem,*own;   // what the panel reads, and the surface's own memory: the same unless compressed
     IOMemoryMap *view;
-    unsigned pitch,wired,pre;
+    uint64_t first;                 // the surface's first page. Pinned, so that it names this surface for as long as the slot
+    Packed packed;
+    unsigned pitch,wired,pre,span;
     int pid;
     void drop() {
         OSSafeReleaseNULL(view);
         if(mem) mem->complete();
-        OSSafeReleaseNULL(mem);OSSafeReleaseNULL(object);
-        pitch=0;pre=0;pid=0;
+        if(own) own->complete();
+        OSSafeReleaseNULL(mem);OSSafeReleaseNULL(own);OSSafeReleaseNULL(object);
+        first=0;packed={};pitch=0;pre=0;span=0;pid=0;
     }
 };
+// What the pipe is told about its picture. meta is zero unless it is compressed.
+struct Look {unsigned addr,row,fmt,unpack,op,meta,metaRow,ubwc,fetch;};
 struct Driver {
+    Look latched,firm; // latched last, and the firmware's
     Map gcc,cc,mdss,dsi,smmu;
     Route route;
     Tables table;
@@ -488,7 +594,7 @@ struct Driver {
         }
         table.init();clean(table.base,Bytes);
         if(!clocks(false) || !boundary() || !belongs() || !smmu.is(cb,oldSctlr) ||
-           !onlyCtl() || !pathStill(Gop,false) || !healthy() || !same(Ctl+0x18,0) ||
+           !onlyCtl() || !pathStill(gop(),false) || !healthy() || !same(Ctl+0x18,0) ||
            stats.requested.get()!=3 || !pong_usb_active())return reject(Changed);
         bankDirty=true;
         if(!context(CbTcr2,0x10,Tcr2) || !context(CbTcr,0x30,Tcr) || !context(CbMair,0x38,Mair0) ||
@@ -510,6 +616,8 @@ struct Driver {
             }
             s.wired=0;
         }
+        __atomic_store_n(&Pairs::serving,0u,__ATOMIC_RELEASE);
+        for(auto &page:Pairs::shown)__atomic_store_n(&page,0ull,__ATOMIC_RELEASE);
         for(auto &s:slots)s.drop();
         return true;
     }
@@ -539,19 +647,36 @@ struct Driver {
     }
     // Keep a bounded prepared swapchain. No live unmap, no PTE reuse.
     // Exhaustion or producer replacement returns to GOP and tears it down.
-    int acquire(OSObject *surface,IOMemoryDescriptor *mem,unsigned pitch,int pid) {
+    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,int pid) {
+        uint64_t first=0;
+        for(auto &s:slots)if(s.own==own)first=s.first;
+        if(!first && stats.paired.get() && own->prepare()==kIOReturnSuccess) {
+            IOByteCount n=0;
+            first=own->getPhysicalSegment(0,&n,kIOMemoryMapperNone);
+            own->complete();
+        }
+        Pairs::Pair pair=Pairs::find(first);
+        const int k=acquire(surface,own,pitch,pid,pair.mem?pair.mem:own,pair.layout);
+        OSSafeReleaseNULL(pair.mem);
+        return k;
+    }
+    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,int pid,IOMemoryDescriptor *mem,const Packed &packed) {
         clearWire();
-        const unsigned span=(pitch*surfaceRows()+Page-1)&~(Page-1);
-        const unsigned length=(span+CpuPage-1)&~(CpuPage-1);
+        const unsigned span=((packed.bytes?packed.bytes:pitch*surfaceRows())+Page-1)&~(Page-1);
+        unsigned length=(span+CpuPage-1)&~(CpuPage-1);
+        // The driver's descriptor of a companion ends with its last 4 KiB page.
+        if(packed.bytes && length>mem->getLength())length=unsigned(mem->getLength());
         unsigned k=0;
         for(;k<Slots;k++) {
             auto &s=slots[k];
             if(!s.mem)break;
-            if(s.mem==mem || s.object==surface) {
-                if(s.mem!=mem)return wireError(1,Descriptor,0,1);
+            if(s.own==own || s.object==surface) {
+                if(s.own!=own)return wireError(1,Descriptor,0,1);
                 if(s.object!=surface)return wireError(1,Object,0,1);
                 if(s.pid!=pid)return wireError(1,Session,0,1);
                 if(s.pitch!=pitch)return wireError(1,Pitch,pitch,s.pitch);
+                // It has become compressed, or is no longer: that is another picture, in a slot of its own.
+                if(s.mem!=mem || memcmp(&s.packed,&packed,sizeof(packed)))continue;
                 // k+1==shown is legitimate: WindowServer presents the buffer
                 // on screen again after an in-place change. Send it once more.
                 if(shown==k+1)stats.repeats.add();
@@ -564,6 +689,11 @@ struct Driver {
         unsigned rc=mem->prepare();
         if(rc!=kIOReturnSuccess)return wireError(2,Prepare,rc,kIOReturnSuccess);
         auto &s=slots[k];s.mem=mem;mem->retain();s.object=surface;surface->retain();s.pitch=pitch;s.pid=pid;
+        s.packed=packed;s.span=span;
+        rc=own->prepare();
+        if(rc!=kIOReturnSuccess)return wireError(2,Prepare,rc,kIOReturnSuccess);
+        s.own=own;own->retain();
+        {IOByteCount n=0;s.first=own->getPhysicalSegment(0,&n,kIOMemoryMapperNone);}
         s.view=mem->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapDefaultCache);
         if(!s.view || !s.view->getVirtualAddress())return wireError(3,Mapping,0,1);
         if(s.view->getLength()<mem->getLength())
@@ -598,7 +728,7 @@ struct Driver {
         if(checkView(s,l3,span))return -1;
         for(unsigned n=0;n<k;n++) {
             auto old=table.slot(n);
-            const unsigned count=(slots[n].pitch*surfaceRows()+Page-1)/Page,step=CpuPage/Page;
+            const unsigned count=slots[n].span/Page,step=CpuPage/Page;
             // Both views passed checkView: whole CPU pages, their first quarter tells.
             for(unsigned a=0;a<span/Page;a+=step)
                 for(unsigned b=0;b<count;b+=step)
@@ -608,8 +738,10 @@ struct Driver {
         table.guard(k,span/Page);clean(l3,SlotTables*Page);
         if(!sync())return wireError(7,Tlb,why,OK);
         stats.maps.add();
-        IOLog("pong-dpu: mapped slot=%u prePage=%x page=%x pageMask=%x pageNeed=%x span=%x wired=%x\n",
-              k+1,s.pre,stats.attr.get(),PageMask,PageNeed,span,length);
+        if(packed.bytes)stats.packedMaps.add();
+        __atomic_store_n(&Pairs::shown[k],s.first,__ATOMIC_RELEASE);
+        IOLog("pong-dpu: mapped slot=%u prePage=%x page=%x pageMask=%x pageNeed=%x span=%x wired=%x packed=%u\n",
+              k+1,s.pre,stats.attr.get(),PageMask,PageNeed,span,length,packed.bytes);
         return int(k);
     }
     bool healthy() {
@@ -618,7 +750,10 @@ struct Driver {
            (bankDirty && (!smmu.read(cbPage(bank)+0x58,fsr) || !smmu.is(0x48,0))))
             return reject(Access);
         stats.irq.set(irq);if(bankDirty)stats.fsr.set(fsr);
-        return (!(irq&(1u<<26)) && !(fifo&0x89) && !(fsr&Faults)) || reject(Fault);
+        unsigned bad=0;
+        if(latched.meta && index<4 && !rd(Vig[index]+0x138,bad))return reject(Access);
+        if(bad)stats.packedErrors.set(bad);
+        return (!(irq&(1u<<26)) && !(fifo&0x89) && !(fsr&Faults) && !bad) || reject(Fault);
     }
     bool modeStill() {
         return mdss.is(0,stats.revision.get()) && dsi.is(4,stats.dsictrl.get()) &&
@@ -631,16 +766,24 @@ struct Driver {
     // small: the source is one of our surfaces, not the GOP.
     static bool enlarge(bool small) {return small && PongMode::zoom()==2;}
     unsigned field(unsigned i,bool small) const {return enlarge(small)?Scale[i].value:saved[i];}
-    bool pathStill(unsigned addr,bool small) {
+    Look look(unsigned slot) const {
+        const auto &s=slots[slot];
+        const unsigned at=address(slot),how=enlarge(true)?1u<<31:op;
+        if(!s.packed.bytes)return {at,s.pitch,Bgrx,Unpack,how,0,0,firm.ubwc,firm.fetch};
+        return {at+s.packed.pixels,s.packed.pitch,Bgrx|Tiled,UnpackRgba,how|PixelExt|Bwc,at,s.packed.flags,Rgb40,
+                FetchReset|(BankBit<<18)};
+    }
+    Look gop(unsigned at=Gop) const {Look l=firm;l.addr=at;return l;}
+    bool pathStill(const Look &l,bool small) {
         if(index>=4 || (small && (!shown || shown>Slots)))return false;
         unsigned p=Vig[index];
         return same(Ctl+0xf4,2) && same(Ctl+0x14,stats.ctl.get()) &&
             same(Ctl+0xfc,1u<<(16+index)) && same(Ctl+0xec,0) && same(Ctl+0xf0,0) &&
-            same(p+0x14,addr) && same(p+0x24,small?slots[shown-1].pitch:stride) &&
-            same(p+0x30,small?Bgrx:fmt) && same(p+0x34,Unpack) && same(p+0xc,Full) &&
+            same(p+0x14,l.addr) && same(p+0x24,l.row) && same(p+0x1c,l.meta) && same(p+0x28,l.metaRow) &&
+            same(p+0x30,l.fmt) && same(p+0x34,l.unpack) && same(p+0xc,Full) &&
             same(p,enlarge(small)?Half:Full) && same(p+8,0) && same(p+0x10,0) && same(p+0x170,0) &&
             sameQseed(p+0xa04,field(Fields-1,small)) &&
-            same(p+0x38,enlarge(small)?1u<<31:op) && same(p+0xb4,0) && modeStill();
+            same(p+0x38,l.op) && same(p+0xb4,0) && modeStill();
     }
     // +298 is TEAR_INT_COUNT_VAL (read-pointer frame:line).
     // Keep it diagnostic. +ac is INTF_FRAME_COUNT even in command mode.
@@ -771,6 +914,13 @@ struct Driver {
             if(!rd(p+0xa00,q))return reject(Access);
             stats.version.set(q);
             for(unsigned j=0;j<Fields;j++)if(!rd(p+Scale[j].offset,saved[j]))return reject(Access);
+            firm={Gop,row,f,u,o,0,0,0,0};
+            if(!rd(p+0x44,firm.ubwc) || !rd(p+0x48,firm.fetch))return reject(Access);
+            if(!same(p+0x1c,0) || !same(p+0x28,0))reject(Path);
+            latched=firm;
+            bool same4=rev==Cape;
+            for(const auto &d:Decoder)same4=same4 && mdss.is(d[0],d[1]);
+            stats.decoder.set(same4?1:2);
             if(q!=0x3001 || (saved[Fields-1]&1))reject(Scaler);
         }
         if(index>=4)reject(Path);
@@ -795,7 +945,7 @@ struct Driver {
         measuring=false;
         if(us<SampleUs || us>4000000 || !saneRate(stats.revision.get(),vh))return reject(Rate);
         lastUs=micros();lastFrame=v;
-        return !why && onlyCtl() && surveyBank(false) && healthy() && same(Ctl+0x18,0) && pathStill(Gop,false);
+        return !why && onlyCtl() && surveyBank(false) && healthy() && same(Ctl+0x18,0) && pathStill(gop(),false);
     }
     bool word(unsigned offset,unsigned value) {
         if(!pipeDirty || index>=4 || !pipeWord(offset))return reject(Store);
@@ -842,7 +992,7 @@ struct Driver {
         if(!rd(off,n))return miss(Read,mdp(off),value,0,Access);
         return !((n^value)&QseedStored) || miss(Qseed,mdp(off),value,n);
     }
-    bool verifyLatch(unsigned addr,unsigned row,bool small) {
+    bool verifyLatch(const Look &l,bool small) {
         unsigned p=Vig[index];
         stats.waitStep.set(8);
         return expectMdp(FlushReg,FlushZero,0) &&
@@ -852,8 +1002,10 @@ struct Driver {
             expectMdp(TearReg,Tear,stats.tear.get()) && expectMdp(Intf+0x28c,Height,stats.syncHeight.get()) &&
             expectMdp(AutoReg,Auto,expectedAuto()) &&
             (!cape() || (expect(dsi,0x5c,Total,0x096c00b4) && expect(dsi,0x2a8,Compression,0x3901))) &&
-            expectMdp(p+0x14,Address,addr) && expectMdp(p+0x24,Row,row) &&
-            expectMdp(p+0x30,Format,small?Bgrx:fmt) && expectMdp(p,Size,enlarge(small)?Half:Full) &&
+            expectMdp(p+0x14,Address,l.addr) && expectMdp(p+0x24,Row,l.row) &&
+            expectMdp(p+0x1c,Address,l.meta) && expectMdp(p+0x28,Row,l.metaRow) &&
+            expectMdp(p+0x30,Format,l.fmt) && expectMdp(p+0x34,Format,l.unpack) && expectMdp(p+0x38,Format,l.op) &&
+            expectMdp(p,Size,enlarge(small)?Half:Full) &&
             expectQseed(p+0xa04,field(Fields-1,small)) &&
             ((route.ok() && bank==route.bank) || miss(Ownership,0,route.bank,bank)) &&
             expect(smmu,0x800+route.group*4,Smr,route.match) && expect(smmu,0xc00+route.group*4,S2cr,bank) &&
@@ -1020,7 +1172,7 @@ struct Driver {
     }
     // The display gate owns software state and pins. Hold the shared link
     // only around hardware work. No DCS in the gap before stop() on failure.
-    bool transact(unsigned target,unsigned addr=0,unsigned row=0) {
+    bool transact(unsigned target,const Look &l={}) {
         Transfer guard;
         latchStart=micros();undoing=target==0;
         if(guard.lock && !dcsFailed)PongLtpo::beforeFrame(*this);
@@ -1028,11 +1180,11 @@ struct Driver {
         bool ok=false;
         switch(target) {
         case 0:
-            ok=pipeDirty?latch(Gop,stride,false,true):(!timingDirty || (clocks(false) && resumeAuto()));
+            ok=pipeDirty?latch(gop(),false,true):(!timingDirty || (clocks(false) && resumeAuto()));
             break;
-        case 2: ok=surveyBank(false) && boundary() && latch(Gop,stride,false);break;
-        case 3: ok=enable() && latch(Alias,stride,false) && latch(Gop,stride,false);break;
-        case 4: ok=latch(addr,row,true);break;
+        case 2: ok=surveyBank(false) && boundary() && latch(gop(),false);break;
+        case 3: ok=enable() && latch(gop(Alias),false) && latch(gop(),false);break;
+        case 4: ok=latch(l,true);break;
         }
         linkUnsafe=!ok && (pipeDirty || timingDirty);
         return ok;
@@ -1068,7 +1220,7 @@ struct Driver {
         if(!busy)return miss(BusyOn,dsi.pa+8,4,stats.dsiStatus.get()&4);
         return waitFailure(false);
     }
-    bool latch(unsigned addr,unsigned row,bool small,bool undo=false) {
+    bool latch(const Look &l,bool small,bool undo=false) {
         latchStart=micros();undoing=undo;
         if(index>=4 || !clocks(false))return miss(BadClock,0,1,0,Clock);
         if(outstanding && !drain(true))return false;
@@ -1081,11 +1233,12 @@ struct Driver {
            !same(Ctl+0xec,0) || !same(Ctl+0xf0,0) || !same(Ctl+0x14,stats.ctl.get()) ||
            !belongs() || !smmu.is(cbPage(bank),bankDirty?stats.cbEnable.get():oldSctlr))
             return miss(Ownership,0,1,0,Changed);
-        if(!undo && (!pathStill(source,scaled) || !healthy()))return reject(Changed);
+        if(!undo && (!pathStill(latched,scaled) || !healthy()))return reject(Changed);
         if(!undo && (!stats.requested.get() || !pong_usb_active() ||
             pong_touch_state()!=208 || pong_gpu_state()!=5))return reject(Prereq);
         const bool layout=small!=scaled || undo;
-        if(small && scaled && (!shown || row!=slots[shown-1].pitch))return reject(Geometry);
+        if(small && scaled && !shown)return reject(Geometry);
+        const bool other=layout || !l.meta!=!latched.meta || l.row!=latched.row || l.metaRow!=latched.metaRow;
         if(cape()) {
             // Prove PP0 activity on the inherited path, then discard its
             // sticky completion BEFORE touching a shadow register.
@@ -1096,31 +1249,43 @@ struct Driver {
         if(layout) {
             for(unsigned i=0;i<Fields;i++)
                 if(!word(Scale[i].offset,field(i,small)))return false;
-            if(!word(0x30,small?Bgrx:fmt) || !word(0x24,row))return false;
         }
-        if(!word(0x14,addr) || !submit() || !verifyLatch(addr,row,small))return false;
+        if(other && (!word(0x30,l.fmt) || !word(0x34,l.unpack) || !word(0x38,l.op) || !word(0x24,l.row) || !word(0x28,l.metaRow) ||
+                     !word(0x44,l.ubwc) || !word(0x48,l.fetch) || !word(0x138,1u<<31)))return false;
+        if((other || l.meta) && !word(0x1c,l.meta))return false;
+        if(!word(0x14,l.addr) || !submit() || !verifyLatch(l,small))return false;
+        latched=l;
         if(!undo && !healthy())return false;
-        if(cape() && addr==Gop && !resumeAuto())return false;
+        if(cape() && l.addr==Gop && !resumeAuto())return false;
         stats.waitStep.set(0);
-        source=addr;scaled=small;pipeDirty=addr!=Gop || small;
+        source=l.addr;scaled=small;pipeDirty=l.addr!=Gop || small;
         stats.txn.add();
         return true;
     }
     // The display gate pins the last successfully latched front until
     // completion. Copy visible bytes only. PFB1 via=cpu, as for a blit.
     PongSnap::Result snapshot(PongSnap::Presented &p) {
-        if(!shown || shown>Slots || !scaled || failed || source!=address(shown-1))
+        if(!shown || shown>Slots || !scaled || failed || source!=look(shown-1).addr)
             return {EIO,"front"};
         const auto &s=slots[shown-1];
+        if(!s.packed.bytes!=!PongSnap::packed)return {EIO,s.packed.bytes?"compressed":"linear"};
         if(s.pid<=0 || s.pid!=p.pid || s.pid!=PongSnap::currentWS())
             return {ECANCELED,"session"};
         if(!s.mem || !s.view || !s.view->getVirtualAddress() ||
            s.view->getLength()<s.mem->getLength() ||
-           !allowedSurface(s.pitch,s.mem->getLength(),s.mem->getLength()))
+           !(s.packed.bytes?s.packed.bytes<=PongSnap::PackedBytes && s.packed.bytes<=s.mem->getLength():
+                            allowedSurface(s.pitch,s.mem->getLength(),s.mem->getLength())))
             return {EIO,"mapping"};
         if(!PongSnap::claim())return {ETIMEDOUT,"claim"};
         const auto *src=static_cast<const uint8_t *>(pongStage(s.mem,s.view));
         auto *dst=PongSnap::packet->pixels;
+        if(s.packed.bytes) {
+            // As the panel reads it. Only the GPU can unpack it.
+            memcpy(dst,src,s.packed.bytes);
+            PongSnap::layout={s.packed.bytes,s.packed.pixels,s.packed.pitch,s.packed.flags};
+            p.finish(s.pid,stride,dst,true);
+            return {ETIMEDOUT,"writer"};
+        }
         for(unsigned y=0;y<PongMode::Height;++y)
             memcpy(dst+y*PongMode::Width,src+y*s.pitch,PongMode::Width*4);
         p.finish(s.pid,stride,dst,true);
@@ -1134,7 +1299,7 @@ struct Driver {
         auto &s=slots[shown-1];
         void *dst=reinterpret_cast<void *>(boot->getVirtualAddress());
         if(!dst)return;
-        if(s.pid>0 && s.pid==PongSnap::currentWS() && s.mem && s.view)
+        if(s.pid>0 && s.pid==PongSnap::currentWS() && s.mem && s.view && !s.packed.bytes)
             PongMode::copyRows<false>(dst,stride,pongStage(s.mem,s.view),s.pitch,nullptr);
         else native_legacy_fill_pixels(dst,boot->getLength(),stride,1080,2412,0xff000000U);
         __asm__ volatile("dsb sy":::"memory");
@@ -1145,6 +1310,7 @@ struct Driver {
         if(!landed()){stats.restore.set(2);failed=true;note("flight stuck, pins held");return;}
         if(failed || (!level && !measuring && !pipeDirty && !timingDirty && !bankDirty && !stats.requested.get()))return;
         // The caller's line names the check that gave up.
+        const bool packedFront=latched.meta!=0;
         IOLog("pong-dpu: stop line=%u fault=%u why=%u shown=%u outstanding=%u flips=%u\n",
               line,fault,unsigned(why),unsigned(shown),unsigned(outstanding),stats.flips.get());
         if(pipeDirty || bankDirty || timingDirty) {
@@ -1157,6 +1323,11 @@ struct Driver {
             else {shown=0;stats.show.set(0);}
         }
         if(fault){stats.blocked.set(1);stats.error.set(fault);}
+        // Not the first suspect, but the only one that can go: the driver unpacks its surfaces again.
+        if(fault && packedFront && fault!=Prereq) {
+            __atomic_store_n(&Pairs::mode,0u,__ATOMIC_RELEASE);
+            IOLog("pong-dpu: compressed front off, fault=%u errors=%x\n",fault,stats.packedErrors.get());
+        }
         __atomic_thread_fence(__ATOMIC_SEQ_CST); // all of the above before pong_dpu_hold sees zero
         stats.eligible.set(0);stats.requested.set(0);stats.ready.set(0);stats.level.set(0);
         if(!failed)stats.armed.set(0);
@@ -1332,7 +1503,7 @@ struct Driver {
         }
         if(level>=1) {
             unsigned n;
-            if(!clocks(false) || !healthy() || !edge(n) || !pathStill(source,scaled) ||
+            if(!clocks(false) || !healthy() || !edge(n) || !pathStill(latched,scaled) ||
                (bankDirty && (!belongs() || !smmu.is(cbPage(bank),stats.cbEnable.get())))) {
                 stop(boot,why?why:Changed);return;
             }
@@ -1346,7 +1517,7 @@ struct Driver {
         level=want;stats.level.set(level);stats.ready.set(level);note("ready");
     }
     // Never give CA a page which the hardware could still be reading.
-    bool owns(const void *page) const {return !shown || slots[shown-1].mem==page;}
+    bool owns(const void *page) const {return !shown || slots[shown-1].own==page;}
     bool quarantine() const {return failed && (shown || stats.armed.get());}
     bool live() const {return level==4 && !failed && stats.requested.get()==4;}
     bool present(IOMemoryMap *boot,OSObject *surface,IOMemoryDescriptor *mem,
@@ -1378,7 +1549,7 @@ struct Driver {
         stats.armed.set(next+1);
         flyer=early()?current_thread():nullptr;
         pongPoint(30,stats.flips.get()+1);
-        const bool flown=transact(4,address(next),unsigned(pitch));
+        const bool flown=transact(4,look(next));
         pongPoint(31,stats.flips.get()+1,flown);
         flyer=nullptr;
         if(!flown) {
@@ -1390,6 +1561,9 @@ struct Driver {
         if(us>stats.maxUs.get())stats.maxUs.set(us);
         confirmed=true;
         if(stats.flips.add()==1)note("first flip");
+        stats.lastPacked.set(latched.meta!=0);
+        __atomic_store_n(&Pairs::serving,1u,__ATOMIC_RELEASE);
+        if(latched.meta)stats.packedFlips.add();
         return true;
     }
 };
@@ -1405,6 +1579,17 @@ static void quiet() {
     }
 }
 static bool fenceOK;
+// Whether the driver draws this surface into a companion. Then its own memory shows an old picture.
+static bool stale(IOMemoryDescriptor *mem) {
+    if(!stats.paired.get() || !mem || mem->prepare()!=kIOReturnSuccess)return false;
+    IOByteCount n=0;
+    Pairs::Pair pair=Pairs::find(mem->getPhysicalSegment(0,&n,kIOMemoryMapperNone));
+    mem->complete();
+    const bool yes=pair.mem!=nullptr;
+    OSSafeReleaseNULL(pair.mem);
+    if(yes)stats.packedDark.add();
+    return yes;
+}
 } // namespace PongDpu
 #include "PongLtpo.h"
 extern "C" bool pong_display_edge(uint64_t now,uint64_t *next,uint64_t *period) {

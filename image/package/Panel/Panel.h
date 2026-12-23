@@ -2,6 +2,7 @@
 // Included after PongTouch in PongUsb.cpp. No hardware from sysctl, HID,
 // Legacy PM callbacks or registry methods. Each endpoint has one writer.
 #include "Dsi.h"
+#include "../Adsp/PongQuiet.h"
 extern "C" bool pong_panel_dark(void);
 extern "C" int pong_panel_begin_dcs(void);
 extern "C" void pong_panel_end_dcs(bool, bool);
@@ -29,7 +30,10 @@ using PongUsb::nowMs;
 enum Action { None, Sleep, Wake, Cancel };
 static int keyAction;
 static unsigned contacts;
-static void postKey(Action a) { __atomic_store_n(&keyAction,int(a),__ATOMIC_RELEASE); }
+static void postKey(Action a) {
+    __atomic_store_n(&keyAction,int(a),__ATOMIC_RELEASE);
+    pong_quiet_ring(PongQuietPanel);
+}
 static unsigned touchCount() { return __atomic_load_n(&contacts,__ATOMIC_ACQUIRE); }
 // The panel thread asks, the key thread owns every button report.
 static bool wakeTap;
@@ -103,6 +107,7 @@ static bool cycle() {
     uint64_t since=0, manual=0, granted=0;
     int prior=-1;
     for (;;) {
+        const unsigned seen=pong_quiet_seen(PongQuietPanel); // before looking at anything
         if (PongTouch::shuttingDown()) return true;
         const int mode=get(Mode);
         if (mode!=prior) {
@@ -181,6 +186,10 @@ static bool cycle() {
         if (mode>=2 && !dark && get(Slider) && !get(Published))
             put(Published,pong_light_start(get(Applied))?1:-1);
         IOSleep(mode>=2?16:200);
+        // Lit and nothing under way: a key, a finger, a new brightness or a new mode rings. macOS turning its display off does not,
+        // that is noticed up to 84 ms later than before. With the panel dark or on its way the old pace stays.
+        if (mode>=2 && !dark && !asleep && !held && !input.deadline && get(Target)==get(Applied))
+            pong_quiet_nap(PongQuietPanel,seen,84);
     }
 }
 static void run(void *,wait_result_t) {
@@ -195,6 +204,7 @@ static void run(void *,wait_result_t) {
     thread_terminate(current_thread());
 }
 #include "PowerKey.h"
+#include "Pmic.h"
 
 static int launch(bool key) {
     if (PongTouch::shuttingDown()) return EBUSY;
@@ -210,8 +220,9 @@ static int launch(bool key) {
 }
 }
 static void pong_panel_contact() {
-    if (Panel::get(Panel::Mode)==3)
-        __atomic_add_fetch(&Panel::contacts,1u,__ATOMIC_RELEASE);
+    if (Panel::get(Panel::Mode)!=3) return;
+    __atomic_add_fetch(&Panel::contacts,1u,__ATOMIC_RELEASE);
+    pong_quiet_ring(PongQuietPanel);
 }
 static bool pong_panel_blank() { return Panel::blank(); }
 static void pong_panel_dark_contact() {
@@ -257,6 +268,7 @@ extern "C" int pong_panel_request(int i,int v) {
         } else return EINVAL;
     }
     put(Index(i),v);
+    pong_quiet_ring(PongQuietPanel);
     return 0;
 }
 extern "C" bool pong_panel_ui_target(unsigned value) {
@@ -265,6 +277,7 @@ extern "C" bool pong_panel_ui_target(unsigned value) {
     if (!pong_panel_dark() && !get(KeyBlank) && get(State)==2) {
         put(Target,int(value));
         inc(Calls);
+        pong_quiet_ring(PongQuietPanel);
     }
     return true;
 }

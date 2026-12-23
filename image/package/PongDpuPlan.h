@@ -10,7 +10,7 @@ constexpr unsigned Full=2412u<<16|1080, Half=1206u<<16|540;
 constexpr unsigned Page=4096, Block=2u<<20, Entries=512;
 // A frame of the sharp raster is 1080*4 bytes a row, 4352 as macOS allocates
 // it: 2412*4352 = 2563 pages. 12 MiB a slot also hold the longest row, 5120.
-constexpr unsigned Slots=6, SlotTables=6, SlotBytes=SlotTables*Block;
+constexpr unsigned Slots=8, SlotTables=6, SlotBytes=SlotTables*Block;
 constexpr unsigned GopBlocks=22, FirstSlot=4, Scratch=FirstSlot+Slots*SlotTables;
 constexpr unsigned Bytes=(Scratch+4)*Page;
 static_assert(!(Bytes%16384) && !(Gop%(2u<<20)) && !(Alias%Block) && Window+Slots*SlotBytes<=Alias);
@@ -33,6 +33,22 @@ constexpr unsigned CpuPage=16384, Mair0=0xff44;
 constexpr uint64_t ScanPte=(Pte & ~(3ull<<8)) | (2ull<<8);
 static_assert((ScanPte & 0xfff)==0xec3 && (Mair0 & 255)==0x44);
 constexpr uint64_t Asid=uint64_t(Sid)<<48;
+// UBWC 4.0, 32-bit pixels: a byte of flags for each tile of 16x4 pixels, then the tiles in rows of 4 lines.
+// Linux dpu_hw_sspp.c: tiles in plane 0, flags in plane 2, channels always in the order of RGBA.
+struct Packed {
+    unsigned bytes,pixels,pitch,flags; // all of it, where the tiles start, bytes in a line of pixels and in a row of flags
+    bool ok() const {
+        const unsigned w=1080/PongMode::zoom(), h=2412/PongMode::zoom();
+        return pitch>=(w+15)/16*64 && pitch<=5120 && !(pitch&255) && flags>=(w+15)/16 && flags<=1024 && !(flags&63) &&
+            pixels<=SlotBytes && !(pixels&(Page-1)) && pixels>=flags*((h+3)/4) &&
+            bytes<=SlotBytes-4*Page && bytes>=pixels+pitch*((h+3)/4*4);
+    }
+};
+constexpr unsigned Tiled=2u<<30, UnpackRgba=0x03010002, Bwc=1, PixelExt=1u<<31, Rgb40=1u<<30, FetchReset=0x87;
+// The decoder as pong's firmware leaves it: version 4.0, and level 2 and 3 swizzle, bank spread, highest bank bit 16 and
+// macrotiles, which is what the GPU writes (PongAdrenoCp.cpp, bank and the NC_MODE words).
+constexpr unsigned Decoder[][2]={{0x58,0x40000000},{0x144,0x103e},{0x150,2},{0x154,1}};
+constexpr unsigned BankBit=16-13;
 struct Route {
     unsigned group, bank, match;
     bool conflict, shared[Banks];
@@ -101,7 +117,8 @@ inline bool formatOK(unsigned fmt,unsigned unpack,unsigned op) {
     return (fmt==Bgrx || fmt==(Bgrx|0x100)) && unpack==Unpack && !(op&0x7fffffff);
 }
 inline bool pipeWord(unsigned off) {
-    if(off==0x14 || off==0x24 || off==0x30) return true;
+    constexpr unsigned words[]={0x14,0x1c,0x24,0x28,0x30,0x34,0x38,0x44,0x48,0x138};
+    for(unsigned at:words) if(off==at) return true;
     for(const auto &field:Scale) if(off==field.offset) return true;
     return false;
 }

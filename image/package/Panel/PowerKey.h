@@ -49,6 +49,11 @@ static bool tap(unsigned modifiers,unsigned key) {
     return releaseKey();
 }
 #include "VolumeKey.h"
+extern "C" int pong_rest; // PongCoreOff.c: kern.pong_rest
+// Nobody presses anything: every 48 ms, a press lasts longer. From its first sample to the release every 12 ms.
+static unsigned napMs(const Debounce &key) {
+    return (__atomic_load_n(&pong_rest,__ATOMIC_RELAXED)&2) && !key.raw && !key.pressed && volKeys.quiet()?48:12;
+}
 static bool pollKey() {
     bool mapped=false, fromBlank=false;
     uint64_t downAt=0, simulated=0;
@@ -80,7 +85,7 @@ static bool pollKey() {
             put(VolMode,0);volKeys.mode=0;put(VolState,-1);
             IOLog("pong-vol: observer or HID stopped\n");
         }
-        if(!mode){IOSleep(12);continue;}
+        if(!mode){IOSleep(napMs(key));continue;}
         if (int ms=__atomic_exchange_n(fields+Press,0,__ATOMIC_ACQ_REL)) simulated=nowMs()+unsigned(ms);
         bool changed=key.edge((status&0x80) || nowMs()<simulated);
         if (key.armed) put(KeyState,key.pressed?2:1);
@@ -112,7 +117,7 @@ static bool pollKey() {
                 if (!tap(DisplaySleep,Power)) return false;
             }
         }
-        IOSleep(12);
+        IOSleep(nowMs()<simulated?12:napMs(key));
     }
 }
 static void keyWorker(void *,wait_result_t) {

@@ -8,6 +8,7 @@
 #include <kern/task.h>
 extern "C" bool pong_audio_authorized(void);
 extern "C" unsigned pong_audio_value(void);
+#include "PongIpcc.h"
 
 namespace Endpoint {
 unsigned awake=1,available,clients,opens,starts,stops,maps,epoch,playing,stopAt,origin;
@@ -38,6 +39,7 @@ static IOReturn power(void *,void *,UInt32 msg,IOService *,void *arg,vm_size_t){
     if(msg==kIOMessageSystemWillSleep || msg==kIOMessageSystemWillPowerOff ||
        msg==kIOMessageSystemWillRestart){
         PCM_SET(awake,0);
+        pong_ipcc_ring(PongIpccAdsp);
         IOLockLock(endpointLock);
         if(current)PCM_SET(data(current)->sleeping,1);
         IOLockUnlock(endpointLock);
@@ -138,6 +140,7 @@ public:
             if(grant){PCM_SET(playing,1);count(starts);}
         }else if(grant){PCM_SET(stopAt,PCM_GET(data(buffer)->put));PCM_SET(playing,0);count(stops);}
         IOLockUnlock(endpointLock);
+        if(grant)pong_ipcc_ring(PongIpccAdsp); // the worker sleeps while nothing plays
         return grant?kIOReturnSuccess:kIOReturnNotReady;
     }
 };

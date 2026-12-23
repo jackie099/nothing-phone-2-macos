@@ -32,6 +32,16 @@ inline bool zeros(const uint8_t *p, unsigned n) {
     for (unsigned i=0; i<n; ++i) if (p[i]) return false;
     return true;
 }
+// Batched writes (PongWriteIO.inc). First the whole run, before anything is built, then every final 32-byte request against
+// the part of the run that belongs to its slot: LUN 0, WRITE(10) with FUA and no other option, and nothing in the unused bytes.
+inline bool writeExtent(uint64_t lun,uint64_t lba,uint64_t count) {
+    return readRange(lun,lba,count) && inside(lba,count,dataFirst,dataEnd);
+}
+inline __attribute__((noinline)) bool batchWriteOK(const uint8_t *u,unsigned tag,uint64_t lba,uint64_t count) {
+    return u && tag<32 && writeExtent(0,lba,count) && u[0]==1 && u[1]==0x20 && !u[2] && u[3]==tag && zeros(u+4,8) &&
+           be(u+12)==count*sector && u[16]==0x2a && u[17]==8 && be(u+18)==lba && !u[22] &&
+           ((unsigned(u[23])<<8)|u[24])==count && zeros(u+25,7);
+}
 // Preflight before copying CDB. "online" is set only after a matching capacity reply.
 // The one non-LUN0 command: START STOP UNIT, POWER CONDITION = ACTIVE, to the UFS Device W-LUN (UPIU LUN 0xD0), no
 // data, before the capacity check. ABL leaves the device in UFS-PowerDown (bCurrentPowerMode 0x33, r20); Linux and

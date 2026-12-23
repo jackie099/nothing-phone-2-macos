@@ -215,8 +215,8 @@ static Stage run(unsigned step) {
 }
 
 // Read the existing display counters and XNU WindowServer exec/exit
-// observer. Leave a five-second window to claim a manual run. A change
-// of PID or loss of readiness restarts the settle interval.
+// observer. One second for a WindowServer that quits at once or for a
+// manual run; a change of PID or loss of readiness starts it again.
 static unsigned desktop() {
   int pid=0;
   uint64_t since=0;
@@ -232,8 +232,8 @@ static unsigned desktop() {
     } else if (pid!=current) {
       pid=current;
       since=nowMs();
-      note("pong-touch: NativeLegacyDisplay ready WindowServer=%d, auto in 5s, 1 manual or 0 hold\n",pid);
-    } else if (nowMs()-since>=5000 && advance(DesktopWait,Inspect)) {
+      note("pong-touch: NativeLegacyDisplay ready WindowServer=%d, auto in 1s, 1 manual or 0 hold\n",pid);
+    } else if (nowMs()-since>=1000 && advance(DesktopWait,Inspect)) {
       automatic=true;
       note("pong-touch: auto start WindowServer=%d step=1\n",pid);
       return Inspect;

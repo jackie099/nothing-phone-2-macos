@@ -11,6 +11,8 @@
 #include "core.h"
 #include "debug.h"
 #include <linux/mhi.h>
+#include "pci.h"
+#include "common.h"
 
 int pong_ath11k_pci_init(void);
 void pong_ath11k_pci_exit(void);
@@ -18,6 +20,7 @@ int mhi_init_hook(void);
 int nw_qrtr_mhi_register(void);
 void nw_qrtr_mhi_unregister(void);
 void nw_wifi_receive_pending(void);
+void nw_wifi_count_tick(void);
 
 struct nw_wifi_stats nw_wifi_stats;
 static int running;
@@ -88,7 +91,32 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
 extern unsigned nw_wifi_refilled;
 extern int nw_wifi_work_left(void);
 unsigned nw_wifi_peak_rx,nw_wifi_step_busy,nw_wifi_step_idle;
-unsigned nw_wifi_sweeps,nw_wifi_vector_pumps,nw_wifi_rx_path[3],nw_wifi_tx_path[3];
+unsigned nw_wifi_own_round, nw_wifi_full_waits;
+unsigned nw_wifi_break;     /* kern.pong_wifi=11, 12: stop the firmware, to test what happens then */
+static void break_firmware(void);
+unsigned nw_wifi_sweeps,nw_wifi_vector_pumps,nw_wifi_rx_path[4],nw_wifi_tx_path[4];
+/* A timer that has nothing to do unless frames arrive, and those wake the
+ * dispatcher: it runs when it is due and something else is, or after 100 ms. */
+extern const struct work_struct *nw_wifi_lazy;
+/* Vectors of the rings that hold an entry the driver has not taken. For the
+ * dispatcher's thread, outside lx_pump. The bus's event rings are not among
+ * them, nor are rings without an interrupt. */
+unsigned nw_wifi_waiting(void)
+{
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    if (!running || firmware_error || registered_hw || !hw) return 0;
+    struct ath11k *ar = hw->priv;
+    struct ath11k_base *ab = ar->ab;
+    unsigned bits = 0;
+    if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags)) return 0;
+    nw_wifi_lazy = &ab->mon_reap_timer.d.work;
+    for (int i = 0; i < HAL_SRNG_RING_ID_MAX; i++) {
+        const struct hal_srng *ring = &ab->hal.srng_list[i];
+        if (!ring->initialized || !ring->msi_addr || ring->ring_dir != HAL_SRNG_DIR_DST || !ring->u.dst_ring.hp_addr) continue;
+        if (READ_ONCE(*ring->u.dst_ring.hp_addr) != ring->u.dst_ring.tp) bits |= 1u << (ring->msi_data & 31);
+    }
+    return bits;
+}
 unsigned nw_wifi_queue_drops(void) { return nw_rx_dropped(); }
 int nw_wifi_step(void)
 {
@@ -98,7 +126,11 @@ int nw_wifi_step(void)
     unsigned refilled=nw_wifi_refilled;
     unsigned sweeps=nw_wifi_sweeps,vectors=nw_wifi_vector_pumps;
     if (firmware_error) return firmware_error;
+    /* The dispatcher's round. A wait of the station below runs lx_pump too,
+     * but there nobody empties the receive queue meanwhile. */
+    nw_wifi_own_round = 1;
     lx_pump();
+    nw_wifi_own_round = 0;
     if (firmware_error) return firmware_error;
     if (registered_hw && registered_hw == nw_wifi_hw()) {
         struct ath11k *ar = registered_hw->priv;
@@ -115,8 +147,10 @@ int nw_wifi_step(void)
     if(depth>nw_wifi_peak_rx)nw_wifi_peak_rx=depth;
     nw_wifi_receive_pending();
     nw_sta_run();
-    /* Exclude mixed IRQ + insurance rounds from the vector-only bin. */
-    int path = sweeps!=nw_wifi_sweeps ? 1 : vectors!=nw_wifi_vector_pumps ? 0 : 2;
+    if (nw_wifi_break) break_firmware();
+    nw_wifi_count_tick();
+    /* An interrupt, an interrupt and a look at everything, only the look. */
+    int path = vectors!=nw_wifi_vector_pumps ? sweeps!=nw_wifi_sweeps : sweeps!=nw_wifi_sweeps ? 2 : 3;
     nw_wifi_rx_path[path]+=nw_wifi_refilled-refilled;
     nw_wifi_tx_path[path]+=nw_wifi_data_acked+nw_wifi_data_unacked-completed;
     if (depth || nw_rx_backlog() || nw_wifi_work_left() || frames!=nw_wifi_stats.frames ||
@@ -141,8 +175,30 @@ void nw_wifi_rx_state(char *out, int n) { if (n > 0) snprintf(out, n, "RX frames
 void nw_wifi_ring_state(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k ring snapshot unavailable"); }
 void nw_wifi_tx_reasons(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k tx reason snapshot unavailable"); }
 
+/* As Linux: ten messages of a kind in five seconds, then how many were left
+ * out. `kind` is the message's own text. A message for each received frame is
+ * slower than the frame. Dispatcher only. */
+int nw_wifi_may_say(const void *kind)
+{
+    static struct { const void *kind; u64 since; unsigned said, left; } seen[16];
+    const u64 now = lx_now_ms();
+    unsigned at = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(seen); i++) {
+        if (seen[i].kind == kind) { at = i; break; }
+        if (seen[i].since < seen[at].since) at = i;
+    }
+    if (seen[at].kind != kind || now - seen[at].since >= 5000) {
+        const unsigned left = seen[at].left;
+        seen[at].kind = kind; seen[at].since = now; seen[at].said = seen[at].left = 0;
+        if (left) lx_log(4, "ath11k: %u messages like one before left out", left);
+    }
+    if (seen[at].said >= 10) { seen[at].left++; return 0; }
+    seen[at].said++;
+    return 1;
+}
 static void says(int level, const char *format, va_list args)
 {
+    if (!nw_wifi_may_say(format)) return;
     // Suppress Linux pointer/MAC dumps, including peer warnings on teardown.
     for (const char *p=format; *p; ++p) if (*p=='%' && p[1]=='p') return;
     char line[256]; vsnprintf(line, sizeof line, format, args);
@@ -171,4 +227,69 @@ unsigned nw_wifi_channel_list(unsigned *out, unsigned capacity)
   }
  }
  return n;
+}
+
+/* The management rate the driver has kept from the last association. It goes
+ * to the firmware again after each start of the interface. */
+static struct ath11k *radio(void) { struct ieee80211_hw *hw = nw_wifi_hw(); return hw ? hw->priv : NULL; }
+unsigned nw_wifi_mgmt_rate(void) { struct ath11k *ar = radio(); return ar ? ar->hw_rate_code : 0; }
+/* For kern.pong_wifi_ghost=2: the lowest rate of the other band. */
+void nw_wifi_stale_rate(int five)
+{
+    struct ath11k *ar = radio();
+    if (ar) ar->hw_rate_code = five ? ATH11K_HW_RATE_CODE(ATH11K_HW_RATE_CCK_LP_1M, 0, WMI_RATE_PREAMBLE_CCK)
+                                    : ATH11K_HW_RATE_CODE(ATH11K_HW_RATE_OFDM_6M, 0, WMI_RATE_PREAMBLE_OFDM);
+}
+static void break_firmware(void)
+{
+    const unsigned how = __atomic_exchange_n(&nw_wifi_break, 0u, __ATOMIC_ACQ_REL);
+    struct ath11k *ar = radio();
+    if (!ar || !test_bit(ATH11K_FLAG_REGISTERED, &ar->ab->dev_flags)) return;
+    lx_log(4, "wifi: test: the firmware is asked to stop, way %u", how);
+    int r = how == 1 ? ath11k_wmi_force_fw_hang_cmd(ar, ATH11K_WMI_FW_HANG_ASSERT_TYPE, ATH11K_WMI_FW_HANG_DELAY)
+                     : mhi_force_rddm_mode(ath11k_pci_priv(ar->ab)->mhi_ctrl);
+    lx_log(4, "wifi: test: result %d", r);
+}
+
+/* After the firmware has stopped it writes its memory into buffers that the
+ * bus driver gave it at the start (RDDM). Its own words are in there: which
+ * check failed, in which file. The worker asks for them before it takes the
+ * power away. Reads only, no Linux code runs any more: it could wait. */
+static struct mhi_controller *stopped_bus(void)
+{
+    struct ath11k *ar = firmware_error ? radio() : NULL;
+    struct mhi_controller *bus = ar ? ath11k_pci_priv(ar->ab)->mhi_ctrl : NULL;
+    return bus && bus->rddm_image && bus->bhie && bus->bhi ? bus : NULL;
+}
+/* 0 not yet, 1 complete, -1 there will be none */
+int nw_wifi_dump_ready(void)
+{
+    struct mhi_controller *bus = stopped_bus();
+    if (!bus) return -1;
+    const u32 v = *(volatile u32 *)((u8 *)bus->bhie + BHIE_RXVECSTATUS_OFFS);
+    if (v == ~0u) return -1;
+    const u32 status = v >> BHIE_RXVECSTATUS_STATUS_SHFT;
+    return status == BHIE_RXVECSTATUS_STATUS_XFER_COMPL ? 1 : status == BHIE_RXVECSTATUS_STATUS_ERROR ? -1 : 0;
+}
+#include "Words.inc"
+void nw_wifi_dump_words(void)
+{
+    struct mhi_controller *bus = stopped_bus();
+    if (!bus) return;
+    volatile u32 *bhi = bus->bhi;
+    lx_log(3, "firmware stop: error code %x, details %x %x %x", bhi[BHI_ERRCODE / 4], bhi[BHI_ERRDBG1 / 4], bhi[BHI_ERRDBG2 / 4], bhi[BHI_ERRDBG3 / 4]);
+    if (nw_wifi_dump_ready() != 1) { lx_log(3, "firmware stop: no dump"); return; }
+    unsigned said = 0;
+    static u8 part[4096 + 128];   /* the buffers are not cached: no byte by byte look at them */
+    /* The last buffer is the list of the others. */
+    for (u32 i = 0; i + 1 < bus->rddm_image->entries; i++) {
+        const struct mhi_buf *b = &bus->rddm_image->mhi_buf[i];
+        for (size_t at = 0; at < b->len; at += 4096) {
+            const size_t n = min_t(size_t, sizeof part, b->len - at);
+            memcpy(part, (const u8 *)b->buf + at, n);
+            said = firmware_words(part, n, 4096, said);
+        }
+    }
+    memset(part, 0, sizeof part);
+    lx_log(3, "firmware stop: %u sentences in %u kB", said, (unsigned)(bus->rddm_size / 1024));
 }

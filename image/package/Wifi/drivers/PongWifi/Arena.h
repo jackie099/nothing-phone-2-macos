@@ -17,22 +17,25 @@ uint64_t entry(unsigned i) {
 }
 bool isolation() {
  if(!smmu.open(0x15000000,0x100000)||!survey(true))return fail("SMMU survey refused");
- if(IOMapper::gSystem||PAGE_SIZE!=CpuPage||!allocateArena())return fail("DMA arena unavailable");
- tables=buffer(TableBytes,&tablePa);msiPage=buffer(CpuPage,&msiPa);
- if(!tables||!msiPage)return fail("SMMU table/MSI allocation");
- for(unsigned i=0;i<Pages;i++) {
-  IOByteCount span=0;
-  auto pa=arena->getPhysicalSegment(i*CpuPage,&span,kIOMemoryMapperNone);
-  if(!pa||(pa&(CpuPage-1))||span<CpuPage||pa>(1ull<<36)-CpuPage||!pmap_valid_page(ppnum_t(pa>>14)))
-   return fail("DMA outside managed 36-bit RAM");
-  physical[i]=pa;
+ if(!dmaOwned){
+  if(IOMapper::gSystem||PAGE_SIZE!=CpuPage||!allocateArena())return fail("DMA arena unavailable");
+  tables=buffer(TableBytes,&tablePa);msiPage=buffer(CpuPage,&msiPa);
+  if(!tables||!msiPage)return fail("SMMU table/MSI allocation");
+  for(unsigned i=0;i<Pages;i++) {
+   IOByteCount span=0;
+   auto pa=arena->getPhysicalSegment(i*CpuPage,&span,kIOMemoryMapperNone);
+   if(!pa||(pa&(CpuPage-1))||span<CpuPage||pa>(1ull<<36)-CpuPage||!pmap_valid_page(ppnum_t(pa>>14)))
+    return fail("DMA outside managed 36-bit RAM");
+   physical[i]=pa;
+  }
+  clean(arenaVa,ArenaBytes);
+  for(auto pa:physical)pmap_set_cache_attributes(ppnum_t(pa>>14),VM_WIMG_WCOMB);
+  for(auto pa:physical)if((pmap_cache_attributes(ppnum_t(pa>>14))&VM_WIMG_MASK)!=VM_WIMG_WCOMB)
+   return fail("16K WC cache policy");
  }
- clean(arenaVa,ArenaBytes);
- for(auto pa:physical)pmap_set_cache_attributes(ppnum_t(pa>>14),VM_WIMG_WCOMB);
- for(auto pa:physical)if((pmap_cache_attributes(ppnum_t(pa>>14))&VM_WIMG_MASK)!=VM_WIMG_WCOMB)
-  return fail("16K WC cache policy");
  auto pt=static_cast<uint64_t *>(tables->getBytesNoCopy());
- for(unsigned i=0;i<TableBytes/8;i++)pt[i]=entry(i);
+ // A restart uses the same memory and finds the tables as they were.
+ if(!dmaOwned)for(unsigned i=0;i<TableBytes/8;i++)pt[i]=entry(i);
  clean(pt,TableBytes);
  for(unsigned i=0;i<TableBytes/8;i++)if(pt[i]!=entry(i))return fail("table readback");
  if(!install())return fail("SMMU installation");

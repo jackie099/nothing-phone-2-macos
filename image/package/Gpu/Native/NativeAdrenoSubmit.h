@@ -383,7 +383,8 @@ public:
      * (NEVER advances past an active job before release(*job) + acquireImportedScoped() finished). */
     bool softwareFenceStatus(uint32_t *submitted,uint32_t *global_retired,uint32_t ring_retired[2]) const;
     bool bothRingsFencesLockFree(uint32_t *r0_sub,uint32_t *r0_hw,uint32_t *r1_sub,uint32_t *r1_hw) const;
-    NativeAdrenoVm *pongActiveVm() const {return table_mode_==1?table_vm_:nullptr;}
+    /* The VM whose table the GPU runs now: the CPU's last switch, or the VM of the oldest job that has not finished. */
+    NativeAdrenoVm *pongActiveVm();
     uint32_t pongError(unsigned i) const {return pongErrors_[i%5];}
     uint32_t recoveryEpoch() const {return recovery_epoch_;}
     bool preemptDead() const {return preempt_dead_;}

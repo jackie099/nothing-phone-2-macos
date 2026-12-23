@@ -78,6 +78,7 @@ struct Guard {
 struct View {
  bool on,stopped,up,scanning,powerEvent,resume,disconnect,scan,afterLeave;
  bool queued,started,modern,client;
+ bool away; // the radio is being started again (Restart.h)
  unsigned result,connection,rows,generation,channelCount;
  uint64_t captured,submitted;
  uint16_t channels[128];
@@ -117,7 +118,7 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
   if(n<12 || word(p+8)>1)return EINVAL;
   v.on=word(p+8)!=0;
   note(v.on?AirPowerOn:AirPowerOff);
-  if(!v.on){
+  if(!v.on && !v.away){
    // An idle power cycle suspends discovery. Only a real peer or
    // pending association needs teardown. Latch even a sub-tick cycle.
    unsigned pnow=counter(&phase);
@@ -141,6 +142,7 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(type==Clear || type==Abort){*cursor=0;if(type==Abort)v.scan=false;return 0;}
  if(type==Cleanup)return 0;
  if(!v.on)return ENETDOWN;
+ if(v.away)return EBUSY;
  if(type==Scan || type==Multiple){
   unsigned off=type==Scan?0x34:0x200;
   if(n<off+4)return EINVAL;

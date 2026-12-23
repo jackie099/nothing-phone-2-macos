@@ -9,6 +9,7 @@ extern "C" int pong_hid_submit(const uint8_t *, unsigned);
 static void pong_panel_contact();
 extern "C" void pong_ltpo_touch(void); // PongLtpo.h, never waits
 extern "C" uint64_t pong_gpu_touch_at; // PongGpuFreq.inc
+extern "C" void pong_cpufreq_touch(void); // PongCpuFreq.c, never waits
 static bool pong_panel_blank();
 static void pong_panel_dark_contact();
 // WindowServer spends about 7 ms of its main thread on every direct-touch
@@ -84,6 +85,7 @@ struct Sender {
     if (current.count) {
       pong_ltpo_touch(); // the panel is back at 120 Hz before macOS has drawn
       __atomic_store_n(&pong_gpu_touch_at, mach_absolute_time(), __ATOMIC_RELAXED);
+      pong_cpufreq_touch(); // reads the time just stored
     }
     if (!ignoring && pong_panel_blank()) {
       ignored = ids(previous); // a finger that stays down is not a new contact

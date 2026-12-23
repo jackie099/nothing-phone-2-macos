@@ -122,6 +122,7 @@ static bool play(){
     unsigned lastSignal=0,checkAt=0,missed=0;
     save(switched,0);
     while(true){
+        const Look look;
         if(!poll()||!playbackOK())return false;
         unsigned last=load(done);
         if(!enabled && last){
@@ -167,7 +168,9 @@ static bool play(){
         if(!batteryTick())return issue(52);
         // Per-completion stall guard is independent of this rolling bound.
         deadline=ms()+1000;
-        IOSleep(2);
+        // The DSP rings when it is through with a period, every 40 ms, and four of them are under way. The limit is for everything
+        // that does not ring, and for a client that stops or goes away.
+        look.rest(2,Mic::waiting?2:Mic::hot()?10:20);
     }
 }
 }

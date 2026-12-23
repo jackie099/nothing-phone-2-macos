@@ -72,6 +72,34 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
 SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_climb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 1, sysctl_pong_dpu_stats, "A", "Automatic zero-copy climb, display sleep hold and last refusal");
 
+// The GPU driver asks for the first one from WindowServer, hence readable by all.
+extern int pong_ubwc(int);
+extern int pong_ubwc_format(char *, size_t);
+static int sysctl_pong_ubwc SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    int value = pong_ubwc(-1);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    if (value < 0) return EINVAL;
+    return pong_ubwc(value);
+}
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_dpu_ubwc_scanout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_ubwc, "I", "Compressed front buffers: 0 off, 2 WindowServer");
+static int sysctl_pong_ubwc_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char line[256];
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(line));
+    int n = pong_ubwc_format(line,sizeof(line));
+    if (n < 0 || (size_t)n >= sizeof(line)) return EOVERFLOW;
+    return SYSCTL_OUT(req, line, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_ubwc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_ubwc_stats, "A", "Pong compressed front buffer counters");
+
 /* pong-door begin: DEV images made with pong-loop --door only. loop.py adds this and takes it out again; --full refuses it.
  *
  * kern.pong_door lets root put code into a fixed arena inside this kernel's text and lead single functions of our drivers

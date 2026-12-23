@@ -106,8 +106,9 @@ static PongAdrenoHfiStatus pollMessage(int raw,PongAdrenoHfi *h,uint32_t *payloa
             *error=packet[2];
             /* A negative blocking vote ACK still completes this transaction.
              * Leave the ring usable for exactly the worker's boot fallback.
+             * The same for FEATURE_CTRL: a refused feature is just not there.
              * Cold-start callers still poison the session on failure. */
-            if((h->pending_header&0xfffffu)==0x41eu) {
+            if((h->pending_header&0xfffffu)==0x41eu || (h->pending_header&0xfffffu)==0x40bu) {
                 v[10]=(read+padded)&(WORDS-1);publish();
                 h->pending_header=0;
                 return PongAdrenoHfiFirmwareError;

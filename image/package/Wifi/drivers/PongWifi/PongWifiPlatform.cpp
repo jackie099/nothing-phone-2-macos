@@ -17,6 +17,7 @@
 #include <sys/errno.h>
 #include "PongWifiInputs.h"
 extern "C" {
+void bt_ring(void);
 boolean_t pmap_valid_page(ppnum_t);
 void pmap_set_cache_attributes(ppnum_t,unsigned int);
 unsigned int pmap_cache_attributes(ppnum_t);
@@ -45,6 +46,7 @@ void traceState(unsigned value) {
 }
 void state(unsigned value) {
  __atomic_store_n(&phase,value,__ATOMIC_RELEASE);
+ bt_ring(); // the Bluetooth thread stops with Wi-Fi
  traceState(value);
 }
 bool desktopReady(){return pong_gpu_state()==5&&pong_touch_state()==208;}
@@ -61,6 +63,7 @@ constexpr size_t ArenaBytes=64*1024*1024, TableBytes=144*1024;
 struct Window {
  IOMemoryMap *map=nullptr; volatile uint8_t *v=nullptr; size_t n=0;
  bool open(uint64_t pa,size_t bytes) {
+  if(v)return true; // a restart, Restart.h: every window keeps its place
   auto m=IODeviceMemory::withRange(pa,bytes); if(!m)return false;
   map=m->map(kIOMapAnywhere|kIOMapInhibitCache);m->release();
   n=bytes;v=map?reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()):nullptr;return v;
@@ -75,7 +78,7 @@ uint8_t *arenaVa; uint64_t tablePa,msiPa; uint64_t cbOffset;
 unsigned pcieCap,msiCap; volatile uint32_t wake; bool dmaOwned,hostMmioReady;
 uint64_t initDeadline;
 uint64_t now() {uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000000;}
-void log(int level,const char *s) {if(!quietBoot&&level<7)IOLog("PongWifi[%d]: %s\n",level,s);}
+void log(int level,const char *s) {if(level<(quietBoot?5:7))IOLog("PongWifi[%d]: %s\n",level,s);}
 bool fail(const char *s) {IOLog("PongWifi: failed %s\n",s);return false;}
 void clean(void *p,size_t n) {uintptr_t a=reinterpret_cast<uintptr_t>(p)&~uintptr_t(63),e=reinterpret_cast<uintptr_t>(p)+n;for(;a<e;a+=64)__asm__ volatile("dc civac,%0"::"r"(a):"memory");__asm__ volatile("dsb sy":::"memory");}
 bool wait(Window &w,size_t o,uint32_t mask,uint32_t value,unsigned ms) {uint64_t end=now()+ms;do {if((w.r(o)&mask)==value)return true;IOSleep(1);}while(now()<end);return false;}
@@ -100,7 +103,9 @@ void enableWlan() {
 }
 void reset(uint32_t off) {gcc.w(off,gcc.r(off)|1);IODelay(1000);gcc.w(off,gcc.r(off)&~1u);IODelay(1000);}
 #include "Power.h"
+extern bool linkRests;
 bool coldLink() {
+ linkRests=false; // both ends come out of reset without it
  if(!gcc.open(0x100000,0xa0000)||!tlmm.open(0xf150000,0x80000))return false;
  // REC leaves PCIe0 suspended. Only GCC/TLMM are accessible at this point:
  // even an LTSSM read from PARF can cause a NoC fault while GDSC/AHB is off.
@@ -317,8 +322,9 @@ void dmaFree(size_t,void *p,uint64_t) {uintptr_t off=reinterpret_cast<uintptr_t>
 uint64_t dmaMap(void *p,size_t n,int) {uintptr_t off=reinterpret_cast<uintptr_t>(p)-reinterpret_cast<uintptr_t>(arenaVa);return off<ArenaBytes&&n<=ArenaBytes-off?DmaBase+off:0;}
 void dmaSync(uint64_t bus,size_t n,int) {if(bus<DmaBase||bus-(DmaBase)>=ArenaBytes||n>ArenaBytes-(bus-(DmaBase)))return;__asm__ volatile("dsb sy":::"memory");}
 
-void *alloc(size_t n) {if(n>SIZE_MAX-16)return nullptr;auto p=static_cast<uint8_t *>(IOMallocData(n+16));if(!p)return nullptr;*reinterpret_cast<size_t *>(p)=n+16;return p+16;}
-void freeHeap(void *p) {if(p){auto b=static_cast<uint8_t *>(p)-16;IOFreeData(b,*reinterpret_cast<size_t *>(b));}}
+size_t heapBytes;
+void *alloc(size_t n) {if(n>SIZE_MAX-16)return nullptr;auto p=static_cast<uint8_t *>(IOMallocData(n+16));if(!p)return nullptr;*reinterpret_cast<size_t *>(p)=n+16;heapBytes+=n+16;return p+16;}
+void freeHeap(void *p) {if(p){auto b=static_cast<uint8_t *>(p)-16;const size_t n=*reinterpret_cast<size_t *>(b);heapBytes-=n;IOFreeData(b,n);}}
 [[noreturn]] void finish(bool failed);
 void halt(){finish(true);}
 void poll() {
@@ -361,6 +367,7 @@ void waitWorker(unsigned ms) {
  thread_block(THREAD_CONTINUE_NULL);
 }
 #include "Msi.h"
+#include "LinkRest.h"
 #include "Worker.h"
 extern "C" unsigned PongWifiVectors(void){
  uint64_t start=__atomic_exchange_n(&irqAt,0ull,__ATOMIC_ACQ_REL);
@@ -370,11 +377,30 @@ extern "C" unsigned PongWifiVectors(void){
   if(us>peakUs)peakUs=us;
   if(us>=2000)++late;
  }
+ const unsigned bits=__atomic_exchange_n(&pendingVectors,0u,__ATOMIC_ACQ_REL);
+ naps.vectors(bits);
  uint64_t t=now();
- if(t>=nextCheck){capture(nullptr);nextCheck=t+insuranceMs();}
- return __atomic_exchange_n(&pendingVectors,0u,__ATOMIC_ACQ_REL);
+ if(t<nextCheck)return bits;
+ // What the bridge holds and no interrupt has told does not count as told.
+ capture(nullptr);nextCheck=t+insuranceMs();
+ return bits|__atomic_exchange_n(&pendingVectors,0u,__ATOMIC_ACQ_REL);
 }
 extern "C" void pong_wifi_kick(void){signalWorker();}
-extern "C" unsigned PongWifiPollMs(void){return insuranceMs();}
+extern "C" unsigned PongWifiPollMs(void){return naps.fullLook()?0:insuranceMs();}
+extern "C" int pong_wifi_irq_allow(int value){
+ if(value<0)return int(counter(&naps.allowed));
+ naps.allow(value!=0);
+ if(value)__atomic_store_n(&idleAgain,1u,__ATOMIC_RELEASE);
+ signalWorker();
+ return 0;
+}
+extern "C" void pong_wifi_irq_text(char *text,unsigned size){
+ const Idle &i=naps;
+ snprintf(text,size,"allowed=%u %s rests=%u polls=%u early=%u came=%u lost=%u lostVectors=%x late=%u ignored=%x MSI=%u "
+  "vector/both/sweep/none rx=%u/%u/%u/%u tx=%u/%u/%u/%u",i.allowed,counter(&phase)!=15?"off":i.trusted(now())?"sleeps":"polls",
+  i.rests,i.polls,i.early,i.came,i.lost,i.lostBits,i.late,i.ignored,__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED),
+  nw_wifi_rx_path[0],nw_wifi_rx_path[1],nw_wifi_rx_path[2],nw_wifi_rx_path[3],
+  nw_wifi_tx_path[0],nw_wifi_tx_path[1],nw_wifi_tx_path[2],nw_wifi_tx_path[3]);
+}
 
 #include "BtWorker.h"

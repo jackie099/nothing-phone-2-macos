@@ -14,9 +14,25 @@ volatile uint32_t *landing;
 uint64_t nextCheck,irqAt,hotUntil;
 unsigned dispatches,late,peakUs;
 unsigned counter(const unsigned *p);
+#include "Idle.h"
+Idle naps;
+unsigned idleAllowed,idleAgain;
+namespace Air {extern bool background;}
+extern "C" unsigned nw_wifi_waiting(void),nw_wifi_next_due(unsigned);
+unsigned oldRhythm(){return now()<hotUntil?2:10;}
+bool idling(){return counter(&phase)==15&&!initDeadline&&!Air::background;}
+// Between two looks at everything: all rings, whatever their interrupts say, and the bridge's own status.
 unsigned insuranceMs(){
  if(initDeadline)return 1;
- return counter(&phase)==15?(now()<hotUntil?2:10):50;
+ if(counter(&phase)!=15)return 50;
+ // While it sleeps, Idle::rest() asks for these looks itself, once it has seen that no ring holds anything unannounced.
+ return idling()&&naps.trusted(now())?3*unsigned(Idle::Rest):oldRhythm();
+}
+// The end of a round on a live link: how long to sleep. 0 is once more.
+unsigned idleMs(){
+ if(!idling()){naps.leave();return insuranceMs();}
+ if(__atomic_exchange_n(&idleAgain,0u,__ATOMIC_ACQ_REL))naps.again();
+ return naps.rest(now(),counter(&naps.allowed)?nw_wifi_waiting():0,oldRhythm(),nw_wifi_next_due(Idle::Rest));
 }
 unsigned counter(const unsigned *p){return __atomic_load_n(p,__ATOMIC_RELAXED);}
 void capture(Line *line) {
@@ -47,6 +63,7 @@ void capture(Line *line) {
 }
 void irq(void *context){capture(static_cast<Line *>(context));}
 void registerLine(Line &line) {
+ if(line.attached){line.empty=0;armcpu_spi_mask(line.id,false);return;}
  uint32_t ctl=0;uint64_t affinity=0;
  int r=armcpu_spi_attach(line.id,false,irq,&line,&ctl,&affinity);
  line.attached=!r;

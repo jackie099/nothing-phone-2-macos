@@ -11,15 +11,18 @@ extern "C" int pong_metal_pid;
 namespace PongSnap {
 using namespace PongMode;
 constexpr unsigned Header = 160, TimeoutMs = 3000;
+constexpr size_t PackedBytes = 10665984; // 1080x2412 with its flags, in whole 16 KiB pages
 struct Packet {
     char header[Header];
-    uint32_t pixels[PanelH * PanelW];
+    uint32_t pixels[PackedBytes / 4];
 };
 // Every tool reads the small picture, one pixel per point. In the sharp
 // raster it is the 2x2 average, and a larger read gets the whole frame.
-constexpr size_t Small = Header + (PanelH / 2) * (PanelW / 2) * 4, Whole = sizeof(Packet);
-static_assert(Small == 2605120 && Whole == 10420000);
-static inline size_t room() { return zoom() == 1 ? Whole : Small; }
+constexpr size_t Small = Header + (PanelH / 2) * (PanelW / 2) * 4, Whole = Header + PanelH * PanelW * 4;
+// A compressed front buffer goes out as it is, to a reader that asks for exactly this size.
+constexpr size_t Raw = sizeof(Packet);
+static_assert(Small == 2605120 && Whole == 10420000 && Raw == 10666144);
+static inline size_t room() { return zoom() == 1 ? Raw : Small; }
 
 // Only a root read can reserve the slot. One lazily allocated wired buffer
 // stays preallocated for the life of the kernel. No VA from a surface or
@@ -30,7 +33,8 @@ static unsigned state;
 static Packet *packet;
 static unsigned generation, start, row, capturedFrame;
 static int capturedPid;
-static bool fromGop, whole;
+static bool fromGop, whole, packed;
+static struct { unsigned bytes, pixels, pitch, flags; } layout;
 static inline unsigned load() { return __atomic_load_n(&state, __ATOMIC_ACQUIRE); }
 static inline void set(unsigned s) { __atomic_store_n(&state, s, __ATOMIC_RELEASE); }
 static inline bool change(unsigned old, unsigned next) {
@@ -103,6 +107,7 @@ struct Presented {
     // Any newer presentation supersedes all partial results.
     Result strip(const volatile void *base, uint64_t pa, uint64_t bytes) {
         if (!threadOK()) return {EBUSY, "context"};
+        if (packed) return {EIO, "linear"};
         if (!pid || pid != currentWS()) return {ECANCELED, "session"};
         if (!base || pa != 0xb8000000ULL || bytes > 0x2b00000 || (uintptr_t(base) | pitch) & 7 ||
             pitch < PanelW * 4 || pitch > bytes / PanelH || pitch * PanelH != bytes ||
@@ -232,6 +237,18 @@ static bool encode() {
         for (unsigned b = 0; b < 8; ++b) c = (c >> 1) ^ ((c & 1) ? 0xedb88320U : 0);
         table[i] = c;
     }
+    if (packed) {
+        const auto *p = reinterpret_cast<const uint8_t *>(packet->pixels);
+        uint32_t crc = ~0U;
+        for (unsigned i = 0; i < layout.bytes; ++i) crc = table[(crc ^ p[i]) & 255] ^ (crc >> 8);
+        const int n = snprintf(packet->header, Header, "PFBC 1080x2412 UBWC4 bytes=%u pixels=%u pitch=%u flags=%u gen=%u frame=%u pid=%d ms=%u crc=%08x",
+            layout.bytes, layout.pixels, layout.pitch, layout.flags, generation, capturedFrame, capturedPid,
+            pong_display_now_ms() - start, ~crc);
+        if (n <= 0 || unsigned(n) >= Header) return false;
+        memset(packet->header + n, ' ', Header - n);
+        packet->header[Header - 1] = '\n';
+        return true;
+    }
     if (zoom() == 1 && !whole) halve();
     const unsigned z = whole ? 1 : 2, w = PanelW / z, h = PanelH / z;
     uint32_t raw = ~0U, panel = ~0U;
@@ -256,7 +273,7 @@ static bool encode() {
     return true;
 }
 static Result take(const void **data, size_t size) {
-    if (size != Header && size != Small && (size != Whole || zoom() != 1)) return {EINVAL, nullptr};
+    if (size != Header && size != Small && ((size != Whole && size != Raw) || zoom() != 1)) return {EINVAL, nullptr};
     if (!threadOK()) return {EBUSY, nullptr};
     if (!change(Free, Reader)) return {EBUSY, "busy"};
     if (!packet) packet = static_cast<Packet *>(IOMallocData(room()));
@@ -264,6 +281,7 @@ static Result take(const void **data, size_t size) {
     ++generation;
     row = 0;
     whole = size == Whole;
+    packed = size == Raw;
     start = pong_display_now_ms();
     set(Armed);
     // Give an arriving presentation first chance. Otherwise service the

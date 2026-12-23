@@ -34,6 +34,7 @@
 #include "Dwc3Registers.h"
 #include "PongNet.h"
 #include "Ncm16.h"
+#include "../Adsp/PongUsbIrq.h"
 
 namespace PongTouch {
 static void bootWorker();
@@ -170,6 +171,7 @@ static void netDown() {
   inSize = Ncm16::kBlock;
   __atomic_store_n(&PongNet::net.notified, 0u, __ATOMIC_RELAXED);
   PongNet::change(PongNet::kSpeed, 0);
+  pong_usbnet_ring();
 }
 enum Stage { Setup, Data, WaitStatus, Status, Restart };
 static Stage stage;
@@ -282,6 +284,15 @@ static bool ringSample() {
     if (attempt < 14) IODelay(4);
   }
   ++ringMisses;
+  return false;
+}
+// One sample gives up after about 60 us. While the system starts, a writer can hold the log's lock for longer than that, and one unlucky
+// moment must not cost this boot its console: ask again for up to two seconds.
+static bool ringWait() {
+  for (unsigned i = 0; i < 2000; ++i) {
+    if (ringSample()) return true;
+    IOSleep(1);
+  }
   return false;
 }
 static void ringStats() {
@@ -704,6 +715,7 @@ static void controlComplete(unsigned ep, unsigned residual, unsigned status) {
         notifyStep = 1;
         __atomic_store_n(&PongNet::net.notified, 0u, __ATOMIC_RELAXED);
         PongNet::change(PongNet::kSpeed, netRate());
+        pong_usbnet_ring();
       } else {
         core.w(DWC3_DALEPENA, core.r(DWC3_DALEPENA) & ~kData);
         netDown();
@@ -794,6 +806,7 @@ static void epEvent(uint32_t event) {
       __atomic_fetch_add(&PongNet::net.badBlocks, 1u, __ATOMIC_RELAXED);
       PongNet::add(PongNet::net.rxErrors);
     }
+    pong_usbnet_frame();
   } else if (ep < 2) controlComplete(ep, residual, status);
   else if (ep == 2 && configured && dtr && !disabling && action != SetInterface && action != ClearHalt) {
     if (!sessionValid()) { fail("session override lost on RX"); return; }
@@ -818,10 +831,12 @@ static void deviceEvent(uint32_t event) {
     default: fail("unexpected device event"); break;
   }
 }
-static void events() {
+static bool events() {
   unsigned n = core.r(DWC3_GEVNTCOUNT(0)) & 0xffff;
-  if ((n & 3) || n >= kEventBytes) { fail("invalid or full event ring"); return; }
-  if (!n || !faultsClear(smmuBank)) return;
+  if ((n & 3) || n >= kEventBytes) { fail("invalid or full event ring"); return false; }
+  if (!n) return false;
+  pong_usbirq_event();
+  if (!faultsClear(smmuBank)) return true;
   dmaInvalidate(kEvents, kEventBytes);
   for (unsigned done = 0; done < n && !failed; done += 4) {
     uint32_t event = dmaRead32(kEvents + eventOffset);
@@ -832,10 +847,12 @@ static void events() {
     if (!failed) progress();
   }
   core.w(DWC3_GEVNTCOUNT(0), n); // Discard the rest of this batch on fatal.
+  return true;
 }
 
 // One pending cursor, including any overwrite notice or requested rewind.
 // Even on replay, only a verified completion changes ringSent.
+static bool again; // The log was busy. Nobody rings for that, so look again soon.
 static void console() {
   if (failed || !configured || !dtr || disabling || stage != Setup) return;
   if (transfers[2].owner == Idle && !transfer(2, kRxTrb, kRxData, packet, DWC3_TRBCTL_NORMAL)) return;
@@ -845,7 +862,9 @@ static void console() {
     transfer(3,kTxTrb,kTxData,n,DWC3_TRBCTL_NORMAL);
     return;
   }
-  if (!ringSample()) return;
+  // The next line in the log rings from here on, and this sample sees all before it.
+  if (pong_usbirq_sleeps()) pong_ramlog_want();
+  if (!ringSample()) { again = true; return; }
   const unsigned copy = ringIndex;
   uint64_t oldest = ringWritten - ringUsed;
   uint64_t first = replayRequested || ringSent < oldest ? oldest : ringSent;
@@ -867,7 +886,7 @@ static void console() {
   }
   if (!(length % packet)) { --length; --end; }
   __asm__ volatile("dmb oshld" ::: "memory");
-  if (!ringSample() || copy != ringIndex || first < ringWritten - ringUsed) return; // Overwritten while copying. Retry.
+  if (!ringSample() || copy != ringIndex || first < ringWritten - ringUsed) { again = true; return; } // Overwritten while copying. Retry.
   pendingEnd = end;
   replayRequested = false;
   transfer(3, kTxTrb, kTxData, length, DWC3_TRBCTL_NORMAL);
@@ -891,6 +910,8 @@ static void network() {
   }
   if (transfers[kIn].owner != Idle) return;
   unsigned length = Ncm16::transmit(bytes(kNetTx), inSize, inLimit, packet, netSeq, sending);
+  if (!length && pong_usbirq_want_frames())
+    length = Ncm16::transmit(bytes(kNetTx), inSize, inLimit, packet, netSeq, sending);
   if (length && transfer(kIn, kNetTxTrb, kNetTx, length, DWC3_TRBCTL_NORMAL)) ++netSeq;
 }
 
@@ -1145,6 +1166,7 @@ static void writeDctl(unsigned bits) {
                                           DWC3_DCTL_RUN_STOP | DWC3_DCTL_CSFTRST)) | bits);
 }
 static void halt() {
+  pong_usbirq_close();
   netDown();
   if (sending.frames) { PongNet::add(PongNet::net.txErrors, sending.frames); sending = {}; }
   closeSession(); // A fatal link error may arrive without a DISCONNECT event.
@@ -1185,7 +1207,7 @@ static bool startDevice() {
 }
 static bool takeover() {
   if (!takeoverAllowed()) return false;
-  if (!ringSample()) { ringStats(); return refuse("RAM log unmapped or header unstable"); }
+  if (!ringWait()) { ringStats(); return refuse("RAM log unmapped or header unstable"); }
   if (!dmaBuffer || !takeSmmu(true)) return false;
   writeDctl(DWC3_DCTL_CSFTRST);
   if (!wait(DWC3_DCTL, DWC3_DCTL_CSFTRST, 0, 250)) return fail("device soft reset timeout");
@@ -1314,11 +1336,20 @@ static bool lateReplay(unsigned through, bool live = false) {
   return true;
 }
 
+// Until then the worker only polls: the start of the system is what this console is for.
+constexpr uint64_t kInterruptAfterMs = 20000;
+constexpr unsigned kPollMs = 2, kSleepMs = 50; // Our own deadlines are 100 ms and longer.
 static void pollDevice() {
   IOLog("PongUSB: CDC console up: waiting for the host (VID ffff PID 0128, 'Pong XNU console')\n");
   uint64_t checkAt = 0;
+  bool opened = false;
   while (!failed) {
+    const unsigned seen = pong_usbirq_seen(); // Before looking at anything: see PongBell.h.
     uint64_t now = nowMs();
+    if (!opened && now - dumpStart >= kInterruptAfterMs) {
+      opened = true;
+      pong_usbirq_open(core.p + DWC3_GEVNTSIZ(0) / 4, kEventBytes);
+    }
     for (unsigned ep = 0; ep < kEndpoints; ++ep) {
       if (transfers[ep].owner == Ending && now >= transfers[ep].deadline) {
         IOLog("PongUSB: END timeout ep=%u resource=%u\n", ep, transfers[ep].resource);
@@ -1334,7 +1365,8 @@ static void pollDevice() {
       checkAt = now + 100;
     }
     ringSample();
-    events();
+    again = false;
+    const bool found = events();
     if (failed) break;
     // Drain pending completions before deciding. RUN_STOP and even a bus
     // reset alone are insufficient evidence of enumeration.
@@ -1352,8 +1384,8 @@ static void pollDevice() {
       if (configured && dtr && sessionValid() && faultsClear(smmuBank) &&
           !(core.r(DWC3_DSTS) & (DWC3_DSTS_DEVCTRLHLT | (15u << 18)))) warmReset();
     }
-    if (now < touchFastUntil) IODelay(50);
-    else IOSleep(2);
+    if (now < touchFastUntil && !pong_usbirq_sleeps()) IODelay(50);
+    else pong_usbirq_rest(seen, found, kPollMs, again ? kPollMs : kSleepMs);
   }
   halt();
 }
@@ -1404,7 +1436,7 @@ static void worker(void *, wait_result_t) {
       if (!nxp) IOLog("PongUSB: NXP state unconfirmed, retaining firmware settings\n");
       // In the diagnostic boot reserve memory only. The buffer stays private,
       // pinned until reset. It is never bound to hardware in this mode.
-      bool ram = ringSample();
+      bool ram = ringWait();
       ringStats();
       bool buffer = controller && root && allocateDma();
       bool plan = buffer && takeSmmu(false);

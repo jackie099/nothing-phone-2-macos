@@ -110,8 +110,9 @@ template<class Read> bool provisioned(const char *args,uint8_t *buf,Read read) {
 
 // Run with the disk gate held. No trim, cache, or concurrent read-modify-write.
 // Any request failure latches the persistent device offline for writes.
+// `from` is where the transfer starts in the buffer, for a piece of a request.
 template<class Buffer,class Device>
-uint64_t transfer(Buffer *b,Device &d,uint8_t *page,bool write,uint64_t pos,uint64_t bytes) {
+uint64_t transfer(Buffer *b,Device &d,uint8_t *page,bool write,uint64_t pos,uint64_t bytes,uint64_t from=0) {
     if (!b || !page || !inside(pos,bytes,0,dataBytes)) return 0;
     uint64_t done=0;
     while (done<bytes) {
@@ -120,8 +121,32 @@ uint64_t transfer(Buffer *b,Device &d,uint8_t *page,bool write,uint64_t pos,uint
         if (take>bytes-done) take=unsigned(bytes-done);
         if ((!write || take!=sector) && !d.read(index,page)) break;
         if (write) {
-            if (b->readBytes(done,page+skip,take)!=take || !d.write(index,page)) break;
-        } else if (b->writeBytes(done,page+skip,take)!=take) break;
+            if (b->readBytes(from+done,page+skip,take)!=take || !d.write(index,page)) break;
+        } else if (b->writeBytes(from+done,page+skip,take)!=take) break;
+        done+=take;
+    }
+    return done;
+}
+
+// A write in runs of whole sectors (d.extent). A partial first or last sector keeps the read-modify-write above. Runs go out one
+// after the other in ascending order, each starts only when the one before is on the medium, and the first failure ends the request.
+template<class Buffer,class Device>
+uint64_t transferRuns(Buffer *b,Device &d,uint8_t *page,uint64_t pos,uint64_t bytes) {
+    if (!b || !page || !inside(pos,bytes,0,dataBytes)) return 0;
+    uint64_t done=0;
+    while (done<bytes) {
+        const uint64_t at=pos+done, skip=at%sector;
+        uint64_t take=bytes-done;
+        bool ok;
+        if (skip || take<sector) {
+            if (take>sector-skip) take=sector-skip;
+            ok=transfer(b,d,page,true,at,take,done)==take;
+        } else {
+            if (take>uint64_t(maxBlocks)*sector) take=uint64_t(maxBlocks)*sector;
+            take-=take%sector;
+            ok=d.extent(b,done,at/sector,unsigned(take/sector));
+        }
+        if (!ok) break;
         done+=take;
     }
     return done;

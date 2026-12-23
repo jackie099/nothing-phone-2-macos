@@ -27,6 +27,7 @@
 #include "SlpiPin.h"
 #include "SlpiLink.h"
 #include "SlpiRing.h"
+#include "../Adsp/PongIpcc.h"
 
 extern bool pong_usb_active(void);
 extern unsigned pong_gpu_state(void), pong_touch_state(void);
@@ -199,6 +200,7 @@ static int dev_write(dev_t dev,struct uio *u,int flag)
         lck_mtx_lock(&slpi_lock);
         if (!slpi_ring_put(&tx[m->f.channel],m->f.channel,m->data,m->f.length)) rc=ENOBUFS;
         lck_mtx_unlock(&slpi_lock);
+        pong_ipcc_ring(PongIpccSlpi);
     }
     kfree_data(m,sizeof *m);
     return rc;

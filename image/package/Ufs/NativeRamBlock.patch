@@ -65,12 +65,27 @@
      if (!online) return kIOReturnNotReady;
      // Write through: every changed page is on the medium, with its bitmap bit, before its write completed (PersistOverlay.h).
      if (!writeBack) return kIOReturnSuccess;
-@@ -444,7 +462,14 @@
+@@ -420,9 +438,14 @@
+     }
+   }
+   capacity = logical / 512;
++  // Before the digest of the seed: with persistent Data the seed is only the inactive fallback and its digest is not used,
++  // but hashing its 2 GiB on the boot processor takes 8 s of every start.
++  pong.probe();
+   SHA256_CTX context;
+   SHA256_Init(&context);
+-  if(isBig){
++  if(pong.scratch){
++    memory=nullptr;
++  }else if(isBig){
+     seedIdentity(big,context,[](SHA256_CTX &c){SHA256_Init(&c);},[](SHA256_CTX &c,const void *p,size_t n){SHA256_Update(&c,p,n);},
+                  [](SHA256_CTX &c,uint8_t *out){SHA256_Final(out,&c);},seedHash);
+     memory=nullptr;
+@@ -444,7 +467,13 @@
      native_ram_block_seed_released = static_cast<uint32_t>(bytes >> 12);
    }
    memcpy(native_ram_block_seed_sha256,seedHash,32);
 -  native_ram_block_bytes = logical;
-+  pong.probe();
 +  if (pong.scratch) {
 +    capacity=pmos::dataBytes/512;
 +    // The loader seed is only the inactive fallback. No digest claim for mutable Data.
@@ -81,7 +96,7 @@
    native_ram_block_sparse=(sparse.pages||isBig)?1:0;
    native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
    // The medium is memory or, with the persistent store, flash: neither seeks. IOMediaBSDClient answers DKIOCISSOLIDSTATE from this
-@@ -534,7 +559,10 @@
+@@ -534,7 +563,10 @@
      }
      IOLockUnlock(gate);return kIOReturnNotReady;
    }
@@ -93,7 +108,7 @@
      struct Operations {
        IOMemoryDescriptor *buffer;
        uint8_t *allocate(){return static_cast<uint8_t *>(IOMallocZero(4096));}
-@@ -654,6 +682,7 @@
+@@ -654,6 +686,7 @@
  
  void NativeRamBlock::free()
  {
@@ -101,7 +116,7 @@
    if (flushCall) { thread_call_cancel_wait(flushCall); thread_call_free(flushCall); flushCall = nullptr; }
    if (dirtyBits) { IOFree(dirtyBits, dirtyBytes); dirtyBits = nullptr; dirtyBytes = 0; overlay.dirty = nullptr; }
    if (overlayBits) { IOFree(overlayBits, persist::bitmapBlocks(sparse.bytes / 4096) * persist::kBlock); overlayBits = nullptr; }
-@@ -700,6 +729,7 @@
+@@ -700,6 +733,7 @@
    if (!iterator) return 0;
    bool selected = false;
    unsigned matches = 0;
@@ -109,7 +124,7 @@
    dev_t candidate = NODEV;
    char candidatePath[64] = {};
    uint64_t base=0,bytes=0;uint8_t hash[32]={};
-@@ -720,6 +750,8 @@
+@@ -720,6 +754,8 @@
        if (!ram) continue;
        ram->attachStore();
        if (!ram->seedInfo(&base,&bytes,hash)) continue;
@@ -118,7 +133,7 @@
        candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
        snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());
        selected = true;
-@@ -727,7 +759,10 @@
+@@ -727,7 +763,10 @@
      }
    }
    iterator->release();

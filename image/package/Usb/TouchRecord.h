@@ -16,6 +16,7 @@ static bool publish(const char *line, unsigned size) {
   memcpy(record+1,line,size);
   length=size+1;
   __atomic_store_n(&state,unsigned(Ready),__ATOMIC_RELEASE);
+  pong_usbirq_ring();
   return true;
 }
 static bool sent() { return __atomic_load_n(&state,__ATOMIC_ACQUIRE)==Sent; }

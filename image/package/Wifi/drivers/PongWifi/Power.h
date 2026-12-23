@@ -61,6 +61,14 @@ bool tx(unsigned addr,unsigned data,unsigned *response=nullptr) {
  return set(base+0x10,mask)&&(rsc.r(irqReg)&~bit)==(irq&~bit)&&set(irqReg,irq)&&staged;
 }
 struct Resource {unsigned addr,aux,len;};
+// Converter modes as the stock system leaves them (its PMIC registers, read under Android with the screen on and dark): these three choose
+// between full and saving operation themselves (6), all other rails of the radio stay in full operation (7). Full operation of the
+// three costs about 40 mW at rest.
+unsigned railMode(const char *name){
+ static const char *const own[]={"smpb10","smpb12","smpc1"};
+ for(unsigned i=0;i<3;i++)if(!strncmp(name,own[i],8))return 6;
+ return 7;
+}
 bool lookup(const char *key,unsigned type,Resource &res) {
  char name[8]={};
  if(strlcpy(name,key,sizeof name)>=sizeof name)return false;
@@ -108,7 +116,7 @@ bool supplies() {
   const unsigned target=inherited?mv:r.mv;
   if((!inherited&&!tx(a,r.mv))||!tx(a,0,&mv)||mv==~0u||(mv&8191)!=target)
    return fail("VRM setpoint before enable");
-  if(!tx(a+8,7)||!tx(a+4,1))return fail("VRM vote");
+  if(!tx(a+8,railMode(r.name))||!tx(a+4,1))return fail("VRM vote");
   IOSleep(2);
   if(!tx(a,0,&mv)||!tx(a+4,0,&en)||mv==~0u||en==~0u||!(en&1)||(mv&8191)!=target)
    return fail("VRM enable/voltage readback");

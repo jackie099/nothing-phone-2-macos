@@ -7,10 +7,15 @@
 extern int pong_ufs_format(char *,size_t);
 extern unsigned pong_ufs_depth(void);
 extern int pong_ufs_select(unsigned);
+extern unsigned pong_ufs_write(void);
+extern int pong_ufs_write_select(unsigned);
+extern int pong_ufs_wb_format(char *,size_t);
+extern int pong_ufs_wb(void);
+extern int pong_ufs_wb_set(int);
 static int sysctl_pong_ufs SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp,arg1,arg2)
     if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
-    char line[1536];
+    char line[2048];
     if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof(line));
     int n=pong_ufs_format(line,sizeof(line));
     if (n<0 || (size_t)n>=sizeof(line)) return EOVERFLOW;
@@ -25,7 +30,39 @@ static int sysctl_pong_ufs_depth SYSCTL_HANDLER_ARGS {
     if (v!=0 && v!=1 && v!=8 && v!=32) return EINVAL;
     return pong_ufs_select((unsigned)v);
 }
+static int sysctl_pong_ufs_write SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int v=(int)pong_ufs_write();
+    int rc=sysctl_handle_int(oidp,&v,0,req);
+    if (rc || !req->newptr) return rc;
+    return pong_ufs_write_select((unsigned)v);
+}
+static int sysctl_pong_ufs_wb SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp,arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char line[2048];
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof(line));
+    int n=pong_ufs_wb_format(line,sizeof(line));
+    if (n<0 || (size_t)n>=sizeof(line)) return EOVERFLOW;
+    return SYSCTL_OUT(req,line,(size_t)n+1);
+}
+static int sysctl_pong_ufs_wb_on SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int v=pong_ufs_wb();
+    int rc=sysctl_handle_int(oidp,&v,0,req);
+    if (rc || !req->newptr) return rc;
+    return pong_ufs_wb_set(v);
+}
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
             NULL,0,sysctl_pong_ufs,"A","Inherited UFS link and timing in nanoseconds");
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_depth,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
             NULL,0,sysctl_pong_ufs_depth,"I","0 legacy, 1 large reads, 8 or 32 read slots");
+SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_write,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
+            NULL,0,sysctl_pong_ufs_write,"I","0 one sector per write command, 1 to 8 large writes with that many commands at once");
+// Masked: it sends queries to the chip, so `sysctl -a` must not read it by the way.
+SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_wb,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_MASKED,
+            NULL,0,sysctl_pong_ufs_wb,"A","WriteBooster of the UFS chip, asked now");
+SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_wb_on,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
+            NULL,0,sysctl_pong_ufs_wb_on,"I","WriteBooster: 1 on, 0 off, reads -1 while the flags are as the boot firmware left them");

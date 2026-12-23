@@ -6,9 +6,11 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include "PongGovernor.h"
+#include "../Adsp/PongQuiet.h"
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
+#include <machine/machine_routines.h>
 #include <mach/mach_time.h>
 #include <kern/thread.h>
 #include <kern/task.h>
@@ -25,6 +27,7 @@ extern "C" const uint8_t PongAdrenoGmuFirmware[];
 extern "C" const size_t PongAdrenoGmuFirmwareBytes;
 extern "C" const uint8_t PongAdrenoZapMdt[];
 extern "C" const size_t PongAdrenoZapMdtBytes;
+extern "C" int get_preemption_level(void);
 namespace {
 struct Mapping {
     IOMemoryMap *keep = nullptr;
@@ -234,6 +237,8 @@ struct CxTrace {
     struct { const char *block; uint32_t at, value; bool delayed; } field[1+PongCxBranchCount];
     unsigned count;
 };
+static bool sleeps();          // PongGpuIfpc.inc: GX may be off now
+static uint64_t cx_missing;     // the last clock that was off: its register and what that said
 static bool cx_live(CxTrace *trace=nullptr)
 {
     if (failure() || !parents_ready || !clocks.ready) return false;
@@ -247,13 +252,23 @@ static bool cx_live(CxTrace *trace=nullptr)
         }
         const auto &b=PongCxBranches[i];
         const bool delayed=b.halt==PongHaltDelay;
+        if (!delayed && sleeps()) {
+            // With GX off nobody may want a clock that the hardware switches by itself (bit 1). Enabled (bit 0) is what counts then, as
+            // in Linux's clk_branch.
+            const uint32_t value=rd(b.window==PongClockGcc ? gcc : windows[PongGpuClock],b.offset);
+            if (failure()) return false;
+            if (!(value&0x80000000u) || (value&3)==3) continue;
+        }
         // ready includes the 10 us after each DELAY request. Never probe
         // those branches again, including on the IRQ and teardown paths.
         PongClockResult sample{};
         if (!delayed) {
             const auto status=PongAdrenoWaitCxBranch(&clock_ops,i,&sample);
             if (failure() || (status && status!=PongClockTimeout)) return false;
-            if (status) ok=false;
+            if (status) {
+                ok=false;
+                __atomic_store_n(&cx_missing,uint64_t(b.offset)<<32 | sample.value,__ATOMIC_RELAXED);
+            }
         }
         if (trace) trace->field[trace->count++]={b.window==PongClockGcc ? "GCC" : "GPUCC",
             b.offset,delayed ? clocks.before[i] : sample.value,delayed};
@@ -262,6 +277,7 @@ static bool cx_live(CxTrace *trace=nullptr)
     }
     return ok && !failure();
 }
+// The caller has a right to GX (PongGpuIfpc.inc), or it may be off by the time this is answered.
 static bool gx_live()
 {
     return cx_live() && gmu.gpu_held &&
@@ -445,9 +461,14 @@ static int healthy(void *)
     return failure()?1:0;
 }
 
+#include "PongGpuIfpc.inc"
+
+// The Core window is GX, but for GBIF_HALT: that one works while GX is off.
+static bool in_gx(unsigned w,size_t at) {return w==PongGpuCore && at!=0x3c45u*4;}
 static int gpu_read(void *, unsigned w, size_t at, uint32_t *v)
 {
-    if (!cx_live() || (w==PongGpuCore && at!=0x3c45u*4 && !gx_live())) return 1;
+    const GxRight gx(in_gx(w,at),uint32_t(at/4));
+    if (!cx_live() || (in_gx(w,at) && (!gx.right || !gx_live()))) return 1;
     if (w >= PongGpuWindowCount || at > windows[w].bytes - 4) return 1;
     *v = rd(windows[w], at);
     return failure()?1:0;
@@ -455,7 +476,8 @@ static int gpu_read(void *, unsigned w, size_t at, uint32_t *v)
 
 static int gpu_write(void *, unsigned w, size_t at, uint32_t v)
 {
-    if (!cx_live() || (w==PongGpuCore && at!=0x3c45u*4 && !gx_live())) return 1;
+    const GxRight gx(in_gx(w,at),uint32_t(at/4));
+    if (!cx_live() || (in_gx(w,at) && (!gx.right || !gx_live()))) return 1;
     if (w >= PongGpuWindowCount || at > windows[w].bytes - 4) return 1;
     wr(windows[w], at, v);
     return failure()?1:0;
@@ -467,9 +489,10 @@ static int publish(void *, void *owned_cpu, size_t bytes)
     return 0;
 }
 
+// gpu_read and gpu_write ask for GX themselves where a register is part of it.
 static int cp_read(void *, uint32_t reg, uint32_t *value)
 {
-    if (reg!=0x1f8d0 && !gx_live()) return 1;
+    if (reg!=0x1f8d0 && !live()) return 1;
     const uint64_t pa = 0x03d00000ULL + uint64_t(reg) * 4;
     const unsigned order[] = {PongGpuCore, PongGpuAo, PongGpuRscc, PongGpuGmu};
     for (unsigned w : order) {
@@ -481,7 +504,15 @@ static int cp_read(void *, uint32_t reg, uint32_t *value)
 
 static int cp_write(void *, uint32_t reg, uint32_t value)
 {
-    if (reg!=0x1f8d0 && !gx_live()) return 1;
+    if (reg!=0x1f8d0 && !live()) return 1;
+    if (reg==0x807) {
+        // CP_RB_WPTR, the doorbell. While GX may sleep it is not worth an OOB each time: the GMU drops a write that comes too late and says so.
+        const bool held=ifpc.held();
+        const bool ok=held ? gx_live() && !ifpcOps.doorbell(nullptr,value) : ifpc.ring(value);
+        if (held) ifpc.leave(IfpcHold);
+        pong_quiet_ring(PongQuietGpu); // Work for the GPU, so also for its clock (scale())
+        return ok?0:1;
+    }
     const uint64_t pa = 0x03d00000ULL + uint64_t(reg) * 4;
     const unsigned order[] = {PongGpuCore, PongGpuAo, PongGpuRscc, PongGpuGmu};
     for (unsigned w : order) {
@@ -579,13 +610,22 @@ static bool bringup()
         record("FAIL GMU SMMU", 1);
         return false;
     }
-    PongCpOps cp = {{nullptr, cp_write, cp_read, barrier, nullptr, nullptr}, smmu_io, record};
+    ifpcLock=IOLockAlloc();
+    if (!ifpcLock) return failed("FAIL IFPC lock");
+    ifpc.io=ifpcOps;
+    PongCpOps cp = {{nullptr, cp_write, cp_read, barrier, nullptr, nullptr,
+        [](void *) {return pong_gx_enter(0);},[](void *,unsigned right) {pong_gx_leave(right);},
+        [](void *) {return int(pong_gx_may_sleep());}}, smmu_io, record};
     const auto prepared = PongAdrenoCpPrepare(&cp);
     if (prepared) {
         record("FAIL GPU ctx prep", unsigned(prepared));
         return false;
     }
     gmu.io = {nullptr, healthy, gpu_read, gpu_write, barrier, publish, now, wait};
+    // Only makes kern.pong_gpu_ifpc possible: GX sleeps when that is set. pong-gpu-ifpc=0 leaves the message to the firmware out.
+    unsigned tell=1;
+    PE_parse_boot_argn("pong-gpu-ifpc",&tell,sizeof tell);
+    gmu.ifpc=tell==1;
     PongGpuGmuConfig gc = {
         PongAdrenoChipId, PongAdrenoGmuFirmware, PongAdrenoGmuFirmwareBytes,
         {reinterpret_cast<volatile uint32_t *>(cache.cpu), cache.bytes, 0x4000},
@@ -606,8 +646,10 @@ static bool bringup()
     record("GMU freq/bw ok", 0, PongAdrenoPowerLevels[power_level].hz, PongAdrenoPowerLevels[power_level].bus);
     const auto cp_status = PongAdrenoCpStart(&gmu);
     record("CP test",unsigned(cp_status),gr.core_version,gr.hfi_version);
+    const unsigned messages=gmu.ifpc?5:4;
+    record("IFPC 0 off 2 told 3 refused",0,gmu.ifpc);
     versionOK=gr.core_version==0x40000007 && gr.hfi_version==0x20010000 &&
-        pr.acknowledged==4 && pr.published==4;
+        pr.acknowledged==messages && pr.published==messages;
     return !cp_status && !gmu.hfi.poisoned && !gmu.hfi.pending_header;
 }
 
@@ -769,14 +811,18 @@ extern "C" bool pong_gpu_held_power()
     if(!gmu.gpu_held || !gmu.power_started || !gmu.fw_ready || !gmu.hfi_ready ||
        gmu.poisoned)
         return failed("FAIL held GMU/HFI",gmu.gpu_held,gmu.power_started);
-    if(!gx_live())return failed("FAIL held GX live",failure());
+    // The GMU no longer answers as it should (PongGpuIfpc.h): the name of what failed, and nothing of GX is touched again.
+    if(const char *why=PongIfpc::get(ifpc.error))return failed(why);
+    if(!live())return failed("FAIL held GX live",failure(),__atomic_load_n(&cx_missing,__ATOMIC_RELAXED));
     if(healthy(nullptr))return failed("FAIL held GMU translations",failure());
     const auto &gm=windows[PongGpuGmu];
     const uint32_t hfi=rd(gm,GEN7_GMU_GMU2HOST_INTR_INFO*4-0x68000);
+    const bool was=sleeps();
     const uint32_t ao=rd(gm,0x23b05u*4-0x68000);
     if(failure())return failed("FAIL held GMU status read",failure());
-    // CM3 fault, watchdog bite, AHB fence error or host AHB error. Never acknowledge from here.
-    if((hfi&(1u<<23)) || (ao&0x29u))return failed("FAIL held GMU interrupt",hfi,ao);
+    // CM3 fault, watchdog bite, AHB fence error or host AHB error. Never acknowledge from here. The fence error is a dropped doorbell
+    // while GX may sleep, and ring() already gave it again: aoFault() clears that one.
+    if((hfi&(1u<<23)) || ifpc.aoFault(ao,was))return failed("FAIL held GMU interrupt",hfi,ao);
     return true;
 }
 
@@ -817,7 +863,7 @@ extern "C" int pong_gpu_pin(int value)
     IOLockLock(lock);
     int result=0;
     if(!published.active || gpuState()!=5 || cancelled())result=ENXIO;
-    else requested=value;
+    else {requested=value;pong_quiet_ring(PongQuietGpu);}
     IOLockUnlock(lock);
     return result;
 }

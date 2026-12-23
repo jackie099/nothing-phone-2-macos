@@ -5,6 +5,8 @@ extern "C" unsigned pong_ufs_depth(void) {
   return __atomic_load_n(&readDepth,__ATOMIC_ACQUIRE);
 }
 
+extern "C" bool pong_memvote_disk(void);
+extern "C" void pong_memvote_ufs_done(void);
 namespace {
 static uint64_t finalCopyTicks;
 static void lockForRead() {
@@ -17,6 +19,7 @@ static void lockForRead() {
 // necessary: verified-table misses can issue nested transfers during verify.
 static IOReturn windowRead(uint64_t lba,uint32_t blocks,void *out) {
   if (!out || !pmos::readRange(0,lba,blocks)) return kIOReturnBadArgument;
+  pong_memvote_disk(); // fast DRAM, see PongFastMemory in PongDisk.h. Before the memory service runs this only counts. It may wait: no lock held
   lockForRead();
   const unsigned depth=pong_ufs_depth();
   IOReturn status=kIOReturnSuccess;
@@ -34,6 +37,7 @@ static IOReturn windowRead(uint64_t lba,uint32_t blocks,void *out) {
     at+=n;
   }
   IOLockUnlock(gHost.lock);
+  pong_memvote_ufs_done();
   return status;
 }
 static unsigned long long elapsedNs(uint64_t ticks) {
@@ -160,11 +164,13 @@ static void applyBootDepthLocked() {
 }
 
 extern "C" int pong_ufs_select(unsigned next) {
-  if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EAGAIN;
+  if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
+  pong_memvote_disk();
   IOLockLock(gHost.lock);
   const int rc=checkDepthLocked(pong_ufs_depth(),next);
   if (!rc) __atomic_store_n(&readDepth,next,__ATOMIC_RELEASE);
   IOLockUnlock(gHost.lock);
+  pong_memvote_ufs_done();
   return rc;
 }
 
@@ -173,6 +179,7 @@ extern "C" int pong_ufs_format(char *out,size_t len) {
     return snprintf(out,len,"ready=0");
   IOLockLock(gHost.lock);
   UfsTiming t=ioTime;
+  const UfsWriteTiming w=writeTime;
   const unsigned depth=pong_ufs_depth(), ready=pongDataHealthy(), armed=pongDataArmed;
   const unsigned is=read32(gHost.hc,0x20);
   const unsigned gfsr=read32(gHost.smmu,0x48);
@@ -186,7 +193,8 @@ extern "C" int pong_ufs_format(char *out,size_t len) {
     "sweepN=%u meanWaitNs=%llu/%llu/%llu meanSetupNs=%llu/%llu/%llu meanCacheNs=%llu/%llu/%llu meanPolls=%llu/%llu/%llu "
     "reads=%llu bytes=%llu writes=%llu batches=%llu peak=%u mask=%x polls=%llu waitNs=%llu setupNs=%llu cacheNs=%llu bounceNs=%llu clientNs=%llu verifyNs=%llu lockNs=%llu "
     "pacedUs=%llu multi=%llu large=%llu seenPeak=%u writeWaitNs=%llu writeCacheNs=%llu writePrepNs=%llu writePolls=%llu "
-    "errors=%u integrity=%u rootFail=%llu is=%x fault=%x smmu=%x/%x",
+    "errors=%u integrity=%u rootFail=%llu is=%x fault=%x smmu=%x/%x "
+    "writeSlots=%u rtt=%u writeBatches=%llu writeBytes=%llu writeLongestNs=%llu",
     ready,armed,depth,(gRootDiagnostic.cap&31)+1,survey.valid,survey.error,
     v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],linkMode(v[7]&15),linkMode(v[7]>>4),
     survey.hz[0],survey.hz[1],survey.hz[2],survey.cfg[0],survey.cfg[1],survey.cfg[2],survey.sys1us,
@@ -201,5 +209,6 @@ extern "C" int pong_ufs_format(char *out,size_t len) {
     elapsedNs(__atomic_load_n(&native_ufs_verify_ticks,__ATOMIC_RELAXED)),elapsedNs(t.locks),
     (unsigned long long)t.pacedUs,(unsigned long long)t.multi,(unsigned long long)t.large,t.seenPeak,
     elapsedNs(t.writeWait),elapsedNs(t.writeCache),elapsedNs(t.writePrep),(unsigned long long)t.writePolls,
-    t.errors,native_ufs_integrity_failures,(unsigned long long)native_ufs_block_failures,is,is&kUfsFatalStatus,gfsr,fsr);
+    t.errors,native_ufs_integrity_failures,(unsigned long long)native_ufs_block_failures,is,is&kUfsFatalStatus,gfsr,fsr,
+    pong_ufs_write(),((gRootDiagnostic.cap>>8)&255)+1,(unsigned long long)w.batches,(unsigned long long)w.bytes,elapsedNs(w.longest));
 }

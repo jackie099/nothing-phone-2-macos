@@ -14,5 +14,7 @@ enum : uint32_t {
   kPayload = kTables + kSlots * kTableStride,
   kDataMax = 1U << 20,
   kPrdBytes = 256U << 10,
-  kDmaBytes = kPayload + kDataMax,
+  // Batched writes. Never the read payload: that one stays read-only for the CPU, this one is never written by the device.
+  kWritePayload = kPayload + kDataMax,
+  kDmaBytes = kWritePayload + kDataMax,
 };

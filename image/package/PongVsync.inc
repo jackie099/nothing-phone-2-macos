@@ -5,6 +5,7 @@
     bool pongSuppliedRequest;
     bool pongStopping;
     bool pongEarly;
+    bool pongResting;      // nothing to show and nobody listens: the clock looks every RestMs only
     uint32_t pongStamp;    // last latched refresh, 19.2 MHz counter
     uint32_t pongRaw;      // panel period x 16 in that unit, 0 = not locked
 
@@ -97,6 +98,7 @@
     void on_swap_queued() override {
         if (primary) PongLtpo::active(PongLtpo::Queued); // the GPU still draws it: time to speed the panel up
         pongPoint(5, PongVsync::counts.submitted.get() + 1);
+        pongResume(); // while the GPU still draws: the clock has the panel's edge again before the frame is ready
         pong_edge_prime_self(); // WindowServer's main thread and the fastest core, kern.pong_edge_prime_main
         if (PongVsync::counts.submitted.add() == 1)
             IOLog("pong-vsync: first submitted\n");
@@ -117,18 +119,39 @@
         pongEarly = vsyncTimer->wakeAtTime(mach_absolute_time()) == kIOReturnSuccess;
         if (!pongEarly) pongWake();
     }
+    // The panel is at its slowest rate, no frame is on its way and no process listens for refreshes. What is left for the clock then
+    // are the checks of tick(), at least every 100 ms (the sleep hold waits for one). The first frame ends it (on_swap_queued).
+    bool pongRests() {
+        return (__atomic_load_n(&pong_rest, __ATOMIC_RELAXED) & 1) && !kicking && !transferred && !pongEarly && !vsyncWanted() &&
+               !pendingSwapRequest() && PongDpu::early() && PongDpu::device.live() && PongLtpo::rests();
+    }
+    // vsyncNext is long past or one refresh away: the next tick is a full one, which finds the panel's edge before it shows anything.
+    void pongResume() {
+        if (!pongResting) return;
+        pongResting = false;
+        PongVsync::counts.resumes.add();
+        if (vsyncTimer && !pongStopping) pongWake();
+    }
     void armVsync() {
         if (pongFlipReady()) {
+            pongResting = false;
             pongFlipSoon();
             return;
         }
+        pongResume();
         if (!vsyncTimer || vsyncArmed || pongStopping) return;
         vsyncNext = mach_absolute_time() + vsyncInterval;
         pongWake();
         native_legacy_vsync_observed(0, vsyncHz);
     }
     void pongWake() {
-        const IOReturn rc = vsyncTimer->wakeAtTime(vsyncNext);
+        uint64_t at = vsyncNext;
+        if (pongResting) {
+            enum { RestMs = 100 };
+            nanoseconds_to_absolutetime(RestMs * 1000000ull, &at);
+            at += mach_absolute_time();
+        }
+        const IOReturn rc = vsyncTimer->wakeAtTime(at);
         vsyncArmed = rc == kIOReturnSuccess;
         if (rc) {
             PongVsync::counts.timerError.set(rc);
@@ -345,5 +368,10 @@
         }
         if (pongStopping || !vsyncTimer) return;
         if (flipped && mach_absolute_time() < vsyncNext && pongFlipReady()) pongFlipSoon();
-        else pongWake();
+        else {
+            const bool rests = on && ahead && !flipped && pongRests();
+            if (rests && !pongResting) counts.rests.add();
+            pongResting = rests;
+            pongWake();
+        }
     }

@@ -12,11 +12,105 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import shutil
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 
+
+def own_section(member):
+    """All variables of a Linux member into __DATA,__pong11, and none anywhere else: Restart.h puts that section back before a restart."""
+    data=bytearray(member.read_bytes())
+    offset=32
+    for _ in range(struct.unpack_from('<I',data,16)[0]):
+        command,length=struct.unpack_from('<II',data,offset)
+        if command==0x19:
+            for i in range(struct.unpack_from('<I',data,offset+64)[0]):
+                at=offset+72+80*i
+                section,segment=(bytes(data[at+k:at+k+16]).rstrip(b'\0').decode() for k in (0,16))
+                size=struct.unpack_from('<Q',data,at+40)[0]
+                if (segment,section)==('__DATA','__data'): data[at:at+16]=b'__pong11'.ljust(16,b'\0')
+                elif size and segment not in ('__TEXT','__LD') and (segment,section)!=('__DATA','__const'):
+                    raise RuntimeError(f'{member.name}: {size} bytes of variables in {segment},{section}, a restart would not reset them')
+        offset+=length
+    member.write_bytes(data)
+
+def dispatcher(runtime):
+    # Firmware is pinned at build time. Avoid logging payload bytes.
+    begin = runtime.index('  static int settled;\n', runtime.index('int lx_request_firmware('))
+    end = runtime.index('  *fw = f;', begin)
+    runtime = runtime[:begin] + runtime[end:]
+    i=runtime.index("  /* The endpoint's interrupts are writes")
+    j=runtime.index("  for (int i = 0; i < 64;",i)
+    runtime=runtime[:i]+"""
+  extern unsigned PongWifiVectors(void);
+  extern unsigned nw_wifi_sweeps, nw_wifi_vector_pumps;
+  // The dispatcher's own round, not a wait inside the station's code that runs
+  // between two rounds. Both have depth 1. Without fix 1 they are mixed up.
+  extern unsigned nw_wifi_fix, nw_wifi_own_round, nw_wifi_full_waits;
+  const int own=g_depth==1&&(nw_wifi_own_round||!(nw_wifi_fix&1));
+  unsigned vectors=PongWifiVectors();
+  if(vectors)nw_wifi_vector_pumps++;
+  while(vectors){lx_irq_raise(800+__builtin_ctz(vectors));vectors&=vectors-1;}
+  // Nested MHI/WMI waits need the original polling cadence. The outer
+  // dispatcher uses hardware events and a bounded insurance poll.
+  static u64 last_raise;
+  u64 tick=lx_now_ms();
+  extern unsigned PongWifiPollMs(void);
+  if(tick-last_raise>=(own?PongWifiPollMs():1)){
+    last_raise=tick;nw_wifi_sweeps++;lx_irq_raise_all();
+  }
+"""+runtime[j:]
+    # A warning that comes with every frame costs more than the frame.
+    line='void lx_warn(const char *f, int l) { lx_log('
+    assert runtime.count(line)==1
+    runtime=runtime.replace(line,'int nw_wifi_may_say(const void *);\nvoid lx_warn(const char *f, int l) { if (nw_wifi_may_say(f + l)) lx_log(')
+    # A callback may cancel or free another timer. Restart from the live
+    # head on each pass instead of using a saved next pointer across calls.
+    start=runtime.index('  struct list_head *p, *n;',runtime.index('int lx_pump(void)'))
+    end=runtime.index('  /* one item at a time',start)
+    runtime=runtime[:start]+"""
+  for(unsigned budget=0;budget<128;budget++){
+    struct delayed_work *due=0;
+    for(struct list_head *p=g_timers.next;p!=&g_timers;p=p->next){
+      struct delayed_work *d=container_of(p,struct delayed_work,work.entry);
+      if(d->armed && now>=d->due && !is_running(&d->work)){due=d;break;}
+    }
+    if(!due)break;
+    due->armed=0;list_del_init(&due->work.entry);ran=1;
+    where(2,(const void *)due->work.func);
+    g_running[g_nrunning++]=&due->work;
+    due->work.func(&due->work);
+    g_nrunning--;
+  }
+"""+runtime[end:]
+    # Do not run hundreds of NAPI rounds into a 512-frame deferred RX
+    # queue before letting the station consume any of them. Only in the round
+    # of the dispatcher, which empties the queue next. A wait for an answer of
+    # the firmware must go on: nobody empties the queue meanwhile, so with 256
+    # frames in it nothing at all would run any more, the answer included.
+    loop='for (int budget = 256; budget > 0; budget--) {'
+    assert runtime.count(loop)==1
+    runtime=runtime.replace(loop,loop+'''
+    extern unsigned nw_rx_backlog(void);
+    if (g_depth==1 && nw_rx_backlog()>=256) {
+      if (own) break;
+      if (budget==256) nw_wifi_full_waits++;
+    }''')
+    runtime+='\nint nw_wifi_work_left(void) {return g_work.next!=&g_work;}\n'
+    # For the thread that calls lx_pump: how long it may sleep.
+    runtime+="""const struct work_struct *nw_wifi_lazy;
+unsigned nw_wifi_next_due(unsigned most) {
+  u64 now = lx_now_ms(), until = now + most;
+  for (struct list_head *p = g_timers.next; p != &g_timers; p = p->next) {
+    const struct delayed_work *d = container_of(p, struct delayed_work, work.entry);
+    if (d->armed && &d->work != nw_wifi_lazy && d->due < until) until = d->due;
+  }
+  return until > now ? (unsigned)(until - now) : 0;
+}
+"""
+    return runtime
 
 
 def main():
@@ -60,7 +154,44 @@ def main():
     assert replenish.count('return req_entries - num_remain;')==2
     replenish=replenish.replace('return req_entries - num_remain;',
         'nw_wifi_refilled+=req_entries-num_remain; nw_wifi_short+=num_remain; return req_entries - num_remain;')
-    (gen/'dp_rx.c').write_text(rx[:rx_start]+'unsigned nw_wifi_refilled, nw_wifi_short;\n'+replenish+rx[rx_end:])
+    # LinkCount.c: what the radio says about each frame. Each call stands beside the line that has the values.
+    counts='''unsigned nw_wifi_refilled, nw_wifi_short;
+void nw_wifi_window_seen(unsigned, unsigned);
+void nw_wifi_window_done(int);
+void nw_wifi_rx_error(unsigned, unsigned);
+void nw_wifi_rx_mpdu(int, int);
+void nw_wifi_rx_seen(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, int, int, int);
+'''
+    def beside(text,line,call,times=1):
+        assert text.count(line)==times,(text.count(line),line)
+        return text.replace(line,line+call)
+    rx=rx[:rx_start]+replenish+rx[rx_end:]
+    rx=beside(rx,'\trx_tid->ba_win_sz = ba_win_sz;\n','\tnw_wifi_window_seen(rx_tid->tid, ba_win_sz);\n',2)
+    rx=beside(rx,'\t\t\tath11k_hal_reo_update_rx_reo_queue_status(ab, reo_desc,\n\t\t\t\t\t\t\t\t  &reo_status);\n',
+              '\t\t\tnw_wifi_window_done(reo_status.uniform_hdr.cmd_status == HAL_REO_CMD_SUCCESS);\n')
+    rx=beside(rx,'\t\tab->soc_stats.err_ring_pkts++;\n',
+              '\t\tnw_wifi_rx_error(0, FIELD_GET(HAL_REO_DEST_RING_INFO0_ERROR_CODE, reo_desc->info0));\n')
+    rx=beside(rx,'\tar->ab->soc_stats.reo_error[rxcb->err_code]++;\n','\tnw_wifi_rx_error(1, rxcb->err_code);\n')
+    rx=beside(rx,'\t\trxcb->mac_id = mac_id;\n','''\t\tif (rxcb->is_first_msdu)
+\t\t\tnw_wifi_rx_mpdu(!!(desc->rx_mpdu_info.info0 & RX_MPDU_DESC_INFO0_AMPDU_FLAG),
+\t\t\t\t\t!!(desc->rx_mpdu_info.info0 & RX_MPDU_DESC_INFO0_MPDU_RETRY));
+''')
+    rx=beside(rx,'\tath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);\n\n\trx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;\n','''\tnw_wifi_rx_seen(ath11k_dp_rx_h_msdu_start_pkt_type(ab, rx_desc), ath11k_dp_rx_h_msdu_start_rx_bw(ab, rx_desc),
+\t\t\tath11k_dp_rx_h_msdu_start_nss(ab, rx_desc), ath11k_dp_rx_h_msdu_start_rate_mcs(ab, rx_desc),
+\t\t\t__le16_to_cpu(rx_desc->u.wcn6855.msdu_start.phy_ppdu_id),
+\t\t\tmsdu->len,
+\t\t\trxcb->is_first_msdu, rxcb->is_mcbc, ath11k_dp_rx_h_msdu_start_sgi(ab, rx_desc));
+''')
+    # Access points use MCS 10 and 11 (1024-QAM) with 802.11ac too. Linux knows
+    # them only from 802.11ax on, refuses the rate and says so for every frame.
+    old='rx_status->rate_idx = rate_mcs;\n\t\tif (rate_mcs > ATH11K_VHT_MCS_MAX) {'
+    assert rx.count(old)==1
+    rx=rx.replace(old,old.replace('ATH11K_VHT_MCS_MAX','ATH11K_HE_MCS_MAX'))
+    (gen/'dp_rx.c').write_text(counts+rx)
+    tx=(source/'dp_tx.c').read_text()
+    line='\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/\n'
+    tx=beside(tx,line,'\tnw_wifi_tx_seen(ts->ppdu_id, ts->try_cnt, ts->status == HAL_WBM_TQM_REL_REASON_FRAME_ACKED, ts->rate_stats);\n')
+    (gen/'dp_tx.c').unlink();(gen/'dp_tx.c').write_text('void nw_wifi_tx_seen(unsigned, unsigned, int, unsigned);\n'+tx)
     hal=(source/'hal.h').read_text()
     for name,old,new in [('BATCH_THRESHOLD_RX',128,32),('BATCH_THRESHOLD_TX',256,32),
                          ('TIMER_THRESHOLD_RX',500,128),('TIMER_THRESHOLD_TX',1000,256)]:
@@ -181,6 +312,13 @@ def main():
     mac_source = mac_source.replace(needle, needle +
         '\n\t.link_info_changed              = ath11k_mac_op_bss_info_changed,' +
         '\n\t.vif_cfg_changed                = pong_ath11k_vif_cfg_changed,')
+    # LinkCount.c: what the firmware is told about the access point.
+    needle = '\tarsta->peer_nss = arg->peer_nss;\n'
+    if mac_source.count(needle) != 1: raise RuntimeError('ath11k peer association differs')
+    mac_source = 'void nw_wifi_peer_seen(const char *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);\n' + mac_source.replace(needle, needle +
+        '''\tnw_wifi_peer_seen(ath11k_wmi_phymode_str(arg->peer_phymode), arg->peer_nss, arg->ht_flag, arg->vht_flag, arg->he_flag,
+\t\t\t  arg->bw_160 ? 160 : arg->bw_80 ? 80 : arg->bw_40 ? 40 : 20, arg->peer_max_mpdu, arg->peer_mpdu_density, arg->static_mimops_flag);
+''')
     (gen / 'mac.c').unlink(); (gen / 'mac.c').write_text(mac_source)
     mac = (shared / 'src/nw_mac80211.c').read_text()
     # Keep response handlers out of cooperative nested waits. Firmware
@@ -198,6 +336,11 @@ def main():
     else nw_wifi_data_unacked++;
   }
   kfree_skb(st->skb); }""")
+    # Aggregate.inc, Join.inc: did the access point get our frame?
+    needle='{ (void)hw; kfree_skb(skb); }\nvoid ieee80211_tx_status_ext('
+    assert mac.count(needle)==1
+    mac='extern unsigned nw_wifi_answer_acked[2],nw_wifi_join_acked[2];\n'+mac.replace(needle,
+        '{ (void)hw; if(skb->mark==3||skb->mark==5)(skb->mark==3?nw_wifi_answer_acked:nw_wifi_join_acked)[!!(IEEE80211_SKB_CB(skb)->flags&IEEE80211_TX_STAT_ACK)]++; kfree_skb(skb); }\nvoid ieee80211_tx_status_ext(')
     mac += r"""
 /* Linux ath11k still uses these mac80211 APIs; the shared station has one
  * hardware and an explicit active-vif list. Honour the supplied vif address. */
@@ -239,7 +382,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     resource = subprocess.check_output([clang, '-print-resource-dir'], text=True).strip() + '/include'
     overlay = ROOT / 'drivers/PongWifi/ath11k/compat'
     flags = ['-target', 'arm64e-apple-ios27.0', '-mkernel', '-fptrauth-function-pointer-type-discrimination', '-Xclang', '-fptrauth-block-descriptor-pointers', '-fno-asynchronous-unwind-tables', '-fno-unwind-tables', '-Os', '-g0', '-ffreestanding',
-        '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv', '-fno-stack-protector',
+        '-fno-builtin', '-fno-common', '-fno-zero-initialized-in-bss', '-fno-strict-aliasing', '-fwrapv', '-fno-stack-protector',
         '-fno-delete-null-pointer-checks', '-mgeneral-regs-only', '-std=gnu11',
         '-Wno-incompatible-pointer-types', '-Wno-error', '-Wno-unused-value',
         '-nostdinc', '-isystem', str(shared / 'shim/libc'), '-isystem', resource,
@@ -261,55 +404,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     end = sta.index('static void derive_ptk(void)', begin)
     sta = sta[:begin] + 'extern void PongWifiRandom(void *, size_t);\nstatic void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n' + sta[end:]
     (out / 'nw_sta_pong.c').write_text(sta)
-    # Firmware is pinned at build time. Avoid logging payload bytes.
-    runtime = (shared / 'shim/src/lx_rt.c').read_text()
-    begin = runtime.index('  static int settled;\n', runtime.index('int lx_request_firmware('))
-    end = runtime.index('  *fw = f;', begin)
-    runtime = runtime[:begin] + runtime[end:]
-    i=runtime.index("  /* The endpoint's interrupts are writes")
-    j=runtime.index("  for (int i = 0; i < 64;",i)
-    runtime=runtime[:i]+"""
-  extern unsigned PongWifiVectors(void);
-  extern unsigned nw_wifi_sweeps, nw_wifi_vector_pumps;
-  unsigned vectors=PongWifiVectors();
-  if(vectors)nw_wifi_vector_pumps++;
-  while(vectors){lx_irq_raise(800+__builtin_ctz(vectors));vectors&=vectors-1;}
-  // Nested MHI/WMI waits need the original polling cadence. The outer
-  // dispatcher uses hardware events and a bounded insurance poll.
-  static u64 last_raise;
-  u64 tick=lx_now_ms();
-  extern unsigned PongWifiPollMs(void);
-  if(tick-last_raise>=(g_depth>1?1:PongWifiPollMs())){
-    last_raise=tick;nw_wifi_sweeps++;lx_irq_raise_all();
-  }
-"""+runtime[j:]
-    # A callback may cancel or free another timer. Restart from the live
-    # head on each pass instead of using a saved next pointer across calls.
-    start=runtime.index('  struct list_head *p, *n;',runtime.index('int lx_pump(void)'))
-    end=runtime.index('  /* one item at a time',start)
-    runtime=runtime[:start]+"""
-  for(unsigned budget=0;budget<128;budget++){
-    struct delayed_work *due=0;
-    for(struct list_head *p=g_timers.next;p!=&g_timers;p=p->next){
-      struct delayed_work *d=container_of(p,struct delayed_work,work.entry);
-      if(d->armed && now>=d->due && !is_running(&d->work)){due=d;break;}
-    }
-    if(!due)break;
-    due->armed=0;list_del_init(&due->work.entry);ran=1;
-    where(2,(const void *)due->work.func);
-    g_running[g_nrunning++]=&due->work;
-    due->work.func(&due->work);
-    g_nrunning--;
-  }
-"""+runtime[end:]
-    # Do not run hundreds of NAPI rounds into a 512-frame deferred RX
-    # queue before letting the station consume any of them.
-    loop='for (int budget = 256; budget > 0; budget--) {'
-    assert runtime.count(loop)==1
-    runtime=runtime.replace(loop,loop+'''
-    extern unsigned nw_rx_backlog(void);
-    if (g_depth==1 && nw_rx_backlog()>=256) break;''')
-    runtime+='\nint nw_wifi_work_left(void) {return g_work.next!=&g_work;}\n'
+    runtime = dispatcher((shared / 'shim/src/lx_rt.c').read_text())
     (out / 'lx_rt_pong.c').write_text(runtime)
     pci=(shared/'src/nw_pci.c').read_text()
     pci=pci[:pci.index('int pci_alloc_irq_vectors(')]+(overlay.parent/'Vectors.inc').read_text()+pci[pci.index('void pci_free_irq_vectors('):]
@@ -321,7 +416,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
                     'shim/src/lx_rt.c': out / 'lx_rt_pong.c'}
     jobs += [(replacements.get(n, shared / n), out / ('shared_' + Path(n).stem + '.o'), []) for n in common_sources]
     jobs += [(linux / ('drivers/soc/qcom/' + n + '.c'), out / (n + '.o'), []) for n in ('qmi_interface', 'qmi_encdec')]
-    jobs += [(ROOT / 'drivers/PongWifi/ath11k/PongAth11k.c', out / 'PongAth11k.o', [])]
+    jobs += [(ROOT / ('drivers/PongWifi/ath11k/' + n + '.c'), out / (n + '.o'), []) for n in ('PongAth11k', 'LinkCount')]
     for f in [*gen.glob('*.h'),*(src for src,_,_ in jobs)]:
         assert not re.search(r'QFPROM|EFUSE_|VDD4BLOW',f.read_text(),re.I),f
     commands = []
@@ -355,6 +450,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
         dst=o.with_suffix('.wifi.o')
         subprocess.run(['llvm-objcopy','--redefine-syms='+str(mapping),o,dst],check=True)
         members.append(dst)
+    for m in members: own_section(m)
     objects=members
     assert symbols('--defined-only','--extern-only') == {renames.get(n,n) for n in defined}
     assert symbols('-u')-symbols('--defined-only','--extern-only') == undefined

@@ -1,0 +1,130 @@
+#!/usr/bin/python3 -I
+"""build.py [--list | --base | --track] [--bundle NativeAdrenoMetalV2.bundle]: the phone's macOS image from the files in port/image.
+
+ 1  base    image/ is the whole board (a path there is the path on the board, xnu/PATH is a kernel source). What differs from the build host's
+            starting point merge7p (build/base.sha256) and the graphics driver go to buildhost and are built in the workspace merge8src, without a
+            patch door. This build must pass every check on its own.
+ 2  track   build/make.py on the build host makes the track merge8p from that workspace, adds image/package/Ufs (storage), renews all pins and runs the
+            track's complete chain. If anything fails, the track that was there before is put back.
+--list only shows what would be sent, with digests; --base stops after 1, --track does 2 alone from the last base. Never touches the phone: boot the
+result with tools/pong-loop --image NAME --accept touch16. One quick image with a changed file: tools/pong-loop merge8p BOARD/PATH=FILE --no-boot.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+IMAGE = HERE / 'image'
+STORAGE = 'package/Ufs/'
+NAME = 'merge8src'
+ABSENT = {'proprietary-files.txt'}  # in the base's list, but never copied to this Mac
+
+
+def sources():
+    """Board path -> file, for what differs from the base. The storage files are not in it: they go with build_track()."""
+    base = dict(reversed(line.split('  ', 1)) for line in (HERE / 'build/base.sha256').read_text().splitlines())
+    found, seen = {}, set()
+    for f in sorted(IMAGE.rglob('*')):
+        if f.is_symlink():
+            sys.exit(f'{f} is a link')
+        path = f.relative_to(IMAGE).as_posix()
+        if not f.is_file() or f.name == '.DS_Store':
+            continue
+        seen.add(path)
+        if not path.startswith(STORAGE) and base.get(path) != digest(f):
+            found['xnu:' + path[4:] if path.startswith('xnu/') else path] = f
+    if gone := sorted(set(base) - seen - ABSENT):
+        sys.exit(f'the base has files that image/ lacks: {gone}')  # the build host would still have them
+    return found
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_base(loop, items):
+    """The kit's own incremental build with all checks; what only Xcode can compile goes through pong-loop's relay."""
+    loop['request'].__globals__['fold'] = lambda data: (data, {})  # leave the cache of pong-loop's transfers alone
+    data = loop['request'](items)
+    for _ in range(4):
+        tag = f'{NAME}-{time.strftime("%m%d%H%M%S")}'
+        p = subprocess.Popen([*loop['SSH'], f'python3 -IB {loop["KIT"]} build merge7p --as {NAME} --tag {tag}'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        p.stdin.write(data)
+        p.stdin.close()
+        result = relay = None
+        for raw in p.stdout:
+            line = raw.decode(errors='replace')
+            if line.startswith('RESULT {'):
+                result = json.loads(line[7:])
+            elif line.startswith('SDK '):
+                relay = line.split()[1:]
+            else:
+                print('    ' + line, end='', flush=True)
+        p.wait()
+        if relay:
+            loop['sdk'](*relay)
+            continue
+        if not result or p.returncode or result['blocked'] or result['needs_accept'] or result['accepted']:
+            sys.exit(f'the base does not build or does not pass: {result and (result["blocked"] + result["needs_accept"])}')
+        print(f'base {tag}: {result["checks"]} checks passed, {len(result["changed"])} files differ from merge7p')
+        return
+    sys.exit('the base still needs Xcode after three relays')
+
+
+def relay():
+    """Xcode compiles what the Linux clang cannot; the build then checks every input."""
+    with tempfile.TemporaryDirectory(prefix='port-') as t:
+        script = shutil.copy(HERE / 'build/relay.py', Path(t).resolve())  # its mirror of the headers goes beside it, and away with it
+        return subprocess.run(['nice', '-n', '15', '/opt/homebrew/bin/python3', '-I', script], stdin=subprocess.DEVNULL).returncode == 0  # needs 3.10
+
+
+def build_track(ssh):
+    there = 'pong-uefi-work/merge8p-make'
+    with tempfile.TemporaryDirectory(prefix='port-') as t:
+        shutil.copytree(IMAGE / STORAGE, f'{t}/Ufs')
+        for name in ('make.py', 'checks.py', 'damage.py', 'fastkernel.py'):
+            shutil.copy(HERE / 'build' / name, t)
+        subprocess.run([*ssh, f'mkdir -p -m 700 {there}'], check=True, stdin=subprocess.DEVNULL)
+        subprocess.run(['rsync', '-rt', '--delete', '-e', ' '.join(ssh[:-1]), f'{t}/', f'{ssh[-1]}:{there}/'], check=True, stdin=subprocess.DEVNULL)
+
+    def make(step=''):
+        return subprocess.run([*ssh, f'nice -n 10 python3 -IB {there}/make.py {step}'], stdin=subprocess.DEVNULL).returncode
+    code = make()
+    for _ in range(3):  # one source at a time: the build stops at the first that only Xcode can compile
+        if code != 75:
+            break
+        code = make('chain' if relay() else 'back')
+    return make('back') if code == 75 else code
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--bundle', type=Path, default=ROOT / (HERE / 'driver.path').read_text().strip())
+    for flag in ('--list', '--base', '--track'):
+        p.add_argument(flag, action='store_true')
+    a = p.parse_args()
+    files = sources()
+    if a.list:
+        for path, f in [*files.items(), *((STORAGE + f.name, f) for f in sorted((IMAGE / STORAGE).iterdir()))]:
+            print(f'{digest(f)}  {path}')
+        return
+    loop = runpy.run_path(str(ROOT / 'tools/pong-loop'), run_name='loop')
+    if not a.track:
+        while subprocess.run([*loop['SSH'], "pgrep -u $USER -f '[l]oop.py build' >/dev/null"], stdin=subprocess.DEVNULL).returncode == 0:
+            print('another pong-loop build is running, waiting', flush=True)
+            time.sleep(20)
+        build_base(loop, [f'{path}={f}' for path, f in files.items()] + [str(a.bundle.resolve())])
+    if not a.base:
+        sys.exit(build_track(loop['SSH']))
+
+
+if __name__ == '__main__':
+    main()

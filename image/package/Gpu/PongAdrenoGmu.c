@@ -228,11 +228,15 @@ PongGpuStatus PongAdrenoGmuStartPower(PongGpuGmuDevice *d,const PongPowerInputs 
     uint64_t begin,last,now;
     if(d->io.now_us(d->io.cookie,&begin))return PongGpuIo;
     last=begin;d->power_attempted=1;
-    const unsigned ids[]={4,3,14,30};
+    /* FEATURE_CTRL 11: feature 9 is IFPC, 1 on, and how long GX stays up after the last work (0x1680 of 19.2 MHz: 300 us, KGSL's
+     * value). The firmware reads it once, at CORE_FW_START: afterwards only OOB_GPU decides whether GX may go off. */
+    const unsigned ids[]={4,3,11,14,30};
     uint32_t core_start=0,performance_vote[]={1,tables.gpu_index,tables.bus_index};
-    const uint32_t *payloads[]={tables.performance,tables.bandwidth,&core_start,performance_vote};
-    const size_t words[]={58,159,1,3};
-    for(unsigned step=0;step<4;step++) {
+    const uint32_t ifpc[]={9,1,0x1680};
+    const uint32_t *payloads[]={tables.performance,tables.bandwidth,ifpc,&core_start,performance_vote};
+    const size_t words[]={58,159,3,1,3};
+    for(unsigned step=0;step<5;step++) {
+        if(ids[step]==11 && !d->ifpc)continue;
         r->phase=step+1;r->command=ids[step];r->header=0;
         if(d->io.now_us(d->io.cookie,&now) || now<last) {status=PongGpuIo;goto failed;}
         last=now;uint64_t command_begin=now;
@@ -250,7 +254,12 @@ PongGpuStatus PongAdrenoGmuStartPower(PongGpuGmuDevice *d,const PongPowerInputs 
             uint32_t output[16];size_t count;
             ++r->polls;
             r->transport=PongAdrenoHfiPoll(&d->hfi,output,16,&count,&r->firmware_error);
-            if(r->transport==PongAdrenoHfiSuccess) {acknowledged=1;++r->acknowledged;break;}
+            /* A firmware that refuses the feature still answered. GX then stays up, as without IFPC. */
+            const int refused=ids[step]==11 && r->transport==PongAdrenoHfiFirmwareError && !d->hfi.poisoned;
+            if(r->transport==PongAdrenoHfiSuccess || refused) {
+                if(ids[step]==11)d->ifpc=refused?3:2;
+                acknowledged=1;++r->acknowledged;break;
+            }
             if(r->transport!=PongAdrenoHfiEmpty) {status=PongGpuIo;goto failed;}
             if(d->io.wait_us(d->io.cookie,100)) {status=PongGpuIo;goto failed;}
         }

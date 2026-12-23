@@ -30,6 +30,25 @@ static bool smmuArray(unsigned start,unsigned end){
     return (start>=0x800 && end<=0x800+113*4) || (start>=0xc00 && end<=0xc00+113*4) ||
            (start>=0x1000 && end<=0x1000+75*4) || (start>=0x1800 && end<=0x1800+75*4);
 }
+// Display engine (0xae00000, the MDP itself at +0x1000). Only the blocks that Linux's dpu_8_1_sm8450.h names and its snapshot reads:
+// a read between two blocks (+0x30000) never came back and took the whole SoC down (2026-12-22).
+struct Span { unsigned at,size; };
+static const Span mdssBlocks[]={
+    {0,0x200},{0x1000,0x494},                                             // subsystem, top
+    {0x5000,0x32c},{0x7000,0x32c},{0x9000,0x32c},{0xb000,0x32c},          // VIG pipes
+    {0x5a00,0x100},{0x7a00,0x100},{0x9a00,0x100},{0xba00,0x100},          // and their scalers
+    {0x16000,0x204},{0x17000,0x204},{0x18000,0x204},{0x19000,0x204},{0x1a000,0x204},{0x1b000,0x204}, // CTL
+    {0x25000,0x32c},{0x27000,0x32c},{0x29000,0x32c},{0x2b000,0x32c},      // DMA pipes
+    {0x35000,0x280},{0x36000,0x300},{0x37000,0x300},{0x38000,0x280}       // INTF
+};
+static bool mdssBlock(unsigned start,unsigned end){
+    for(const Span &b:mdssBlocks)if(start>=b.at && end<=b.at+b.size)return true;
+    return false;
+}
+// INTF_1's signature unit (dpu_hw_setup_misr): a checksum of every frame sent to the panel. Off, clear, or on over one frame.
+static bool mdssMisr(unsigned at,unsigned value){
+    return at==0x36180 && (!value || value==0x400 || value==0x81000101);
+}
 enum Kind { Read, Write, Poll, Delay, I2cRead, I2cWrite, Spmi, Get, Set, Adsp, Hfi, Freq };
 struct Step {
     Kind kind;
@@ -142,6 +161,8 @@ static bool memory(Tokens &t,Plan &p,Step &s,bool seq){
     s.words=bytes/4;
     if(s.dev==SMMU || s.dev==MDSS_CB3)
         return s.kind==Read && (s.dev==MDSS_CB3 || smmuArray(s.at,s.at+bytes));
+    if(s.dev==MDSS && !mdssBlock(s.at,s.at+bytes))return false;
+    if(s.dev==MDSS && s.kind==Write)return t.number(s.value) && mdssMisr(s.at,s.value);
     if(s.kind==Write){
         // Nothing gen7_reg.h CP_PERFCTR_CP_SEL_0..13. Never CP queues,
         // GPU address translation, command submission or clock/rail controls.

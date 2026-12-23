@@ -56,8 +56,8 @@ LOADS = (0xA8000000, 0xA8080000)  # Android's kernel code start; Qualcomm refere
 # boot.img 54,628,352 (root2j; boot v4 has a 4 KiB signature page), runtime span 56,619,344 = shim 0x150 + FD 3 MiB +
 # payload region 53,473,280 (root2e-root2k). ABL's real limit is unknown (fastboot max-download-size 805,306,368;
 # the firmware's Kernel region and UniXNURamDiskDxe allow 256 MiB). Brotli chunks leave ~13.9 MB of that envelope free (firmware/README.md).
-MAX_IMAGE, MAX_PACKED = 54628352, 53473280
-MAX_SPAN = 56619344
+MAX_IMAGE, MAX_PACKED = 58720256, 57565184
+MAX_SPAN = 60711248
 BROTLI_MAGIC, BROTLI_SCRATCH_LIMIT = b'UNXNBRT1', 8 << 20  # BrotliChunk.h
 BROTLI_REVISION = 'e230f474b87134e8c6c85b630084c612057f253e'  # brotli submodule of both BaseTools and MdeModulePkg
 DENY = {'UFSDxe', 'SdccDxe', 'PartitionDxe', 'EmmcDxe', 'SdDxe', 'UsbMassStorageDxe', 'UsbMsdDxe', 'MassStorage',
@@ -476,14 +476,14 @@ with tempfile.TemporaryDirectory() as scratch:
     check([sha(x[2]) for x in files[:10]]==['15eb68734e980b546e90aca3c5a3bcb6acdf4041d2cf592059c8c0213c3a1b96', 'dce5a2c85e92b1ae040c7aaf5b71baa0dc6d90affe828313bbad78b80a0f6814', 'd6b664919cddf836455dfc56d460471c07b55ad127e721b563c618573d0c880d', '9c82e6993248b2beefac06dcc490290b32a332e1c3b4fbbdaf0baf06e83f1298', 'b1f5f7e414037e464fa3b26098066dc4cba883fdce45f995dac5364947327f29', 'e3d38dd74245c90cc316e998515ee78bea6159cd415080ad461378397c9c9848', '448d7972a7ad7e017861b81c77d99dca37d0197e6baf0f59a1ea0bd49beb8c92', '546cf486e55fcdcefc71f54fc7d3de88acbbb3c12003fe338294d81e9c744afa', '4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865', 'cf8a7f1bf6afbf8a0e7dafd6828551448df088302765dd33d63a9b830c693e2f'],
           'GPU1 signed Metal diagnostic and 3 unchanged boot helpers')
     blob = addon.read_bytes()
-    layout = [[24, 24, 493, 35088, 3554], [3632, 16, 493, 53680, 13749], [17424, 19, 493, 35488, 2408], [19880, 56, 420, 628, 307], [20272, 69, 493, 11851072, 11851988], [11872360, 77, 493, 10713568, 2983560], [14856024, 70, 420, 2645, 1216], [14857336, 74, 420, 2685, 730], [14858176, 37, 420, 2, 10], [14858256, 20, 493, 89824, 25445], [14883752, 58, 420, 633, 310], [14884152, 73, 493, 16638576, 16639857], [31524120, 74, 420, 1273569, 448746], [31972976, 72, 420, 1207, 527], [31973600, 76, 420, 2688, 700]]
+    layout = [[24, 24, 493, 35088, 3554], [3632, 16, 493, 53680, 13749], [17424, 19, 493, 35488, 2408], [19880, 56, 420, 628, 307], [20272, 69, 493, 11851072, 11851988], [11872360, 77, 493, 10713568, 2983560], [14856024, 70, 420, 2645, 1216], [14857336, 74, 420, 2685, 730], [14858176, 37, 420, 2, 10], [14858256, 20, 493, 89824, 25445], [14883752, 58, 420, 633, 310], [14884152, 73, 493, 15834160, 15835381], [30719640, 74, 420, 1228692, 423583], [31143328, 72, 420, 1170, 520], [31143944, 76, 420, 2688, 699]]
     at = 24
     for row, (name, mode, data) in zip(layout, files):
         length, perm, size, packed = struct.unpack_from('<IIQQ',blob,at)
         assert row == [at,length,perm,size,packed] and mode==perm and size==len(data)
         at += 24 + ((length+7)&~7) + ((packed+7)&~7)
-    check(len(files)==15 and at==len(blob)==31974408 and layout[10][0]==14883752 and
-          [[n,m,len(d),sha(d)] for n,m,d in files[10:]] == [['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Info.plist', 420, 633, '1d04f289b39f547da99841bc0ff6739e47a72b30f18311994ba05298ac2e98d3'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2', 493, 16638576, '51ca07d61475507d197898ff5aa4ef5f9f808e8e713dee460cab78bd47206c7f'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/air-cache.nmpack', 420, 1273569, '98190a1761ab405da0a9e21001419386f975e5d5346f2322234a0f26f4ed9051'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json', 420, 1207, 'db4cbcd16c66489cdb35feb4cb4ecc15a459bda330cdb26bf494595f317e1165'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/_CodeSignature/CodeResources', 420, 2688, 'e2042865728d61ee20d3f3dee9fbd023933726986a4e4d3755d3886e25ca519b']] and
+    check(len(files)==15 and at==len(blob)==31144752 and layout[10][0]==14883752 and
+          [[n,m,len(d),sha(d)] for n,m,d in files[10:]] == [['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Info.plist', 420, 633, '1d04f289b39f547da99841bc0ff6739e47a72b30f18311994ba05298ac2e98d3'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2', 493, 15834160, 'f07388b18aa55aaad172a50c51e4652ce2bff60fd13b35182ea09d7293e262be'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/air-cache.nmpack', 420, 1228692, 'c4ff041c5203a7c1605c50dbcbfb7ff88e3aa6246c02c856cdfc748cd40983df'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json', 420, 1170, 'bae0e663991e97fc30a09123da6220ba65c258a2e8850e59d85bf41a77636262'], ['GPUBundles/NativeAdrenoMetalV2.bundle/Contents/_CodeSignature/CodeResources', 420, 2688, 'd13eb9a120b31cd86aa09246720faa62cf6afba8822dd79566834529cdb53867']] and
           all(k in kc for k in (b'NativeAdrenoMetalV2',b'NativeAdrenoMetal\0',b'pong_nmetal',
               b'_pong_nmetal_install',b'_pong_nmetal_select',b'ws_pid=%u',b'next discovery',b'pong_gpu_hang',b'pong_gpu_recovery',b'pong-gpu-recover',
               b'not ready, legacy instead',b'_native_adreno_import_clean',b'impclean=%llu boot=%u',b'_sysctl__kern_pong_gpu_guest',b'pong_wc_flushed',b'pong_wc_pages')),
@@ -541,9 +541,9 @@ with tempfile.TemporaryDirectory() as scratch:
     absent = (RUNTIME / 'absentd.cdhash').read_text().strip()
     health = (RUNTIME / 'health.cdhash').read_text().strip()
     expected = Path(scratch, 'expected.bundle')
-    subprocess.run([sys.executable, scripts / 'trust-append-module.py', apple, expected, *sorted([cdhash, absent, health]+['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939']+['096ee936630861032f4a4e642542475c903ada40', '12285c3daf42c39daddd1be4edc0ab823b00068d', '1d9d70dbf242aac1e6c3c32b5045b89716438819', 'b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'])],
+    subprocess.run([sys.executable, scripts / 'trust-append-module.py', apple, expected, *sorted([cdhash, absent, health]+['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939']+['4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d', '1d9d70dbf242aac1e6c3c32b5045b89716438819', 'b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'])],
                    check=True)
-    check(all(re.fullmatch('[0-9a-f]{40}', h) for h in (cdhash, absent, health)) and len({cdhash, absent, health}) == 3 and len({cdhash, absent, health, '096ee936630861032f4a4e642542475c903ada40', '12285c3daf42c39daddd1be4edc0ab823b00068d','1d9d70dbf242aac1e6c3c32b5045b89716438819','b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'}) == 8
+    check(all(re.fullmatch('[0-9a-f]{40}', h) for h in (cdhash, absent, health)) and len({cdhash, absent, health}) == 3 and len({cdhash, absent, health, '4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d','1d9d70dbf242aac1e6c3c32b5045b89716438819','b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'}) == 8
           and len(set(['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939'])) == 3 and struct.unpack_from('<I',tc,struct.unpack_from('<I',tc,16)[0]+20)[0]==11 and tc == expected.read_bytes() and int.from_bytes(tc[:4], 'little') == 4,
           'GPU1 pinned originals plus only the 11 Mac-verified CDHashes including V2 and BT')
     pol = (OUT / 'tree/build/pong-storage/root-policies.bin').read_bytes()
@@ -553,9 +553,9 @@ check(kc == (OUT / 'kernel/kernel.macho').read_bytes(), f'kernel.macho in the FA
 # Round 2 is deliberately a single diagnostic configuration.
 expected_args = (
     'exec-log=1 pong-systrace=0 apfs-boot-shim=1 native-source-storage=1 native-ufs-root=1 '
-    'data-persist=0 window-auto=0 log=0 launchd_log_serial=1 -v vc-text=0 cpus=8 smp=1 armcpu-edge=1 armcpu-self-ipi=1 pong-smp-fix=31 '
-    'debug=0x144 keepsyms=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 '
-    'pong-ramoops=0x85200000 pong-wdt=31536000 timebase-hz=24000000 pong-panic-reset=8 pong-dload-off=1 '
+    'data-persist=0 window-auto=0 log=0 -v vc-text=0 cpus=8 smp=1 armcpu-edge=1 armcpu-self-ipi=1 pong-smp-fix=31 '
+    'debug=0x144 keepsyms=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 validation_disables=0x31f6c '
+    'pong-ramoops=0x85200000 pong-wdt=31536000 timebase-hz=24000000 timebase-user=1 pong-panic-reset=8 pong-dload-off=1 '
     'pong-eth=1 -timesync_bringup '
     'pong-data-ufs=1 pong-ufs-depth=32 '
     'offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=1 '
@@ -603,7 +603,7 @@ check(all(s in kc for s in (b'_pong_panic_record', b'_pong_report_work', b'_pong
       'dev4r: panic record, latency frames, thread reports and bisection switches')
 # Reviewed volatile input sets: manifest sha256 -> the pong-health CDHash it carries (dev only).
 MANIFESTS = {
-    '3090febadb308cf3f5b07b11c76210c11d8ae67aaa6f3a4c27baf447ecf72fe6': '0bec0d4c16777b995c93564df48d229a442c489c',  # dev2 (Data A re-grown natively by diskutil 2026-12-21: offline grow.py output was rejected by kernel APFS), Data A + phase 2 preferences + graphics clients
+    '1e25e786ff207a12ebffd2019b0b259af8a8194679318284bfca291db3aca953': '0bec0d4c16777b995c93564df48d229a442c489c',  # dev2 (Data A re-grown natively by diskutil 2026-12-21: offline grow.py output was rejected by kernel APFS), Data A + phase 2 preferences + graphics clients
 }
 manifest = (RUNTIME / 'inputs.sha256').read_bytes()
 if sha(manifest) not in MANIFESTS:
@@ -809,7 +809,7 @@ check(hid_check['slots'] == 334 and len(hid_check['bindings']) == 77 and
                             b'pong-touch: HID event service=', b'pong-touch: HID report=')),
       'touch16: IOHIDDevice 334 slots, 77 bindings, event service and display pairing')
 check(all(x in src for x in ('Continuous=208','DesktopWait=210','advance(DesktopWait,Inspect)',
-                             'nowMs()-since>=5000','stage==Inspected ? Survey : stage==Idle ? RouteCheck : Prepare',
+                             'nowMs()-since>=1000','stage==Inspected ? Survey : stage==Idle ? RouteCheck : Prepare',
                              'waiting==AwaitPost ? Continuous : request','if (continuous()) return true;',
                              '__atomic_load_n(&native_legacy_stage','__atomic_load_n(&pong_display_copies',
                              '__atomic_load_n(&pong_display_transfers','__atomic_load_n(&pong_metal_pid')) and
@@ -836,7 +836,7 @@ check('pong-fb-test' not in expected_args and not any(s in kc for s in
 check(all(s in kc for s in (b'pong_metal\0', b'pong_smp_report\0', b'_pong_smp_report', b'_pong_smp_line')),
       'dev: live Metal and SMP diagnostic switches')
 cache = OUT / 'tree/.cache/xnu-work'
-check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d', 'bsd/kern/kern_exec.c': 'b8f7c303b400b3a1a8791bd7e123d2710aee0998a13f6ba83b8e8d38821f6c17', 'bsd/vfs/vfs_syscalls.c': '7c8089c6d8c95e5c1655e16de0e551ca185ab9897bc8e34999b405bf61fd6de2'}.items()) and
+check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d', 'bsd/kern/kern_exec.c': '8216c8651f332f0f0e7c58f515eaa84e7696131497147826221a759fd232e989', 'bsd/vfs/vfs_syscalls.c': '7c8089c6d8c95e5c1655e16de0e551ca185ab9897bc8e34999b405bf61fd6de2'}.items()) and
       'apfs-boot-shim=1' in expected_args.split() and 'boot-payload-release=1' not in expected_args.split() and
       not any(x.startswith(('gpu-addon=', 'gpu-bundle-system=')) for x in expected_args.split()) and
       b'/Library/GPUBundles/' in kc and b'/private/var/ngpu/%s' in kc,
@@ -940,8 +940,8 @@ check(all(x in kc for x in (b'pong_panel_state', b'pong_brightness', b'pong_powe
       'if (!ignoring && pong_panel_blank())' in src,
       'panel: opt-in DSI, backlight, sleep, observer and HID')
 display_report = json.loads((OUT / 'tree/build/native-legacy-display/build-report.json').read_text())
-check(all(display_report['source_sha256'].get('kits/pong/'+n)==h for n,h in {'PongDpu.h': '24f1ae6309e1c89584a790509129972e8abc15392a8755e1ef196a28ce2c9c65', 'PongDpuPlan.h': 'ec9de3574e0196a0578af9f33a7e62d9df9d2d0e90280da40dd74febb2093479', 'PongVsync.inc': '4a6c13e65268cb148c756db1f8d53fdf57e4ffdd5ac4dac9afffed99154ee364'}.items()) and
-      sha(Path('/work/UniXNU-pong-root/package/Gpu/PongDpuControl.c').read_bytes())=='97ad9f13d55933b999c1285030d4ccc78c556e71c06d9f12ca8a1c9d433f31e4' and
+check(all(display_report['source_sha256'].get('kits/pong/'+n)==h for n,h in {'PongDpu.h': 'c811a8ab1bcbdf5728304dac901127cd082bed1094356e71b425a6e7968c7663', 'PongDpuPlan.h': '6e5f3ec387811e244b7fe5bf8655be2eb64c80617a582d0f471d6d9a61ab3636', 'PongVsync.inc': 'dc405c2953058d7da9e12fe94870fdbc5a07fb0d53a20afa0fa717f8efb7b3bd'}.items()) and
+      sha(Path('/work/UniXNU-pong-root/package/Gpu/PongDpuControl.c').read_bytes())=='9eca33489f81aeb7479108a82bdf31feaf5e9a48a8adbb25f7e087dc7e841f95' and
       sha(Path('/work/UniXNU-pong-root/package/Gpu/PanelControl.c').read_bytes())=='0f9b88f7bc2682cb659c69b5402d07e2adbfd15d9429410a65bb13452ad1a713' and
       sha(Path('/work/UniXNU-pong-root/package/Panel/Panel.h').read_bytes())=='93668b4c0101d7a82673e08f15b62a66330631337f72d6b0c030783a98074c9d' and
       all(s in (OUT/'tree/build/native-legacy-display/NativeLegacyDisplay.cpp').read_text() for s in
@@ -963,7 +963,7 @@ check(all(s in kc for s in (b'NativeLegacyDisplay', b'_native_legacy_display_pro
                            b'pong-display: summary WS attempts', b'pong-display: summary at',
                            b'pong-display: summary clients', b'pong-display: summary transfers'))
       and display_report['virtual_entries'] == 483 and display_report['fixture_sha256'].startswith('8a11d93a')
-      and not display_report['weak_cxx_definitions'] and len(display_report['owned_entries']) == 33 and {259, 261, 391} <= set(display_report['owned_entries'])
+      and not display_report['weak_cxx_definitions'] and len(display_report['owned_entries']) == 34 and {259, 261, 391} <= set(display_report['owned_entries'])
       and sha((OUT / 'tree/build/native-legacy-display/libNativeLegacyDisplay.late.a').read_bytes()) ==
           display_report['archive_sha256'],
       f'display: NativeLegacyDisplay + pong probe linked (archive {display_report["archive_sha256"][:12]}, '
@@ -990,9 +990,9 @@ check(all(s in kc for s in (b'pong-display2: render %ux%u -> GOP %ux%u', b'ms=%u
                             b'workUs=%u blitUs=%u maxUs=%u'))
       and b'%s%u=%u,%u->%u,%u' not in kc
       and all(display_report['source_sha256'].get('kits/pong/'+name)==digest for name,digest in (
-          ('PongMode.h','7a8989c5d065ea2cc02614f79fa74a95e75413ef5cf013be4a0d9bd96d388b70'),
-          ('PongScanout.h','9e111cb7b85aa9dc99b08615fda66b9eba5d749d62c886815a488403ae498793'),
-          ('PongScale.patch','46ffff9388888145a655005b26e3b7ab904e9a23ba821b487239be8751333580')))
+          ('PongMode.h','eaea9be8ccd4fb69e593117c9183e43879ca2917403b4ae9a5b809f97645cad6'),
+          ('PongScanout.h','500ac26a7c9b66ba9f163db28745f80b3624fd3bd24b60faeb99e3418e851e6d'),
+          ('PongScale.patch','27a1dccdbfb8d61804b789b65d4d8467378b507ddb85365e85d71fa029efdbd1')))
       and all(any(p.endswith('/' + name) for p in display_report['source_sha256'])
               for name in ('PongScale.patch', 'PongScanout.h', 'PongMode.h'))
       and expected_args.split().count('offline-legacy-unit-scale=1') == 1,
@@ -1024,7 +1024,7 @@ check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
           ('SlpiLink.h','1bbad72767527ce347a46dc83833b58e3a4fc312916363c57d8dff77748c2d01'),
           ('SlpiPin.h','40e9dc0b9576ff8aab57b03349fa98ee552008f10eb38314af008bc273c88594'),
           ('SlpiRing.h','9895e4f3f6f1814e754b2aa3c8c8ce2b214bcbff1629dc39e9fe08581e847fdf'),
-          ('SlpiRoute.h','950c29d985d297e0400688251f49a3a923b374efbcbd111606fc4f148e1d2352'),
+          ('SlpiRoute.h','c37a040d90d85881c41a46f833c601b028a9ddc557d601ad91fe15970c7a0588'),
           ('SlpiShim.h','953e53e9e4f250a0eebd9155ddb9d572d14747b657596f4361ac739b4f6ed21d'),
       ))
       and sorted(p.name for p in touch.parent.rglob('*.c*') if 'slpi_launch(' in p.read_text(errors='ignore'))==['Slpi.cpp','SlpiControl.c']
@@ -1106,6 +1106,7 @@ check(chosen.get('text-fixups') == (b'dyld_shared_cache_arm64e.01,24dfe68,750200
                                     b'dyld_shared_cache_arm64e.03,5b6cda8,293d5439290100520801090ae87f00b9,0811490a69d42f90293d54390901290a\0'
                                     b'dyld_shared_cache_arm64e.03,5b6cdc0,480100b4081140f9084d40f9e80000b4,e80000b4081140f9084d40f9880000b4\0'
                                     b'dyld_shared_cache_arm64e.03,5b6cdd8,e8179f1ae97f40b90901090ae97f00b9,29019f1a290100121f2003d5e97f00b9\0'
+                                    b'dyld_shared_cache_arm64e.03,5d978c8,0001679e0021601ec0000054fd7b43a9,0801669e1fcd40f2c0000054fd7b43a9\0'
                                     b'Language Chooser,8270,e4720094e0000034e00314aae2031aaa,e472009407000014e00314aae2031aaa\0'
                                     b'Language Chooser,50144,c7700094e0000034e00314aae2031aaa,c770009407000014e00314aae2031aaa\0'),
       'metal: exact SkyLight timeout, QuartzCore BGRA and ROI culling guard fixups in /chosen')

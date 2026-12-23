@@ -57,6 +57,33 @@ sysctl_pong_gpu_guest SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_guest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu_guest, "I", "GPU clients beside WindowServer: 0 none, 1 one root pong-gpu-oracle, N up to N apps");
 
+/* kern.pong_gpu_ttbr: who switches between the apps' page tables. Write 2 (the GPU, in its ring) or 1 (the CPU, with the GPU empty). */
+extern int native_adreno_table_mode(unsigned,unsigned *,unsigned);
+static int
+sysctl_pong_gpu_ttbr SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    unsigned v[17]={0};
+    char text[8]={0},msg[320];
+    if (req->newptr) {
+        if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+        if (req->newlen==0 || req->newlen>=sizeof text) return EINVAL;
+        const int error=SYSCTL_IN(req,text,req->newlen);
+        if (error) return error;
+        if ((text[0]!='1' && text[0]!='2') || (text[1] && text[1]!='\n')) return EINVAL;
+        if (native_adreno_table_mode((unsigned)(text[0]-'0'),v,17)) return EIO;
+        return 0;
+    }
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof msg);
+    if (native_adreno_table_mode(0,v,17)) return ENXIO;
+    const int n=snprintf(msg,sizeof msg,"%u by=%s switches gpu=%u cpu=%u vms=%u peak=%u made=%u freed=%u err=%x step=%x aperture=%x/%x check=%x steps=%x/%x/%x/%x/%x",
+        v[0],v[0]==2?"gpu":"cpu",v[1],v[2],v[5],v[6],v[3],v[4],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16]);
+    if (n<0 || (size_t)n>=sizeof msg) return EIO;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_ttbr, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_ttbr, "A", "Who switches the GPU's page tables: 2 the GPU, 1 the CPU");
+
 extern int pong_hang_read(const void **,size_t *);
 extern void pong_hang_done(void);
 extern volatile uint32_t native_adreno_recovery[8];
@@ -151,6 +178,36 @@ sysctl_pong_gpu_touch_level SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_touch_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu_touch_level, "I", "Lowest HFI level 1..13 while a finger is down, 0 off");
+
+extern int pong_gpu_ifpc(void);
+extern int pong_gpu_ifpc_set(int);
+extern int pong_gpu_ifpc_text(char *,size_t);
+static int
+sysctl_pong_gpu_ifpc SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    int value=pong_gpu_ifpc();
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    return pong_gpu_ifpc_set(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_ifpc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_ifpc, "I", "1: the GMU may turn the GPU's core off between jobs, 0: it stays on");
+static int
+sysctl_pong_gpu_ifpc_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    char msg[900];
+    if(!req->oldptr)return SYSCTL_OUT(req,NULL,sizeof msg);
+    const int n=pong_gpu_ifpc_text(msg,sizeof msg);
+    if(n<0)return ENXIO;
+    if((size_t)n>=sizeof msg)return EOVERFLOW;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_ifpc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_ifpc_stats, "A", "How the GPU's core slept. Reading does not wake it");
 
 extern unsigned pong_gpu_rule;
 static int

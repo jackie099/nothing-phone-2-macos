@@ -178,6 +178,16 @@ struct Stream {
         awake=true; // bring-up completed an IBS wake
         idle=t+2000;
     }
+    // How long the thread may sleep if neither side brings anything. 0: it has to look by itself all the time, for room in the queue.
+    unsigned rest(uint64_t t,unsigned most) const {
+        if (held) return 0;
+        uint64_t until=t+most;
+        auto by=[&](uint64_t when) { if (when<until) until=when; };
+        if (rx.used) by(rxDeadline);
+        if (awake) by(idle);
+        else if (tx.done()) by(retry);
+        return until>t?unsigned(until-t):1;
+    }
     template<class Link>
     int pump(Link &io,unsigned client,bool coexist,bool &work) {
         unsigned budget=512;

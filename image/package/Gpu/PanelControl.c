@@ -4,10 +4,12 @@
 #include <sys/sysctl.h>
 #include <sys/kauth.h>
 #include <sys/errno.h>
+#include <kern/kalloc.h>
 
 extern int pong_panel_get(int);
 extern int pong_panel_request(int,int);
 extern bool pong_usb_active(void);
+extern int pong_pmic_format(char *,int);
 
 static int
 sysctl_pong_panel SYSCTL_HANDLER_ARGS
@@ -52,3 +54,21 @@ PANEL_CTL(pong_powerkey_waketaps,23,RD,"Right Shift taps sent to wake a sleeping
 PANEL_CTL(pong_touch_ignored,24,RD,"Contacts on a dark panel, used only to wake it");
 PANEL_CTL(pong_panel_hold_ms,25,RD,"Milliseconds from dark to the copied path before the last sleep");
 PANEL_CTL(pong_panel_hold_fails,26,RD,"Zero-copy did not let go in time, panel stayed lit");
+
+static int
+sysctl_pong_pmic SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    enum { size=8192 };
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    if (req->newptr) return EPERM;
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,size);
+    char *text=kalloc_data(size,Z_WAITOK|Z_ZERO);
+    if (!text) return ENOMEM;
+    const int used=pong_pmic_format(text,size);
+    const int error=used<0?EBUSY:SYSCTL_OUT(req,text,(size_t)used+1);
+    kfree_data(text,size);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_pmic, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED, NULL, 0, sysctl_pong_pmic, "A",
+    "Converters and regulators of the power chips: type, status, millivolts, mode, enable (read only)");

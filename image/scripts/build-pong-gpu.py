@@ -139,6 +139,16 @@ for unit in sorted([*slpi.glob('*.c'),*slpi.glob('*.cpp')]):
     assert unit.stem not in {o.stem for o in objects}
     objects.append(compile_file(unit,('-I',str(slpi),'-I',str(adsp))))
     print('pong-slpi compiled',unit.name,flush=True)
+# VideoToolbox's door (Iris/PongVideoToolbox.cpp): its classes are registered when kern.pong_vt is set to 1 for the first time.
+init='__GLOBAL__sub_I_PongVideoToolbox.cpp'
+door=out/'PongVideoToolbox.o'
+late=out/'PongVideoToolbox.late.o'
+assert door in objects and door.read_bytes().count(b'__mod_init_func')==1
+subprocess.run([objcopy,'--remove-section=__DATA,__mod_init_func','--globalize-symbol='+init,door,late],check=True)
+late.chmod(0o600)
+assert any(n==init and k&1 for n,k in symbols(late.read_bytes()))
+check_object(late.read_bytes(),late.name)
+objects[objects.index(door)]=late
 for obj in objects:
     assert obj.stat().st_mode&0o077==0
     raw=obj.read_bytes()

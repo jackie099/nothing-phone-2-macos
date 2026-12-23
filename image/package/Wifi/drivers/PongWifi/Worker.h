@@ -11,6 +11,18 @@ bool pong_wifi_drain(void);
 int pong_wifi_link(bool);
 void pong_wifi_net_stats(void);
 void nw_wifi_scrub(void);
+extern unsigned nw_wifi_rekey,nw_wifi_rekey_test;
+int nw_wifi_rekey_text(char *,unsigned);
+extern unsigned nw_wifi_agg,nw_wifi_count_again;
+int nw_wifi_agg_text(char *,unsigned);
+int nw_wifi_link_text(unsigned,char *,unsigned);
+extern unsigned nw_wifi_fix,nw_wifi_break;
+int nw_wifi_join_text(char *,unsigned);
+int nw_wifi_dump_ready(void);
+extern unsigned pong_wifi_rest,nw_wifi_rest;
+unsigned nw_wifi_resting(void);
+bool pong_panel_dark(void);
+void nw_wifi_dump_words(void);
 }
 unsigned joinRequest,enableData,stats,autoDisabled;
 #include "Retry.h"
@@ -23,7 +35,7 @@ extern "C" int pong_wifi_en1(const uint8_t *);
 extern "C" {
 extern unsigned nw_wifi_reused,nw_wifi_allocated,nw_wifi_peak_rx,nw_wifi_step_busy,nw_wifi_step_idle;
 extern unsigned nw_wifi_refilled,nw_wifi_short;
-extern unsigned nw_wifi_rx_path[3],nw_wifi_tx_path[3];
+extern unsigned nw_wifi_rx_path[4],nw_wifi_tx_path[4];
 unsigned nw_wifi_queue_drops(void);
 }
 void summary(){
@@ -32,9 +44,18 @@ void summary(){
        dispatches,late,peakUs,nw_wifi_step_busy,nw_wifi_step_idle);
  IOLog("PongWifi: rxPeak=%u rxOverflow=%u refill=%u short=%u reuse=%u fresh=%u\n",
        nw_wifi_peak_rx,nw_wifi_queue_drops(),nw_wifi_refilled,nw_wifi_short,nw_wifi_reused,nw_wifi_allocated);
+ // sweep: with or without a vector in the same round. kern.pong_wifi_irq_status has them apart.
  IOLog("PongWifi: vector/sweep/queued rxRefill=%u/%u/%u txDone=%u/%u/%u\n",
-       nw_wifi_rx_path[0],nw_wifi_rx_path[1],nw_wifi_rx_path[2],
-       nw_wifi_tx_path[0],nw_wifi_tx_path[1],nw_wifi_tx_path[2]);
+       nw_wifi_rx_path[0],nw_wifi_rx_path[1]+nw_wifi_rx_path[2],nw_wifi_rx_path[3],
+       nw_wifi_tx_path[0],nw_wifi_tx_path[1]+nw_wifi_tx_path[2],nw_wifi_tx_path[3]);
+ char text[640];
+ nw_wifi_rekey_text(text,sizeof text);
+ IOLog("PongWifi: %s\n",text);
+ nw_wifi_agg_text(text,sizeof text);
+ IOLog("PongWifi: %s\n",text);
+ nw_wifi_join_text(text,sizeof text);
+ IOLog("PongWifi: %s\n",text);
+ for(unsigned line=0;nw_wifi_link_text(line,text,sizeof text)>0;line++)IOLog("PongWifi: %s\n",text);
 }
 bool permitted(){return !cancel()&&!counter(&autoDisabled)&&pong_wifi_flag(0);}
 #include "Air.h"
@@ -128,6 +149,17 @@ void serviceRequests(){
  Air::tick();
  servicePort();
 }
+// kern.pong_wifi_rest: 1 the link rests between two transfers, 2 the radio rests between beacons while the screen is dark, 4 always.
+void restTick(){
+ static uint64_t next;
+ const uint64_t t=now();
+ if(t<next)return;
+ next=t+100;
+ const unsigned want=counter(&pong_wifi_rest);
+ if(bool(want&1)!=linkRests&&!linkRest(want&1)){log(3,"the link has no rest states");__atomic_fetch_and(&pong_wifi_rest,~1u,__ATOMIC_RELAXED);}
+ linkLook();
+ __atomic_store_n(&nw_wifi_rest,want&4||(want&2&&pong_panel_dark()),__ATOMIC_RELAXED);
+}
 void scanned(){complete=true;}
 void results() {
 
@@ -151,38 +183,66 @@ bool wifiRoute(bool enable) {
  pong_audio_route_unlock();
  return ok;
 }
+#include "Restart.h"
 [[noreturn]] void finish(bool failed) {
- state(9);
- Air::shutdown();
+ // Trouble with the route itself (state 2) is nothing to try again.
+ bool again=failed&&counter(&phase)!=2&&mayRestart();
+ state(again?Restarting:9);
+ if(again)Air::pause();
+ else Air::shutdown();
  if(!quietBoot)IOLog("PongWifi: stopping stage=%u err=%d MSI=%u\n",nw_wifi_stats.stage,nw_wifi_stats.last_err,
   __atomic_load_n(&msiArrivals,__ATOMIC_RELAXED));
  pong_wifi_link(false);if(!quietBoot)summary();nw_wifi_scrub();
+ // A stopped firmware is still writing down why. Reads only.
+ if(nw_wifi_firmware_error()){
+  for(unsigned i=0;i<30&&!nw_wifi_dump_ready();i++)IOSleep(100);
+  nw_wifi_dump_words();
+ }
  // One dispatcher, external producers now gated. Never re-enter Linux
  // teardown from nested waits or after RDDM. Retain every backing page.
  if(receiver)disarmMsi();
  if(tlmm.v){
   pin(94,1u|1u<<9,0);IOSleep(10);
   if(hostMmioReady)parf.w(0x1b0,parf.r(0x1b0)&~(1u<<8));
-  // A concurrent BT worker owns the XO pulse and will unwind on phase 9.
+  // A concurrent BT worker owns the XO pulse and will unwind on phase 9 or 16.
   for(unsigned i=0;i<250 && counter(&wcnBusy);i++)IOSleep(1);
   WcnLease lease;
   pin(80,1u|1u<<9,0);
   if(lease.held)pin(204,1u|1u<<9,0);
   IOSleep(20);
   if((tlmm.r((80-80)*4096+4)|tlmm.r((94-80)*4096+4)|(lease.held?tlmm.r((204-80)*4096+4):0))&2){
-   failed=true;log(3,"reset output mismatch");
+   failed=true;again=false;log(3,"reset output mismatch");
   }else log(6,"PERST# asserted WLAN_EN=0 XO=0");
  }
  if(!liveRoute)log(6,"no confirmed SID, retaining any partial setup");
  else if(!wifiRoute(false)){failed=true;log(3,"route uncertain, retained");}
  else log(6,"SID detached");
+ // The restart looks at pins and route again and gives up if either is not as it must be.
+ if(again){
+  if(startAgain()){thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();}
+  log(3,"no thread for a restart");
+ }
+ Air::shutdown();
  state(failed?11:10);
  log(6,"worker stopped, shared rails and DMA retained until reboot");
  thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();
 }
 void worker(void *automatic,wait_result_t) {
- autoJoin=automatic!=nullptr;
+ autoJoin=automaticStart=automatic!=nullptr;
  quietBoot=autoJoin;
+ if(!restarts){
+  keepLinux();
+  // Before the first join: a new handshake needs the PMK of this one.
+  PE_parse_boot_argn("pong-wifi-rekey",&nw_wifi_rekey,sizeof nw_wifi_rekey);
+  unsigned agg=0;
+  if(PE_parse_boot_argn("pong-wifi-agg",&agg,sizeof agg)&&agg<=64)__atomic_store_n(&nw_wifi_agg,agg,__ATOMIC_RELAXED);
+  unsigned fix=0;
+  if(PE_parse_boot_argn("pong-wifi-fix",&fix,sizeof fix)&&fix<=31)__atomic_store_n(&nw_wifi_fix,fix,__ATOMIC_RELAXED);
+  unsigned most=0;
+  if(PE_parse_boot_argn("pong-wifi-restart",&most,sizeof most)&&most<=MostRestarts)__atomic_store_n(&pong_wifi_restart,most,__ATOMIC_RELAXED);
+  unsigned sleeps=1;
+  if(PE_parse_boot_argn("pong-wifi-irq",&sleeps,sizeof sleeps)&&!sleeps)naps.allow(false);
+ }
  traceState(1);
  if(!quietBoot)IOLog("PongWifi: corecrypto ready=%d\n",wifi_crypto_ready());
  log(6,"cold start, WCN6855 hw2.1 / 04866.5 / r32");
@@ -215,6 +275,7 @@ void worker(void *automatic,wait_result_t) {
   poll();
   if(__atomic_exchange_n(&stats,0u,__ATOMIC_ACQ_REL))summary();
   serviceRequests();
+  if(ready)restTick();
   bool more=pong_wifi_drain();
   int busy=nw_wifi_step();
   if(busy<0||nw_wifi_firmware_error())finish(true);
@@ -252,25 +313,44 @@ void worker(void *automatic,wait_result_t) {
   rounds=0;
   unsigned v=counter(&phase);
   bool fast=v==4||v==5||v==12;
-  waitWorker((busy||more)?1:fast?5:v==15?insuranceMs():50);
+  const unsigned ms=(busy||more)?1:fast?5:v==15?idleMs():50;
+  if(ms)waitWorker(ms);
  }
 }
 }
 extern "C" void PongWifiRandom(void *p,size_t n){read_random(p,n);}
+extern "C" int pong_wifi_rest_text(char *text,unsigned size){
+ const unsigned r=nw_wifi_resting();
+ return snprintf(text,size,"rest=%u link=%u awake/asleep=%u/%u radio=%u changes=%u",counter(&pong_wifi_rest),linkRests,counter(&linkAwake),counter(&linkAsleep),r&1,r>>1);
+}
+extern "C" int pong_wifi_restart_text(char *text,unsigned size){
+ return snprintf(text,size,"restarts=%u allowed=%u state=%u heapLeftKB=%u",restarts,counter(&pong_wifi_restart),counter(&phase),unsigned(heapLeft/1024));
+}
 extern "C" unsigned pong_wifi_state(void){return __atomic_load_n(&phase,__ATOMIC_ACQUIRE);}
 static int requestWifi(unsigned command,bool automatic) {
  unsigned v=pong_wifi_state();
  if(!command){
   __atomic_store_n(&autoDisabled,1u,__ATOMIC_RELEASE);
-  if((v&&v<9)||v>=12){__atomic_store_n(&stopRequested,1u,__ATOMIC_RELEASE);signalWorker();}
+  if((v&&v<9)||v>=12){__atomic_store_n(&stopRequested,1u,__ATOMIC_RELEASE);signalWorker();bt_ring();}
   return 0;
  }
  unsigned enabled=0;
  if(!PE_parse_boot_argn("pong-wifi",&enabled,sizeof enabled)||enabled!=1)return EPERM;
  if(!desktopReady()||cancel())return EAGAIN;
  if(command==6){
-  if(v<4||(v>=9&&v<=11))return EBUSY;
+  if(v<4||(v>=9&&v<=11)||v==Restarting)return EBUSY;
   __atomic_store_n(&stats,1u,__ATOMIC_RELEASE);signalWorker();return 0;
+ }
+ if(command>=7&&command<=9){
+  if(v!=13&&v!=15)return EBUSY;
+  __atomic_store_n(&nw_wifi_rekey_test,command-6,__ATOMIC_RELEASE);signalWorker();return 0;
+ }
+ if(command==10){
+  __atomic_store_n(&nw_wifi_count_again,1u,__ATOMIC_RELEASE);signalWorker();return 0;
+ }
+ if(command==11||command==12){
+  if(v<5||(v>=9&&v<=11)||v==Restarting)return EBUSY;
+  __atomic_store_n(&nw_wifi_break,command-10,__ATOMIC_RELEASE);signalWorker();return 0;
  }
  if((command==2||command==4||command==5) && v>=5 && Air::blockManual())return EBUSY;
  if(command==4){

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include <stdint.h>
-enum Field { Status, Present, Capacity, Voltage, Current, Usb, Temperature, Count };
+enum Field { Status, Present, Capacity, Voltage, Current, Usb, Temperature, UsbVoltage, UsbCurrent, Count }; // from Temperature on: nice to have
 struct Sample {
     int32_t value[Count];
     unsigned valid;
@@ -15,6 +15,8 @@ struct Sample {
     int mv() const {return value[Voltage]/1000;}
     int ma() const {return value[Current]/1000;}  // battmgr reports + while charging (observed 2026-12-21: status=charging raw_uA=+552000); Apple Amperage is + while charging
     bool temp() const {return (valid&(1u<<Temperature)) && value[Temperature]>=-4000 && value[Temperature]<=9000;}
+    // What the cable delivers. With a full battery and no battery current this is all the phone uses.
+    bool input() const {return ((valid>>UsbVoltage)&3)==3 && value[UsbVoltage]>=0 && value[UsbVoltage]<=25000000 && value[UsbCurrent]>=-10000000 && value[UsbCurrent]<=10000000;}
     const char *state() const {
         const char *names[]={"unknown","charging","discharging","not-charging","full"};
         return names[(unsigned)value[Status]<=4 ? value[Status] : 0];
@@ -27,9 +29,9 @@ struct Query {
     unsigned field;
     bool pending, answered;
     void prepare(unsigned f) {
-        const unsigned properties[Count]={0,2,4,7,9,0,12};
+        const unsigned properties[Count]={0,2,4,7,9,0,12,1,3};
         field=f;
-        words[0]=32778; words[1]=1; words[2]=f==Usb ? 0x32 : 0x30;
+        words[0]=32778; words[1]=1; words[2]=f==Usb || f==UsbVoltage || f==UsbCurrent ? 0x32 : 0x30;
         words[3]=0; words[4]=properties[f]; words[5]=0;
         pending=answered=false;
     }

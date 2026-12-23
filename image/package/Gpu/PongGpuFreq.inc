@@ -2,6 +2,7 @@
 // Included inside the platform namespace. The held worker owns HFI until
 // reset. The sysctl lock protects only the published copy and pin request.
 extern "C" {
+unsigned pong_heat_gpu_cap(void); // PongHeat.c: the highest level the temperature allows
 // Written by the touch thread on every report with a finger down.
 __attribute__((used)) uint64_t pong_gpu_touch_at = 0;
 __attribute__((used)) unsigned pong_gpu_touch_level = 0; // kern.pong_gpu_touch_level, 0 = off: no gain measured 2026-12-22 (100.1 vs 100.0 fps)
@@ -65,7 +66,7 @@ static void stopScaling(PongFreqStatus &r,unsigned error,PongGpuStatus result=Po
     // confirmed index was 2. Never reset CM3 under live WindowServer work.
     if(gpuState()!=5)r.level=0;
     else if(r.level!=2 || error==PongFreqVote) {
-        if(gx_live() && !PongAdrenoGmuVotePerfLevel(&gmu,2,1)) {
+        if(live() && !PongAdrenoGmuVotePerfLevel(&gmu,2,1)) {
             completed(r,2);
             r.rollback=1;
         } else {
@@ -91,7 +92,7 @@ static constexpr unsigned selectors=0x19171320; // XOCLK0 busy, XOCLK1..3 BCL
 static bool setupCounters()
 {
     // Stock Cape GICD. Observe pending bits only. No IRQ enable or clear.
-    if(!map(dist,0x17100000,0x1000) || gpuState()!=5 || !gx_live() || healthy(nullptr))return false;
+    if(!map(dist,0x17100000,0x1000) || gpuState()!=5 || !live() || healthy(nullptr))return false;
     const auto &gm=windows[PongGpuGmu];
     // Nothing gen7_start and gen7_gmu_register_config. Only count events.
     // No change to AOSS ACD or the TZ-dependent BCL feature state.
@@ -107,7 +108,8 @@ static bool sample(PongSample &s,PongFreqStatus &r)
         r.lastSampleValue=value;
         return false;
     };
-    if(!gx_live())return bad("gx_live",0);
+    // Everything here but the CP's cycle counter is in the GMU's part. The governor must not wake GX every 8 ms.
+    if(!live())return bad("live",0);
     if(int rc=healthy(nullptr))return bad("healthy",rc);
     const auto &gm=windows[PongGpuGmu];
     const auto &core=windows[PongGpuCore];
@@ -120,8 +122,9 @@ static bool sample(PongSample &s,PongFreqStatus &r)
     if(v!=0xff000000)return bad("busy_mask",v);
     if(int rc=readCounter(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_INFO),v))return bad("gmu2host.read",rc);
     if(v&((1u<<23)|(1u<<15)))return bad("gmu2host",v);
+    const bool was=sleeps();
     if(int rc=readCounter(gm,gmOffset(0x23b05),v))return bad("ao.read",rc);
-    if(v&0x29)return bad("ao",v);
+    if(ifpc.aoFault(v,was))return bad("ao",v);
     // SPI 19/30/31 (CPU LMh/DCVSH), SPI 286 (GPU frequency limiter).
     if(int rc=readCounter(dist,0x204,cpu))return bad("cpu_irq.read",rc);
     if(int rc=readCounter(dist,0x224,limit))return bad("gpu_irq.read",rc);
@@ -131,18 +134,23 @@ static bool sample(PongSample &s,PongFreqStatus &r)
             return bad(i==0?"limit0.read":i==1?"limit1.read":"limit2.read",rc);
     // As in fdperf, CP_ALWAYS_COUNT cycles per microsecond. Observe CP0
     // only while it has selector 0. Never reprogram a client's counter.
+    // It is in GX and lost with it: only while GX is held anyway. The governor does without.
     if(int rc=readCounter(gm,gmOffset(0x1f844),s.busy))return bad("busy.read",rc);
-    if(!cycleDenied) {
+    if(!cycleDenied && ifpc.held()) {
         if(readCounter(core,0x8d0*4,v))cycleDenied=true;
         else if(!v) {
             s.cyclesValid=!readCounter(core,0x300*4,s.cycles);
             cycleDenied=!s.cyclesValid;
         }
+        ifpc.leave(IfpcHold);
     }
     s.us=microseconds();
     return true;
 }
 
+// After four windows at the lowest clock without new work and with next to nothing to do, the next look waits until the GPU gets work or a finger lands.
+// 100 ms at most: for the health checks in sample(), and far below the second that the counters last.
+constexpr unsigned kStillWindows=4,kStillMs=100;
 static void scale()
 {
     PongFreqStatus r={};
@@ -159,7 +167,8 @@ static void scale()
         PongVoteGuard guard;
         if(!guard.held || !setupCounters())return stopScaling(r,PongFreqSetup);
     }
-    unsigned failures=0,skip=0;
+    unsigned failures=0,skip=0,still=0,seen=0;
+    dbgGpu.ring=[] {pong_quiet_ring(PongQuietGpu);};
     for(;;) {
         if(r.active || failures) {
             // Waiting out the whole period would start every drag with four slow frames.
@@ -169,11 +178,15 @@ static void scale()
                 IOSleep(8);
                 if(!was && !failures && fingerDown())break;
             }
+            if(still>=kStillWindows && !fingerDown())pong_quiet_nap(PongQuietGpu,seen,kStillMs);
         }
+        // Whatever comes after this ends the next nap. What came before it may only just have begun: count the windows from here again.
+        if(const unsigned now=pong_quiet_seen(PongQuietGpu);now!=seen) {seen=now;still=0;}
         PongVoteGuard guard;
         if(!guard.held) {IOSleep(2);continue;}
         if(gpuState()!=5 || cancelled())return stopScaling(r,PongFreqStopped);
-        if(pong_gpu_fault_count())return stopScaling(r,PongFreqFault);
+        // A page fault of an app is terminated and the GPU goes on (pong_clear_user_fault). It used to end the scaling here, and one
+        // bad read of any app kept the GPU at 285 MHz until the next boot (2026-12-22). A fault that is fatal leaves state 5.
         if(r.active && dbgGpu.claim()){
             unsigned level=r.level;
             int rc=dbgMillis()>=dbgGpu.until ? ETIMEDOUT :
@@ -189,6 +202,7 @@ static void scale()
                 return stopScaling(r,PongFreqVote,PongGpuIo);
             continue;
         }
+        ifpc.look();
         if(skip) {--skip;continue;}
         PongSample current={};
         unsigned to=0;
@@ -211,6 +225,7 @@ static void scale()
             governor.floor=fingerDown()?(want>13?13:want):0;
             governor.fast=__atomic_load_n(&pong_gpu_rule,__ATOMIC_RELAXED);
             to=governor.next(current,r);
+            if(const unsigned cap=pong_heat_gpu_cap();to>cap)to=cap;
         }
         if(!to) {
             if(++r.sampleErrors==1)
@@ -220,6 +235,7 @@ static void scale()
             // through attempt eight, within the 1 s counter window).
             if(++failures>=8)return stopScaling(r,PongFreqSample);
             skip=failures==1?1:2;
+            still=0;
             publishFreq(r);
             continue;
         }
@@ -233,6 +249,7 @@ static void scale()
             // The next rate interval straddles this transition.
             governor.prev.cyclesValid=false;
         }
+        still=r.level==1 && r.busy<=2 && r.pin<=0?still+1:0;
         publishFreq(r);
     }
 }

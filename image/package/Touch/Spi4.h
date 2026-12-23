@@ -53,7 +53,11 @@ static bool wrapper() {
     return fault("wrapper or DFS changed");
   return true;
 }
+// While input runs, one proof of the clock tree covers one packet: the engine's vote is ours from acquire() to release(), and only this
+// worker takes it back. Proving it anew before each of a packet's 200 register accesses took nine reads each time.
+static bool vouched;
 static bool powered() {
+  if (vouched && !halted) return true;
   return (wrapper() && (clockRead('7',Vote) & ~PcieVotes) == (HandoffVotes | Engine) && clockRead('8',0x274dc) == 0x4220 &&
           clockRead('9',0x27500) == 1) ||
          fault("SE4 clock lost");

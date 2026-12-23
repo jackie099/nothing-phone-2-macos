@@ -20,6 +20,8 @@ static bool issue(unsigned code) {
 }
 #include "AudioDma.h"
 
+#include "Mic.h"
+
 static QcomGlinkChannel *channel;
 static uint8_t storage[512*20],tx[512];
 static bool lost,running,cleanup,confirmed,uncertain;
@@ -36,8 +38,10 @@ static uint64_t addressOf(unsigned index){
 }
 static void channelState(void *,QcomGlinkChannel *,int up) {
     if(!up && running)lost=true;
+    if(!up)Mic::closed();
 }
 static void receive(void *,QcomGlinkChannel *,const uint8_t *p,uint32_t n){
+    if(Mic::receive(p,n))return;
     if(!running){DbgLink::receive(p,n);return;}
     GprPacket g={};
     if(gpr_decode(p,n,&g)!=GprOk || g.size!=n || g.header_bytes!=24 ||
@@ -93,6 +97,7 @@ static void listen(){
 static bool poll(){
     if(lost||ms()>=deadline||(!cleanup&&(aborting()||load(fault))))return false;
     if(!pump()||lost){lost=true;return issue(16);}
+    Mic::tick(channel);
     if(cleanup && uncertain)return false;
     return cleanup||(!aborting()&&!load(fault));
 }
@@ -304,7 +309,7 @@ static bool close(){
     });
     if(ok && clocked)ok=step(8,"release-prm",[]{return clockVote(false);});
     if(ok)ok=step(9,"restore",Speaker::restore);
-    ok=ok && muted && !(Dma::liveRoute && !installed);
+    ok=ok && muted && !((Dma::users&Dma::ForSpeaker) && !installed);
     if(ok && installed)ok=step(10,"detach",[]{return Dma::healthy() && Dma::detach();});
     if(!ok)issue(26);
     mark(11,ok?"complete":"quarantine",ok?"ok":"failed");
@@ -369,6 +374,7 @@ static void dispatch(){
     buffer->release();
 }
 static void offline(){
+    Mic::online(false);
     unsigned s=load(state);
     while(s<=1&&!__atomic_compare_exchange_n(&state,&s,7u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){}
 }

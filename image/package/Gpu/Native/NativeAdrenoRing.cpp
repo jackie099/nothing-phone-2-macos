@@ -102,6 +102,17 @@ extern "C" {volatile uint32_t native_adreno_ring_log[4][4+112];volatile uint32_t
 /* GPU page table switches: [0] by the CP (CP_SMMU_TABLE_UPDATE in a framed prologue), [1] by the CPU while the GPU was idle, [2] process
  * tables made, [3] process tables freed, [4] live process tables, [5] their peak, [6] the last failure (IOReturn), [7] its step. */
 extern "C" {volatile uint32_t native_adreno_table_switches[8];}
+/* Many registers in a row: the core is woken once and stays on until the last one. */
+class RingAwake final {
+    const NativeAdrenoRingIo &io_;
+    const unsigned right_;
+public:
+    explicit RingAwake(const NativeAdrenoRingIo &io):io_(io),right_(io.awake?io.awake(io.cookie):1) {}
+    ~RingAwake() {if(right_ && io_.release)io_.release(io_.cookie,right_);}
+    RingAwake(const RingAwake &)=delete;
+    RingAwake &operator=(const RingAwake &)=delete;
+    explicit operator bool() const {return right_!=0;}
+};
 IOReturn NativeAdrenoRing::poison()
 {
     poisoned_=true;return kIOReturnIOError;
@@ -138,7 +149,7 @@ IOReturn NativeAdrenoRing::readRptr(uint32_t *value)
     uint32_t rptr=0;
     /* A secondary ring has no CP_RB_RPTR of its own: the CP keeps its read pointer in the ring's record, whose rptr shadow the CP
      * writes to msm_rbmemptrs.rptr (the fence page's first word, the address the record names) whenever it switches away. */
-    if(secondary_ || preempt_) {
+    if(secondary_ || preempt_ || (io_.rptr_in_memory && io_.rptr_in_memory(io_.cookie))) {
         if(cache_.acquire(cache_.cookie,fence_,fence_bytes_))return poison();
         rptr=fence_[0];
     } else if(io_.read32(io_.cookie,RingRptr,&rptr))return poison();
@@ -161,6 +172,8 @@ IOReturn NativeAdrenoRing::stallState(uint32_t *out)
         0x0210,0x0211,0x0212,0x0213,0x0201,0x0821,0x0825,0x0824,RingRptr,RingWptr,
         0x0928,0x0929,0x092a,0x092b,0x092c,0x092d,0x0a66,0x0a6d,0x0a70,0x0a74,0x0a71,0x0a72};
     if(!out)return kIOReturnBadArgument;
+    const RingAwake up(io_);
+    if(!up)return poison();
     for(uint32_t i=0;i<NativeAdrenoRingStallWords;++i)
         if(io_.read32(io_.cookie,regs[i],&out[i]))return poison();
     return kIOReturnSuccess;
@@ -178,6 +191,8 @@ IOReturn NativeAdrenoRing::drainBus(uint32_t *ack)
     enum : uint32_t {GbifHalt = 0x3c45, GbifHaltAck = 0x3c46, ClientHalt = 1u, ArbHalt = 2u};
     if(!attached_ || poisoned_ || !ack)return kIOReturnNotReady;
     ack[0]=ack[1]=0;
+    const RingAwake up(io_);
+    if(!up)return poison();
     if(io_.write32(io_.cookie,GbifHalt,ClientHalt))return poison();
     for(unsigned i=0;i<20000 && !(ack[0]&ClientHalt);++i)if(io_.read32(io_.cookie,GbifHaltAck,&ack[0]))return poison();
     if(io_.write32(io_.cookie,GbifHalt,ClientHalt|ArbHalt))return poison();
@@ -537,6 +552,8 @@ IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t time
     enum : uint32_t {RbbmStatus=0x0210,GpuBusyIgnAhb=1u<<23};
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(!clock || !clock->now_us)return kIOReturnBadArgument;
+    const RingAwake up(io_);
+    if(!up)return poison();
     const uint64_t start=clock->now_us(clock->cookie);
     for(;;) {
         uint32_t rptr=0,status=0;
@@ -555,6 +572,8 @@ IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
     enum : uint32_t {Ib1Base=0x0928,Ib1Rem=0x092a,Ib2Base=0x092b,Ib2Rem=0x092d,RoqAvailIb1=0x0949,RoqAvailIb2=0x094a};
     if(!out)return kIOReturnBadArgument;
     if(!attached_)return kIOReturnNotReady;
+    const RingAwake up(io_);
+    if(!up)return kIOReturnIOError;
     uint32_t roq1=0,roq2=0;
     if(io_.read32(io_.cookie,Ib1Base,&out[0]) || io_.read32(io_.cookie,Ib1Base+1,&out[1]) ||
         io_.read32(io_.cookie,Ib2Base,&out[2]) || io_.read32(io_.cookie,Ib2Base+1,&out[3]) ||
@@ -570,6 +589,8 @@ IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
     enum : uint32_t {BvRptr=0x0a66,BvIb1Base=0x0a6d,BvIb1Rem=0x0a70,BvIb2Base=0x0a71,BvIb2Rem=0x0a74,BvRoqAvailIb1=0x0a90,BvRoqAvailIb2=0x0a91};
     if(!out)return kIOReturnBadArgument;
     if(!attached_)return kIOReturnNotReady;
+    const RingAwake up(io_);
+    if(!up)return kIOReturnIOError;
     uint32_t roq1=0,roq2=0;
     if(io_.read32(io_.cookie,BvRptr,&out[0]) || io_.read32(io_.cookie,BvIb1Base,&out[1]) || io_.read32(io_.cookie,BvIb2Base,&out[2]) ||
         io_.read32(io_.cookie,BvIb1Rem,&out[3]) || io_.read32(io_.cookie,BvIb2Rem,&out[4]) ||
@@ -581,6 +602,8 @@ IOReturn NativeAdrenoRing::busHalt(bool gx_off,unsigned spins)
 {
     enum : uint32_t {RbbmGbifHalt=0x0016,RbbmGbifHaltAck=0x0017,GbifHalt=0x3c45,GbifHaltAck=0x3c46,ClientHalt=1u,ArbHalt=2u};
     if(!attached_)return kIOReturnNotReady;
+    const RingAwake up(io_);
+    if(!up)return kIOReturnIOError;
     uint32_t ack=0;unsigned i=0;
     if(gx_off) {
         if(io_.write32(io_.cookie,RbbmGbifHalt,1))return kIOReturnIOError;

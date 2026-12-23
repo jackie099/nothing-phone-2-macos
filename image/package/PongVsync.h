@@ -6,6 +6,7 @@ extern "C" void pong_edge_prime_self(void); // osfmk/kern/sched_clutch.c
 extern "C" {
 unsigned pong_vsync_enabled = 1;
 unsigned pong_display_now_ms(void);
+extern int pong_rest; // PongCoreOff.c: kern.pong_rest, bit 0 = this clock
 extern unsigned pong_display_blit_us;
 void pong_smp_line(const char *);
 void pong_vsync_note_vbl(void *, unsigned);
@@ -35,7 +36,7 @@ static struct {
     Counter initial, request, powered, timerError;
     // All three elapsed-time totals use unsigned microseconds modulo 2^32.
     Counter timed, queueUs, workUs, maxUs;
-    Counter early;
+    Counter early, rests, resumes;
     Counter plane, pmState, pmWant, pmCaps, pmCalls, pmError, pmRoot, pmDom, pmMaps, pmRetry;
     Counter gamma, remap, matrix, device, mode, blank, irqSkip;
 } counts;
@@ -135,8 +136,8 @@ extern "C" int pong_vsync_format(char *buf, size_t size) {
     // Preserve the display2 response if large counter values exhaust the 768-byte sysctl.
     if (used < 0 || (size_t)used >= size) return used;
     const int extra = snprintf(buf + used, size - used,
-        " early=%u srcCache=inherit gamma=%u remap=%u matrix=%u device=%u mode=%u blank=%u irqSkip=%u",
-        c.early.get(), c.gamma.get(), c.remap.get(), c.matrix.get(), c.device.get(), c.mode.get(), c.blank.get(), c.irqSkip.get());
+        " early=%u rests=%u resumes=%u srcCache=inherit gamma=%u remap=%u matrix=%u device=%u mode=%u blank=%u irqSkip=%u",
+        c.early.get(), c.rests.get(), c.resumes.get(), c.gamma.get(), c.remap.get(), c.matrix.get(), c.device.get(), c.mode.get(), c.blank.get(), c.irqSkip.get());
     if (extra >= 0 && (size_t)extra < size - used) return used + extra;
     buf[used] = 0;
     return used;

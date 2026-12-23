@@ -20,6 +20,7 @@
 #include "../Adsp/QcomSmem.h"
 #include "../Adsp/QcomSmp2p.h"
 #include "../Adsp/Shared.h"
+#include "../Adsp/PongIpcc.h"
 extern "C" {
 extern unsigned long gPhysBase,gPhysSize;
 boolean_t pmap_valid_page(ppnum_t);
@@ -348,38 +349,47 @@ static void monitor() {
     unsigned sent=0;
     uint64_t busy=0,next=0;
     phase="live";
+    pong_ipcc_open(PongIpccSlpi);
     for (;;) {
+        const unsigned seen=pong_ipcc_seen(PongIpccSlpi);
         unsigned before=link.rx_messages;
         if (!pump()) return;
-        bool moved=link.rx_messages!=before;
+        const bool found=link.rx_messages!=before;
+        bool pushed=false,stuck=false;
         for (unsigned c=0;c<SlpiChannels;c++) {
             if (!channels[c]->up) continue;
             if (!held[c]) held[c]=slpi_next(c,frame[c],&length[c]);
             if (!held[c]) continue;
             int rc=qcom_glink_send(&link,channels[c],frame[c],length[c]);
-            if (rc==QcomGlinkAgain) continue;       // no room or no intent yet, keep it
+            if (rc==QcomGlinkAgain) {stuck=true;continue;}   // no room or no intent yet, keep it
             if (rc) return;
             held[c]=false;
-            moved=true;
+            pushed=true;
             sent++;
         }
         uint64_t now=ms();
-        if (moved) busy=now;
+        if (found || pushed) busy=now;
         if (now>=next) {
             next=now+1000;
             unsigned waiting,dropped;
             slpi_queue_counts(&waiting,&dropped);
+            pong_ipcc_count bell;
+            pong_ipcc_counts(PongIpccSlpi,&bell);
             char line[384];
             snprintf(line,sizeof line,"slave=0x%x votes=%s ipcrtr=%s fastrpc=%s arena=%s fsr=0x%x far=0x%x "
-                "rx=%u tx=%u waiting=%u dropped=%u/%u unserved=%s",
+                "rx=%u tx=%u waiting=%u dropped=%u/%u bells=%u/%s late=%u unserved=%s",
                 slave,Proxy::voted?"held":"released",channels[SlpiRouter]->up?"up":"down",
                 channels[SlpiRpc]->up?"up":"down",Arena::liveRoute?"ready":"off",Arena::faults(),
                 Arena::faultAddress(),link.rx_data,sent,waiting,dropped,link.dropped,
+                bell.heard,bell.trusted?"sleeps":"polls",bell.late,
                 *link.unknown_names?link.unknown_names:"-");
             report(line);
         }
-        // A DSP that talks is polled fast, an open client at 100 Hz, an idle link at 20 Hz.
-        IOSleep(now-busy<200 ? 1 : slpi_client() ? 10 : 50);
+        // It sleeps until the DSP or the daemon has something, at the latest until the next status line. What waits for room in the
+        // link, a frame of ours or an answer to a message still in the ring, is tried again soon, and the queue is emptied first.
+        const unsigned due=pushed ? 0 : qcom_glink_rx_avail(&link.rx) ? 1 : stuck ? 2 : unsigned(next-now);
+        // Without the doorbell: a DSP that talks is polled fast, an open client at 100 Hz, an idle link at 20 Hz.
+        pong_ipcc_rest(PongIpccSlpi,seen,found,now-busy<200 ? 1 : slpi_client() ? 10 : 50,due);
     }
 }
 static void worker(void *,wait_result_t) {
@@ -419,7 +429,10 @@ extern "C" int slpi_summary(char *out,unsigned size) {
     __atomic_store_n(&summaryLock,0,__ATOMIC_RELEASE);
     return 0;
 }
-extern "C" void slpi_cancel(void) {__atomic_store_n(&cancelled,true,__ATOMIC_RELEASE);}
+extern "C" void slpi_cancel(void) {
+    __atomic_store_n(&cancelled,true,__ATOMIC_RELEASE);
+    pong_ipcc_ring(PongIpccSlpi);
+}
 extern "C" bool slpi_channel_up(unsigned c) {return c<SlpiChannels && channels[c] && channels[c]->up;}
 extern "C" uint8_t *slpi_arena(unsigned page) {
     return Arena::liveRoute && page<SLPI_ARENA_PAGES ? Arena::cpu[page] : nullptr;

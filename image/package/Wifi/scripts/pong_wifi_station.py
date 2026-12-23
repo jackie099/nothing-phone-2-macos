@@ -85,7 +85,7 @@ void nw_wifi_disconnect(void) {
 void nw_wifi_scrub(void){
  memset(&g_req,0,sizeof g_req);memset(&g_join,0,sizeof g_join);
  if(C.ptk_key)memset(C.ptk_key->key,0,16);
- if(C.gtk_key)memset(C.gtk_key->key,0,16);
+ for(int i=1;i<4;i++)if(C.gtk_key[i])memset(C.gtk_key[i]->key,0,16);
  memset(&C,0,sizeof C);
 }
 """
@@ -123,7 +123,7 @@ void nw_wifi_scrub(void){
   if (skb->protocol == cpu_to_be16(ETH_P_PAE)) info->flags|=IEEE80211_TX_CTL_REQ_TX_STATUS;
   struct ieee80211_hdr''')
     span('/* Once a second while connected:', '/* ---- association results ---- */',
-         (glue/'Personal.inc').read_text())
+         (glue/'Rest.inc').read_text()+(glue/'Aggregate.inc').read_text()+(glue/'Personal.inc').read_text()+(glue/'Join.inc').read_text())
     span('void nw_sta_rx(struct sk_buff *skb)', '/* ---- the connection', (glue/'Receive.inc').read_text())
     replace('case NW_STA_UP: heartbeat(now);','case NW_STA_UP:')
     replace('if (C.hs_stage == 3) C.m4_done = 1;', 'if (C.hs_stage == 3 && acked) C.m4_done = 1;')
@@ -195,8 +195,65 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
   memset(&C,0,sizeof C); C.state=NW_STA_IDLE; C.seq=seq;
 }''')
     span("/* The firmware's beacon miss", 'void nw_sta_ready(', (glue/'Link.inc').read_text())
+    # Key renewal, see Personal.inc: a slot for each group key index, the next
+    # pairwise key beside the one in use until message 4 is acknowledged, and
+    # the PMK only while a new handshake is allowed to need it.
+    replace('struct ieee80211_key_conf *ptk_key, *gtk_key;', 'struct ieee80211_key_conf *ptk_key, *gtk_key[4]; u8 next_ptk[48]; int pmk_kept; u64 group_hold;')
+    replace('  if (pairwise) { C.ptk_key = kc; } else { C.gtk_key = kc; }', '''  struct ieee80211_key_conf **slot = pairwise ? &C.ptk_key : &C.gtk_key[idx], *old = *slot;
+  *slot = kc; if (old) { memset(old->key,0,16); lx_free(old); }''')
+    replace('    if (C.gtk_key) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key)) { lx_plat->halt(); return; } memset(C.gtk_key->key,0,16);lx_free(C.gtk_key); C.gtk_key = 0; }',
+            '    for (int i = 1; i < 4; i++) if (C.gtk_key[i]) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key[i])) { lx_plat->halt(); return; } memset(C.gtk_key[i]->key,0,16);lx_free(C.gtk_key[i]); C.gtk_key[i] = 0; }')
+    replace('data, 76, C.ptk, 384)', 'data, 76, C.state == NW_STA_UP ? C.next_ptk : C.ptk, 384)')
+    replace('static void sign(struct eapol_key *k,', 'static void sign(const u8 *kck, struct eapol_key *k,')
+    replace('nw_hmac_sha1(C.ptk, 16, (const u8 *)k, total, h)', 'nw_hmac_sha1(kck, 16, (const u8 *)k, total, h)')
+    replace('memset(C.pmk,0,sizeof C.pmk);memset(C.gtk,0,sizeof C.gtk);\n', 'C.pmk_kept=!!(nw_wifi_rekey&2);if(!C.pmk_kept)memset(C.pmk,0,sizeof C.pmk);memset(C.gtk,0,sizeof C.gtk);\n')
+    replace('static u64 next_tick;', 'static u64 next_tick;\nextern unsigned nw_wifi_rekey, nw_wifi_rekey_test;')
+    replace('skb->mark = k->info[0] == 3 ? nw_wifi_m4_cookie : 2;', 'skb->mark = k->info[0] == 3 ? nw_wifi_m4_cookie : 2;\n  if (total != sizeof *k || k->info[1] != 10) skb->mark = 2;')
+    # On a live link these frames are encrypted like data. The radio does that by
+    # itself once it has the key; mac80211 marks them the same way.
+    replace('IEEE80211_STYPE_QOS_DATA | IEEE80211_FCTL_TODS);\n  memcpy(h->addr1, C.ap.bssid, 6); memcpy(h->addr2, g_vif->addr, 6); memcpy(h->addr3, C.ap.bssid, 6); h->seq_ctrl = cpu_to_le16(C.seq++ << 4);\n  /* like',
+            'IEEE80211_STYPE_QOS_DATA | IEEE80211_FCTL_TODS | (C.state == NW_STA_UP ? IEEE80211_FCTL_PROTECTED : 0));\n  memcpy(h->addr1, C.ap.bssid, 6); memcpy(h->addr2, g_vif->addr, 6); memcpy(h->addr3, C.ap.bssid, 6); h->seq_ctrl = cpu_to_le16(C.seq++ << 4);\n  /* like')
+    replace('case NW_STA_UP: beacon_miss_check(now);', 'case NW_STA_UP: pairwise_tick(now); if (C.state == NW_STA_UP) beacon_miss_check(now);')
+    replace('(C.state==NW_STA_KEYS&&C.m4_done)', '(C.hs_stage==3&&C.m4_done)')
+    replace('  if ((next_tick && lx_now_ms()>=next_tick)', '''  unsigned test = __atomic_exchange_n(&nw_wifi_rekey_test, 0u, __ATOMIC_ACQ_REL);
+  if (test) rekey_test(test);
+  if ((next_tick && lx_now_ms()>=next_tick)''')
     replace('  next_tick=lx_now_ms()+100; }', '  if (C.state>=NW_STA_AUTH) next_tick=lx_now_ms()+100; }')
     replace('  if (res != NW_RES_OK) { teardown', '  if (res == NW_RES_OK) next_tick=lx_now_ms()+100;\n  if (res != NW_RES_OK) { teardown')
+    # Received aggregates, see Aggregate.inc: what was agreed for each traffic
+    # class lives as long as the association.
+    replace('int rsn_ok; u16 aid;', 'int rsn_ok; u16 aid; struct { u8 on, token; u16 size, timeout; } ba[8];')
+    replace('  (void)fc; }', '''  if (C.state >= NW_STA_KEYS && ieee80211_is_action(m->frame_control) && !ieee80211_has_protected(m->frame_control))
+    on_action(skb->data + 24, skb->len - 24);
+  (void)fc; }''')
+    # As mac80211: the windows close before the keys and the station go.
+    replace('  if (C.sta) {\n    if (C.ptk_key)', '  if (C.sta) {\n    ba_stop_all(0);\n    if (C.ptk_key)')
+    replace('case NW_STA_UP: pairwise_tick(now);', 'case NW_STA_UP: rest_tick(); ba_tick(); pairwise_tick(now);')
+    replace('  build_cap_ies(band);', '  build_cap_ies(band); note_ap();')
+    # Joins and leaves as Linux does them, see Join.inc.
+    replace('static void tx_frame(struct sk_buff *skb);','static void tx_frame(struct sk_buff *skb);\nextern unsigned nw_wifi_fix;\nstatic u32 home_channel(u32, const u8 *, unsigned);\nextern void PongWifiRandom(void *, size_t);')
+    replace('int rsn_ok; u16 aid;', 'int rsn_ok, gone; u16 aid;')
+    replace('  b.freq = st->freq; b.signal', """  b.freq = home_channel(st->freq, ie, len); if (!b.freq) return;
+  b.signal""")
+    # cfg80211: the strength of a beacon heard beside its channel says nothing about the channel.
+    hidden = '  /* a probe response carries the name even when the beacon hides it: keep a name once known */\n'
+    replace(hidden, '  if (b.freq != st->freq && g_bss[at].freq == b.freq && !memcmp(g_bss[at].bssid, b.bssid, 6)) b.signal = g_bss[at].signal;\n' + hidden)
+    replace('    if (g_join.has_bssid && memcmp(b->bssid, g_join.bssid, 6)) continue;',
+            '    if (nw_wifi_band ? other_band(b->freq) : g_join.has_bssid && memcmp(b->bssid, g_join.bssid, 6)) continue;')
+    replace('  nw_wifi_bss_set(C.ap.bssid, chan_for(C.ap.freq), C.ap.ie, C.ap.ie_len);', '  ghost();\n  nw_wifi_bss_set(C.ap.bssid, chan_for(C.ap.freq), C.ap.ie, C.ap.ie_len);')
+    replace('  C.chanctx_up = 1;\n  r = add_station();', '  C.chanctx_up = 1;\n  tell_rates(); join_begins();\n  r = add_station();')
+    a = source.index('    g_vif->bss_conf.basic_rates = 0; for (int i = 0;')
+    b = source.index('    g_vif->bss_conf.assoc_capability', a)
+    source = source[:a] + '    g_vif->bss_conf.basic_rates = basic_rates();\n' + source[b:]
+    replace('  C.result = res; next_tick=0;', '  join_ends(res); C.result = res; next_tick=0;')
+    replace('    u16 reason = le16_to_cpu(m->u.deauth.reason_code);', '    C.gone = 1; u16 reason = le16_to_cpu(m->u.deauth.reason_code);')
+    replace('  if (C.sta) {\n    ba_stop_all(0);', '  if (C.sta) {\n    rest_set(0); goodbye();\n    ba_stop_all(0);')
+    down = '    if (g_vif->cfg.assoc) { g_vif->cfg.assoc = false; g_vif->cfg.aid = 0; g_ops->vif_cfg_changed(g_hw, g_vif, BSS_CHANGED_ASSOC); }\n'
+    replace(down, down.replace('if (g_vif', 'if (!(nw_wifi_fix & 8) && g_vif'))
+    replace('    nw_wifi_sta_set(0); lx_free(C.sta); C.sta = 0; }\n  if (C.ctx)', '    nw_wifi_sta_set(0); lx_free(C.sta); C.sta = 0;\n' + down + '  }\n  if (C.ctx)')
+    replace('    lx_log(4, "wifi: peer silent after loss indication");', '    C.gone = 1; lx_log(4, "wifi: peer silent after loss indication");')
+    for kind in ('AUTH', 'ASSOC_REQ'):
+        replace('mgmt_header(skb, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_' + kind + ');', 'mgmt_header(skb, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_' + kind + '); skb->mark = 5;')
     # In case the scan request itself cannot be allocated, complete it
     # as a failed scan, rather than killing the worker at its deadline.
     replace('if (!rq) return;', 'if (!rq) { nw_wifi_stats.last_err=-ENOMEM; if(g_ev.scan_done)g_ev.scan_done(); return; }')

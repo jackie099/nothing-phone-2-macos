@@ -5,6 +5,7 @@
 #include "BtPipe.h"
 #include "BtStream.h"
 #include "BtService.h"
+#include "BtIrq.h"
 extern "C" int pong_bt_load(int,uint8_t *,unsigned,unsigned *);
 extern "C" int pong_bt_flag(void);
 
@@ -49,7 +50,11 @@ static int serve(Uart &uart) {
         IOLog("PongBT: H4 ready /dev/cu.BLTH\n");
         unsigned rounds=0;
         uint64_t parkAt=now()+60000;
+        bool slept=false,due=false;
+        irqOpen(uart);
         while (!stopped()) {
+            const unsigned seen=pong_bell_seen(&line.bell); // before looking at anything
+            if (slept) { due=uart.ringing(); slept=false; }
             bool work=false;
             unsigned id=bt_client();
             if (bool(id)!=(uart.step==13)) uart.stage(id?13:12);
@@ -60,8 +65,14 @@ static int serve(Uart &uart) {
             if (rc || uart.se.bad) { if (!rc) rc=EIO; break; }
             if (work && ++rounds<8) continue;
             rounds=0;
-            IOSleep(id?1:5);
+            const uint64_t t=now();
+            unsigned most=!id && parkAt-t<200?unsigned(parkAt-t):200;
+            const unsigned poll=id?1:5,nap=parkAt>t?s->rest(t,most):1;
+            if (nap) slept=irqRest(uart,seen,due,poll,nap);
+            else IOSleep(poll);
+            due=false;
         }
+        irqClose(uart);
         if (!rc && stopped()) rc=ECANCELED;
     }
     bzero(s,sizeof(*s)); IOFreeData(s,sizeof(*s));
@@ -120,18 +131,23 @@ static void workerBT(void *arg,wait_result_t) {
         Recovery recovery{};
         for (;;) {
             if (rc) {
-                if (stopped() || !recovery.again(rc,now()-began)) break;
+                // ECANCELED without an end: the Wi-Fi half is being started again and needs the whole chip off.
+                if (ended() || (rc!=ECANCELED && !recovery.again(rc,now()-began))) break;
+                if (rc==ECANCELED) rc=EIO;
                 // The client reads EIO. Standby waits until it has closed.
-                bt_offline(rc); record(Result,rc); publish(11);
+                bt_offline(rc); bt_mending(true); record(Result,rc); publish(11);
                 IOLog("PongBT: fault rc=%d, restart %u of %u on demand\n",rc,recovery.used,Recovery::limit);
                 uint64_t until=now()+Recovery::pause;
-                while (!stopped() && (now()<until || !bt_rearm())) IOSleep(100);
-                if (stopped()) { rc=ECANCELED; break; }
+                while (!ended() && (now()<until || !bt_rearm())) IOSleep(100);
+                if (ended()) { rc=ECANCELED; break; }
             }
             publish(14); // BT_EN low, UART released, tty available for reopen
+            // Wi-Fi first: bluetoothd's open waits 2 s and is repeated for 15 s, a restart of Wi-Fi can take two minutes.
+            while (!ended() && !bt_needed() && pong_wifi_state()!=15) IOSleep(100);
+            bt_mending(false);
             // A reopen while Wi-Fi or the touch panel restarts waits for them.
-            while (!stopped() && (!bt_needed() || pong_wifi_state()!=15 || autoGate()!=AutoGate::OptIn)) IOSleep(100);
-            if (stopped() || !pong_bt_flag()) { rc=ECANCELED; break; }
+            while (!ended() && (!bt_needed() || pong_wifi_state()!=15 || autoGate()!=AutoGate::OptIn)) IOSleep(100);
+            if (ended() || !pong_bt_flag()) { rc=ECANCELED; break; }
             publish(1);
             began=now();
             rc=cycle(false,true,attempted);
@@ -151,6 +167,7 @@ extern "C" int pong_bt_request(unsigned cmd) {
     if (!req.held) return EBUSY;
     if (!cmd) {
         __atomic_store_n(&bt::stopBT,1u,__ATOMIC_RELEASE);
+        bt_ring();
         return 0;
     }
     if (cmd>4) return EINVAL;
@@ -159,6 +176,7 @@ extern "C" int pong_bt_request(unsigned cmd) {
         unsigned v=pong_bt_state();
         if (v!=12 && v!=13) return EAGAIN;
         __atomic_store_n(&bt::breakLink,1u,__ATOMIC_RELEASE);
+        bt_ring();
         return 0;
     }
     if (autoGate()!=AutoGate::OptIn || cancel()) return EAGAIN;

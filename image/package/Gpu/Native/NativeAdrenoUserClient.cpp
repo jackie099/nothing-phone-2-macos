@@ -16,6 +16,7 @@ __attribute__((weak)) bool native_adreno_note_ubwc_surface(uint64_t, uint32_t, u
 __attribute__((weak)) bool native_adreno_note_ubwc_companion(uint64_t, void *, uint32_t, uint32_t, uint32_t, uint32_t) { return false; }
 __attribute__((weak)) void native_adreno_clear_ubwc_surface(uint64_t) {}
 __attribute__((weak)) void native_adreno_clear_ubwc_by_companion(void *) {}
+__attribute__((weak)) void native_adreno_forget_ubwc_companion(uint64_t) {}
 __attribute__((weak)) uint64_t native_adreno_scanout_writer(const NativeAdrenoMemory &memory, uint64_t, uint64_t) {
     if (!memory.spanCount()) return 0;
     const uint64_t first = memory.spans()[0].physical;
@@ -255,6 +256,8 @@ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
  * [4] bytes of the last refused request, [5] the window's highest mapped end in MiB above its start. Turnip turns any refusal into
  * VK_ERROR_OUT_OF_DEVICE_MEMORY, which its command streams do not check (int-237: backboardd wrote through a NULL stream pointer). */
 extern "C" {volatile uint32_t native_adreno_client_stats[5][6];}
+/* Imports mapped again with the other access: done, refused (the old mapping is back). */
+extern "C" {volatile uint32_t native_adreno_import_remaps[2];}
 /* Per client slot: MiB of its own BOs live now and at most (imports not counted). */
 extern "C" {volatile uint32_t native_adreno_client_bytes[5][2];}
 static volatile uint32_t *clientStats(uint32_t slot) {
@@ -355,7 +358,28 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
         (request->iova&4095))return kIOReturnBadArgument;
     Entry *entry=find(request->handle);
     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
-    if(entry->mapped_state)return kIOReturnBusy;
+    if(entry->mapped_state) {
+        /* An import may be mapped again at its address with the other access while no job holds it. WindowServer gets a client's picture
+         * as writable memory, imports it, and only then is the memory locked read-only for good: from there on the GPU can read it
+         * coherently, instead of two cache cleans of the whole picture in every frame. */
+        if(!entry->imported || request->iova!=entry->iova || request->writeback || request->reserved || request->shareability!=2u ||
+            entry->mapping_leases)return kIOReturnBusy;
+        if(!native_adreno_io_coherent)return kIOReturnUnsupported;
+        submit_->retireCompleted();
+        const IOReturn unmap=vm_->unmap(entry->mapped);
+        if(unmap)return unmap;
+        submit_->trackImportedSurfaceUnmap(&entry->memory);
+        const unsigned other=(request->permissions&2u)?1u:3u,wanted=entry->memory.readOnly()?1u:request->permissions;
+        uint64_t again=0;
+        IOReturn status=vm_->map(&entry->memory,0,entry->iova,wanted,wanted==1u?1u:0u,wanted==1u?3u:2u,&again);
+        const bool done=!status;
+        if(status)status=vm_->map(&entry->memory,0,entry->iova,other,other==1u?1u:0u,other==1u?3u:2u,&again);
+        if(status) {entry->mapped_state=false;entry->mapped=0;entry->iova=0;return kIOReturnNotAttached;}   /* neither: the address is gone */
+        submit_->trackImportedSurfaceMap(&entry->memory);
+        entry->mapped=again;native_adreno_import_remaps[done?0:1]=native_adreno_import_remaps[done?0:1]+1;
+        reply->iova=entry->iova;
+        return done?kIOReturnSuccess:kIOReturnNotPermitted;
+    }
     const uint64_t end=request->iova+entry->memory.bytes();
     if(window_bytes_ && (request->iova<window_start_ || end<request->iova || end>window_start_+window_bytes_)) {
         /* Per window: how often a mapping fell outside it, and the last one's size and end (MiB), for the boot log's [gpu windows] row. */
@@ -1036,6 +1060,13 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
     if(request->reserved || request->bytes>NativeAdrenoAbiMetadataBytes)return kIOReturnBadArgument;
     Entry *entry=find(request->handle);
     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    // The client draws into this surface itself again, and no longer into the companion it named. Always allowed: it is how a
+    // client leaves compressed scan-out after the display stopped offering it.
+    if(entry->imported && entry->memory.spanCount() &&
+       request->bytes==4u && memcmp(request->text,"LINR",4)==0) {
+        native_adreno_forget_ubwc_companion(entry->memory.spans()[0].physical);
+        return kIOReturnSuccess;
+    }
     if(entry->imported &&
        ((request->bytes==28u && memcmp(request->text,"UBWC",4)==0) ||
         (request->bytes==20u && memcmp(request->text,"UBW4",4)==0) ||

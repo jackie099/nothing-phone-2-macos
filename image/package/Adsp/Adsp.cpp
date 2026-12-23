@@ -19,6 +19,8 @@
 #include "Shared.h"
 #include "AudioPrelude.h"
 #include "Endpoint.h"
+#include "PongMicLink.h"
+#include "PongIpcc.h"
 extern "C" bool pong_pcm_take(void);
 extern "C" void pong_pcm_drop(void);
 #include "DbgPlan.h"
@@ -314,6 +316,16 @@ static bool pump() {
     }
     return qcom_glink_poll(&link)>=0 && !denied && !disconnected;
 }
+// One look of the worker at everything it serves, and the sleep after it. See PongBell.h: what is left for it later than this rings.
+static void knock(){pong_ipcc_ring(PongIpccAdsp);}
+struct Look {
+    const unsigned seen=pong_ipcc_seen(PongIpccAdsp),before=link.rx_messages;
+    void rest(unsigned poll,unsigned nap) const {
+        // A message can only stay in the ring when the answer to it had no room.
+        if(nap && qcom_glink_rx_avail(&link.rx))nap=1;
+        pong_ipcc_rest(PongIpccAdsp,seen,link.rx_messages!=before,poll,nap);
+    }
+};
 #include "DbgLink.h"
 static bool batteryTick();
 #include "Audio.h"
@@ -367,14 +379,15 @@ static bool batteryTick(){
         return true;
     }
     batteryLimit=0;
-    if(!query.answered && field!=Temperature)return false;
+    if(!query.answered && field<Temperature)return false;
     if(++field<Count)return true;
     field=0;
     if (!sample.complete() || !smp() || stop() || !publishBattery(sample)) return false;
-    char line[220],temp[20]="unavailable";
+    char line[220],temp[20]="unavailable",input[48]="";
     if (sample.temp()) snprintf(temp,sizeof temp,"%d",sample.value[Temperature]);
-    snprintf(line,sizeof line,"seq=%u capacity=%d%% voltage=%dmV current=%dmA temp_centiC=%s status=%s usb_online=%d slave=0x%x raw_uA=%d",
-        ++seq,sample.percent(),sample.mv(),sample.ma(),temp,sample.state(),sample.value[Usb],slave,sample.value[Current]);
+    if (sample.input()) snprintf(input,sizeof input," usb_mV=%d usb_mA=%d",sample.value[UsbVoltage]/1000,sample.value[UsbCurrent]/1000);
+    snprintf(line,sizeof line,"seq=%u capacity=%d%% voltage=%dmV current=%dmA temp_centiC=%s status=%s usb_online=%d slave=0x%x raw_uA=%d%s",
+        ++seq,sample.percent(),sample.mv(),sample.ma(),temp,sample.state(),sample.value[Usb],slave,sample.value[Current],input);
     report(line);
     if (seq==1) {
         IOLog("pong-adsp: %s\n",line);
@@ -384,17 +397,31 @@ static bool batteryTick(){
     nextBattery=ms()+5000;
     return true;
 }
+// Until the battery wants something: an answer rings, all the rest is time.
+static unsigned batteryNap(){
+    const uint64_t now=ms(),until=batteryLimit?batteryLimit:field?0:nextBattery;
+    if(batteryLimit && !query.pending)return 2; // no room on the link for the question
+    return (batteryLimit && query.answered) || until<=now ? 0 : unsigned(until-now);
+}
+static unsigned least(unsigned a,unsigned b){return a<b?a:b;}
 static bool monitor(){
     phase="battmgr";
+    pong_ipcc_open(PongIpccAdsp);
+    DbgLink::job.ring=knock;
     for(;;){
+        const Look look;
         if(!pump()||!batteryTick())return false;
         if(seq){
             DbgLink::service(Audio::channel);
+            Audio::Mic::online(true);
+            Audio::Mic::tick(Audio::channel);
             Audio::service();
             Audio::dispatch();
         }
-        IOSleep(batteryLimit || (!field && ms()>=nextBattery)?3:
-            Audio::load(Endpoint::clients)?(Audio::load(Endpoint::playing)?10:40):100);
+        // Core Audio writes sound into a ring that nobody announces, so an open and running client keeps its 10 ms.
+        const bool client=Audio::load(Endpoint::clients),playing=client && Audio::load(Endpoint::playing);
+        const unsigned poll=Audio::Mic::hot()?2:batteryLimit || (!field && ms()>=nextBattery)?3:playing?10:client?40:100;
+        look.rest(poll,least(batteryNap(),Audio::Mic::waiting?2:playing || Audio::Mic::hot()?10:client?250:1000));
     }
 }
 static void worker(void *,wait_result_t) {
@@ -422,6 +449,7 @@ static void worker(void *,wait_result_t) {
 }
 }
 #include "AudioExports.h"
+extern "C" mic_link *pong_mic_link(void){return &Audio::Mic::state;}
 extern "C" int pong_adsp_summary(char *out,unsigned size) {
     if (__atomic_exchange_n(&summaryLock,1,__ATOMIC_ACQUIRE)) return EAGAIN;
     strlcpy(out,summary,size);
@@ -430,6 +458,7 @@ extern "C" int pong_adsp_summary(char *out,unsigned size) {
 }
 extern "C" void pong_adsp_cancel(void) {
     __atomic_store_n(&cancelled,true,__ATOMIC_RELEASE);
+    pong_ipcc_ring(PongIpccAdsp);
 }
 extern "C" int pong_adsp_launch(const uint8_t *data,bool start) {
     firmwareData=data;

@@ -541,6 +541,12 @@ IOReturn NativeAdrenoSubmit::useVm(NativeAdrenoVm *vm,const NativeAdrenoRingCloc
     native_adreno_table_switches[1]=native_adreno_table_switches[1]+1;
     table_vm_=vm;return kIOReturnSuccess;
 }
+NativeAdrenoVm *NativeAdrenoSubmit::pongActiveVm()
+{
+    if(table_mode_!=2)return table_mode_?table_vm_:nullptr;
+    const Job *const job=pendingOn(0);
+    return job?(job->vm?job->vm:vm_):table_vm_;
+}
 IOReturn NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock,uint32_t timeout_us)
 {
     if(!attached_ || poisoned_)return kIOReturnNotReady;
@@ -736,6 +742,9 @@ bool NativeAdrenoSubmit::softwareFenceStatus(uint32_t *submitted,uint32_t *globa
 {
     if(!attached_ || !submitted || !global_retired || !ring_retired)return false;
     uint32_t issued=fence_issued_;
+    /* With one ring nothing counts fence_issued_: as in fenceProgress(), the ring knows. Without this the page said 0 for ever. */
+    for(unsigned i=0;i<ring_count_;++i)
+        if((int32_t)(ring(i)->lastSubmitted()-issued)>0)issued=ring(i)->lastSubmitted();
     uint32_t r_ret[2]={ring(0)->lastSubmitted(),0};
     if(ring_count_>1) {
         const uint32_t r1_last=ring(1)->lastSubmitted();

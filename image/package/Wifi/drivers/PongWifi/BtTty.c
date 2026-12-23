@@ -58,7 +58,8 @@ static struct {
     int major;
     void *node;
     bool open,closing,parked,opening,initial,wanted;
-    unsigned early,timeouts;
+    bool mending;            /* the worker is bringing the radio back after a fault */
+    unsigned early,timeouts,held;
     unsigned session;
     bool rsel_used,wsel_used;
     struct selinfo rsel,wsel;
@@ -160,6 +161,7 @@ static int bt_tty_open(dev_t dev __unused,int flags __unused,int devtype __unuse
         bt_tty_termios_default();
     }
     lck_mtx_unlock(&bt_tty_lock);
+    if(!rc)bt_ring();
     return rc;
 }
 static int bt_tty_close(dev_t dev __unused,int flags __unused,int devtype __unused,struct proc *p __unused)
@@ -171,7 +173,7 @@ static int bt_tty_close(dev_t dev __unused,int flags __unused,int devtype __unus
     bt_tty.open=bt_tty.closing=false;
     bt_tty.rx_head=bt_tty.rx_len=bt_tty.tx_head=bt_tty.tx_len=0;
     lck_mtx_unlock(&bt_tty_lock);
-
+    bt_ring();
     return 0;
 }
 /* Called with the lock held. 0 while I/O may go on, EAGAIN while the controller starts. */
@@ -229,7 +231,7 @@ static int bt_tty_write(dev_t dev __unused,struct uio *uio,int ioflag)
         if(!error && n>BT_TTY_FIFO-bt_tty.tx_len) error=EIO;
         if(!error) bt_tty_fifo_put(bt_tty.tx,bt_tty.tx_head,&bt_tty.tx_len,chunk,n);
         lck_mtx_unlock(&bt_tty_lock);
-
+        bt_ring();
     }
     return error;
 }
@@ -361,17 +363,46 @@ int bt_online(void)
 void bt_offline(int error)
 {
     lck_mtx_lock(&bt_tty_lock);
-    bt_tty.boot=error?error:ENETDOWN; bt_tty.initial=bt_tty.wanted=false;
+    bt_tty.boot=error?error:ENETDOWN; bt_tty.initial=bt_tty.wanted=bt_tty.mending=false;
     bt_tty.parked=false; wakeup(&bt_tty.parked);
     bt_tty.rx_head=bt_tty.rx_len=bt_tty.tx_head=bt_tty.tx_len=0;
     bzero(bt_tty.rx,sizeof(bt_tty.rx));bzero(bt_tty.tx,sizeof(bt_tty.tx));
     bt_tty_wake_readers();bt_tty_wake_writers();
     lck_mtx_unlock(&bt_tty_lock);
 }
+/* From a fault until the radio can be opened again. */
+void bt_mending(bool on)
+{
+    lck_mtx_lock(&bt_tty_lock);
+    bt_tty.mending=on;
+    if(!on)wakeup(&bt_tty.parked);
+    lck_mtx_unlock(&bt_tty_lock);
+}
+/* bluetoothd asks BlueTool once to start the controller, and stays without Bluetooth when that fails. BlueTool gives up
+ * after 5 s of ENETDOWN, but the radio is a minute or two behind the daemon at boot, and up to two minutes behind it when
+ * Wi-Fi, which shares the chip, starts again. So its question waits here while the radio is on its way: nobody holds a
+ * lock meanwhile. Only BlueTool: every other reader, `sysctl -a` for one, gets the answer of the moment. */
+#define BT_HOLD_SECONDS 240
+static void bt_hold(void)
+{
+    char name[32]="";
+    proc_selfname(name,sizeof(name));
+    if(strcmp(name,"BlueTool") || !kauth_cred_issuser(kauth_cred_get()))return;
+    uint64_t end=mach_absolute_time(),step=0;
+    nanoseconds_to_absolutetime((uint64_t)BT_HOLD_SECONDS*NSEC_PER_SEC,&step);
+    end+=step;
+    while(bt_tty.boot && ((bt_tty.parked && bt_tty.initial) || bt_tty.mending) && mach_absolute_time()<end) {
+        struct timespec second={1,0};
+        bt_tty.held++;
+        int rc=msleep(&bt_tty.parked,&bt_tty_lock,PZERO|PCATCH,"btcoming",&second);
+        if(rc && rc!=EWOULDBLOCK)break;
+    }
+}
 static int bt_status SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1)
     lck_mtx_lock(&bt_tty_lock);
+    if(arg2 && req->oldptr)bt_hold();
     /* qbt_boot is the physical state. qbt_power_on answers BlueTool's init script: 0 lets bluetoothd go on to the open,
      * which a standby radio needs as its wake-up. In every other case it is ENETDOWN, the one code BlueTool polls for 5 s;
      * bluetoothd then asks again, without its stack mutex. Neither read can turn the radio on. */
@@ -391,19 +422,38 @@ static int bt_stats SYSCTL_HANDLER_ARGS
     char line[512];
     lck_mtx_lock(&bt_tty_lock);
     unsigned opens=bt_tty.opens,speeds=bt_tty.speeds,live=bt_tty.open;
-    unsigned initial=bt_tty.initial,early=bt_tty.early,timeouts=bt_tty.timeouts;
+    unsigned initial=bt_tty.initial,early=bt_tty.early,timeouts=bt_tty.timeouts,held=bt_tty.held;
     lck_mtx_unlock(&bt_tty_lock);
     snprintf(line,sizeof(line),"overlay=%u live=%u opens=%u speeds=%u commands=%u events=%u aclTx=%u aclRx=%u "
         "scanOn=%u advEvents=%u inquiry=%u results=%u complete=%u errors=%u lastOp=%x failedOp=%x status=%u "
-        "wake=%u paced=%u rc=%u initial=%u early=%u openTimeouts=%u advEarly=%u faults=%u",pong_bt_metric(0),live,opens,speeds,
+        "wake=%u paced=%u rc=%u initial=%u early=%u openTimeouts=%u advEarly=%u faults=%u held=%u",pong_bt_metric(0),live,opens,speeds,
         pong_bt_metric(1),pong_bt_metric(2),pong_bt_metric(3),pong_bt_metric(4),
         pong_bt_metric(5),pong_bt_metric(6),pong_bt_metric(7),pong_bt_metric(8),
         pong_bt_metric(9),pong_bt_metric(10),pong_bt_metric(11),pong_bt_metric(12),
         pong_bt_metric(13),pong_bt_metric(14),pong_bt_metric(15),pong_bt_metric(16),initial,early,timeouts,
-        pong_bt_metric(17),pong_bt_metric(18));
+        pong_bt_metric(17),pong_bt_metric(18),held);
     return SYSCTL_OUT(req,line,strlen(line)+1);
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_bt_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,bt_stats,"A","Aggregate HCI counts");
+static int bt_irq SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    int value=bt_irq_allow(-1);
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    return value<0 || value>1?EINVAL:bt_irq_allow(value);
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_bt_irq,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,bt_irq,"I","Bluetooth UART: 1 interrupt 0 poll");
+static int bt_irq_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    char line[192];
+    bt_irq_text(line,sizeof(line));
+    return SYSCTL_OUT(req,line,strlen(line)+1);
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_bt_irq_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,bt_irq_status,"A","Bluetooth UART interrupt");
 /* Times, opcodes, HCI handles and status codes only. See BtStream.h. */
 static int bt_trace SYSCTL_HANDLER_ARGS
 {

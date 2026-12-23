@@ -32,6 +32,7 @@
 #include <sys/kpi_mbuf.h>
 #include <sys/errno.h>
 #include "../kits/pong/Usb/PongNet.h"
+#include "../kits/pong/Adsp/PongUsbIrq.h"
 
 PongNet::State PongNet::net;
 
@@ -118,6 +119,7 @@ public:
     {
         if (station) { pong_wifi_admin(true); return kIOReturnSuccess; }
         PongNet::change(PongNet::kEnabled, PongNet::kEnabled);
+        pong_usbnet_ring();
         __atomic_fetch_add(&enables, 1u, __ATOMIC_RELAXED);
         return kIOReturnSuccess;
     }
@@ -125,6 +127,7 @@ public:
     {
         if (station) { pong_wifi_admin(false); return kIOReturnSuccess; }
         PongNet::change(PongNet::kEnabled, 0);
+        pong_usbnet_ring();
         return kIOReturnSuccess;
     }
     // No IOOutputQueue: the return is an errno, ownership always transfers.
@@ -144,6 +147,7 @@ public:
         else if (Frame *f = reserve(net.tx, epoch)) {
             result = mbuf_copydata(packet, 0, n, f->data);
             commit(f, result ? kMaxFrame + 1 : unsigned(n));
+            pong_usbirq_frame();
         } else result = ENOBUFS;
         if (result) add(net.txErrors);
         freePacket(packet);
@@ -481,12 +485,14 @@ void networkWorker(void *arg, wait_result_t)
     unsigned published = 0;
     uint64_t reportAt = 0;
     char previous[384] = {};
+    constexpr unsigned kBatch = 32;
     while (true) {
+        const unsigned seen = pong_usbnet_seen(); // before looking at anything: see PongBell.h
         uint64_t epoch = current();
         unsigned speed = (epoch & kEnabled) ? (c->forced ? kHighRate : unsigned(epoch & kSpeed)) : 0;
         if (speed != published && c->link(speed)) published = speed;
-        for (unsigned i = 0; i < 32; ++i) {
-            unsigned len;
+        unsigned done = 0, len;
+        for (; done < kBatch; ++done) {
             Frame *f = front(net.rx, len);
             if (!f) break;
             if (published && active(epoch) && epoch == f->epoch && len >= 14 && len <= kMaxFrame && c->deliver(f, len)) {
@@ -508,7 +514,9 @@ void networkWorker(void *arg, wait_result_t)
 #undef SNAP
             if (strcmp(previous, text) && c->setProperty("PongNet", text)) strlcpy(previous, text, sizeof previous);
         }
-        IOSleep(published ? 2 : 20);
+        // Sleep until the USB worker has put in a frame, or the link has changed. Once a second for the text above.
+        const bool more = done == kBatch || (pong_usbnet_want() && front(net.rx, len));
+        pong_usbnet_rest(seen, published ? 2 : 20, more ? 0 : speed != published ? 20 : 1000);
     }
 }
 

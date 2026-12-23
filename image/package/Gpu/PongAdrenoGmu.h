@@ -51,7 +51,9 @@ typedef struct {
 } PongGpuGmuConfig;
 typedef struct {
     PongGpuOps io;PongAdrenoHfi hfi;
-    unsigned attempted,poisoned,fw_ready,hfi_ready,power_attempted,power_started,gpu_held;
+    unsigned attempted,poisoned,fw_ready,hfi_ready,power_attempted,power_started;
+    unsigned gpu_held;  /* OOB_GPU was answered. From then on PongGpuIfpc.h owns it, and may give it back for a while. */
+    unsigned ifpc;      /* 0 don't, 1 tell the firmware of IFPC at its start, 2 it took it, 3 it refused */
 } PongGpuGmuDevice;
 typedef struct {
     unsigned phase,writes,fw_ready,hfi_ready,resources_must_retain;
@@ -75,9 +77,9 @@ typedef struct {
     PongAdrenoHfiStatus transport;
 } PongGpuPowerResult;
 /* Exact gen7-4-0 cold-start handshake after actual GMU/HFI readiness:
- * PERF -> BW -> CORE_FW_START -> selected blocking GX/BW vote. power_level
+ * PERF -> BW (-> IFPC) -> CORE_FW_START -> selected blocking GX/BW vote. power_level
  * is a real Pong DT index; firmware keeps control over the actual clocks.
- * This differs from Sheng's extra START message. ACD/BCL/IFPC are left disabled until
+ * This differs from Sheng's extra START message. ACD/BCL are left disabled until
  * their AOP/power prerequisites exist; no A740 feature table is reused.
  * Only actual matching ACKs advance state. Elapsed time and poll counts
  * are bounded, and an uncertain attempt poisons/retains the session.
@@ -85,7 +87,7 @@ typedef struct {
  */
 PongGpuStatus PongAdrenoGmuStartPower(PongGpuGmuDevice *,const PongPowerInputs *,unsigned power_level,PongGpuPowerResult *);
 /* Vendor gen7_gpu_boot: fresh OOB_GPU acknowledgement followed by START10.
- * Keep OOB held while this port has no idle/slumber/resume owner. */
+ * OOB stays held until PongGpuIfpc.h, the idle owner, gives it back. */
 PongGpuStatus PongAdrenoGmuHoldGpu(PongGpuGmuDevice *,PongGpuPowerResult *);
 /* Live HFI GX/BW performance vote (message 30) for Adreno 730 DCVS:
  * gpu_index is 1..13 (220..900 MHz), restore is a terminal return to 2/2 only. */

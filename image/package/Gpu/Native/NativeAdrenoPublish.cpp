@@ -278,7 +278,10 @@ volatile uint32_t native_adreno_cp_check[6]={0xffffffffu,0xffffffffu,0xffffffffu
  * CPU writes TTBR0 with the GPU idle. gpu-ttbr=1 or 2 forces one. */
 static unsigned tableMode()
 {
-    return 1; // CPU TTBR switching only. No CP aperture on Pong.
+    /* PongAdrenoCp.cpp asked the secure world for the CP's aperture; the default uses it from the start, pong-gpu-ttbr=1 does not, kern.pong_gpu_ttbr changes it. */
+    unsigned asked=2;
+    (void)PE_parse_boot_argn("pong-gpu-ttbr",&asked,sizeof asked);
+    return asked==2 && native_adreno_cp_aperture[0] && !(native_adreno_cp_aperture[0]>>31) && !native_adreno_cp_aperture[1]?2:1;
 }
 
 /* The fence waiters' wake path (runCore's WaitFence): [0] GPU interrupts the board delivered (native_adreno_gpu_interrupt), [1] those
@@ -1387,7 +1390,8 @@ static IOReturn runCore(PongOffscreenUserClient *connection,uint32_t method,cons
         lockTimed(lockWait);
         const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodSubmitManifestFlex);
         IOReturn drained=kIOReturnSuccess;
-        if(is_submit && g.guests && connection->live_ && g.submit->pongActiveVm()!=connection->space_->vm())drained=drainShared();
+        if(is_submit && g.guests && connection->live_ && g.submit->tableMode()==1 &&
+           g.submit->pongActiveVm()!=connection->space_->vm())drained=drainShared();
         locked=mach_absolute_time();
         spans=native_adreno_bo_memory[1];
         /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */
@@ -1442,7 +1446,7 @@ static IOReturn runCore(PongOffscreenUserClient *connection,uint32_t method,cons
             const bool refused=status && connection->guest_ && !g.submit->poisoned();
             if(!status && (!sampled || !connection->space_))status=diag("submit snapshot",kIOReturnIOError);
             uint64_t ttbr=0;
-            if(!status && (g.context->readTtbr0(&ttbr) || ttbr!=connection->space_->vm()->ttbr0()))
+            if(!status && g.submit->tableMode()==1 && (g.context->readTtbr0(&ttbr) || ttbr!=connection->space_->vm()->ttbr0()))
                 status=diag("submit process TTBR readback",kIOReturnIOError);
             if(status && !refused)pong_gpu_held_failed();
             // Submission counters are serialized by g.lock. Readers take a diagnostic sample.
@@ -2135,6 +2139,80 @@ extern "C" bool native_adreno_both_rings_fences(uint32_t *r0_sub,uint32_t *r0_hw
     if(!__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || !g.submit)return false;
     return g.submit->bothRingsFencesLockFree(r0_sub,r0_hw,r1_sub,r1_hw);
 }
+/* One empty submission on a fresh address space with the GPU's own switch, then the bank's TTBR0 is read back (upstream's checkCpSwitch).
+ * With g.lock held and the GPU empty. */
+static IOReturn checkCpSwitch()
+{
+    for(unsigned i=0;i<6;++i)native_adreno_cp_check[i]=0xffffffffu;
+    uint32_t kit=0,image[8]={};
+    NativeAdrenoProcessVm *space=nullptr;
+    IOReturn status=g.context->createVm(&space);
+    native_adreno_cp_check[0]=uint32_t(status);
+    if(status)return status;
+    NativeAdrenoSubmitBuffer ib{};
+    status=g.context->probeBuffer(space,&ib.handle,&ib.iova,&ib.bytes);
+    native_adreno_cp_check[1]=uint32_t(status);
+    uint32_t fence=0;
+    if(!status) {
+        status=g.submit->submit(space->vm(),&ib,1,0,&fence,&g.clock);
+        native_adreno_cp_check[2]=uint32_t(status);
+        native_adreno_cp_check[5]=fence;
+    }
+    if(!status) {
+        status=g.submit->waitAll(&g.clock,2000000);
+        native_adreno_cp_check[3]=uint32_t(status);
+    }
+    uint64_t seen=0;
+    if(!status) {
+        status=g.context->readTtbr0(&seen);
+        native_adreno_cp_check[4]=uint32_t(status);
+    }
+    if(!status && seen!=space->vm()->ttbr0())status=kIOReturnUnsupported;
+    IOReturn freed=g.submit->forgetVm(space->vm(),&g.clock,2000000);
+    if(!freed)freed=g.context->destroyVm(space);
+    /* Every later table operation proves the bank's registers (TTBR0 aside): the switch must not have changed another one. */
+    if(!status && !freed && g.context->observeContext(&kit,image))status=kIOReturnNotPermitted;
+    return status?status:freed;
+}
+static IOReturn writeTable(void *cookie,uint64_t ttbr0) {return static_cast<NativeAdrenoGpuContext *>(cookie)->writeTtbr0(ttbr0);}
+/* Mode 2: the GPU switches in its ring; 1: the CPU, with the GPU empty. A GPU switch that does not reach the bank falls back to 1. With g.lock held. */
+static IOReturn setTableModeLocked(unsigned mode)
+{
+    waitRetireIdleLocked();
+    IOReturn status=drainShared();
+    if(!status)status=g.ring->idle(&g.clock,100000);
+    /* Both modes start from the kernel's table. */
+    if(!status)status=g.context->writeTtbr0(g.vm->ttbr0());
+    if(!status)status=g.submit->setTableSwitching(mode,writeTable,g.context);
+    if(!status && mode==2) {
+        const IOReturn checked=checkCpSwitch();
+        native_adreno_cp_aperture[2]=uint32_t(checked);
+        if(checked) {
+            status=g.submit->outstanding()?kIOReturnBusy:g.context->writeTtbr0(g.vm->ttbr0());
+            if(!status)status=g.submit->setTableSwitching(1,writeTable,g.context);
+        }
+    }
+    native_adreno_cp_aperture[3]=g.submit->tableMode();
+    return status;
+}
+/* kern.pong_gpu_ttbr: mode 0 only reads. out: the mode, the switch counters, the aperture's answers and the check's steps. */
+extern "C" int native_adreno_table_mode(unsigned mode,unsigned *out,unsigned count)
+{
+    if(!g.lock || !g.submit || !g.context || !g.service || count<17)return 1;
+    int rc=0;
+    IOLockLock(g.lock);
+    if(mode && mode!=g.submit->tableMode()) {
+        const bool closed=!native_adreno_cp_aperture[0] || (native_adreno_cp_aperture[0]>>31) || native_adreno_cp_aperture[1];
+        if(mode>2 || (mode==2 && closed) || pong_gpu_held_check(nullptr))rc=1;
+        else rc=setTableModeLocked(mode) || g.submit->tableMode()!=mode;
+    }
+    out[0]=g.submit->tableMode();
+    for(unsigned i=0;i<8;++i)out[1+i]=native_adreno_table_switches[i];
+    for(unsigned i=0;i<3;++i)out[9+i]=native_adreno_cp_aperture[i];
+    for(unsigned i=0;i<5;++i)out[12+i]=native_adreno_cp_check[i];
+    IOLockUnlock(g.lock);
+    return rc;
+}
 /* Publishes the service once. Everything passed in must outlive the system (the board probe keeps them in statics) and
  * the VM, submit object and ring must already be attached to the live GPU context. The core must not be open. */
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit *submit,NativeAdrenoRing *ring,
@@ -2169,12 +2247,14 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit 
     g.context=NativeAdrenoGpuContextObject();
     IOReturn switching=g.context?g.context->enableSwitching():kIOReturnNotReady;
     if(switching)return diag("CPU TTBR switching failed enable",switching);
-    switching=submit->setTableSwitching(tableMode(),
-        [](void *cookie,uint64_t ttbr0)->IOReturn {return static_cast<NativeAdrenoGpuContext *>(cookie)->writeTtbr0(ttbr0);},g.context);
+    IOLockLock(g.lock);
+    switching=setTableModeLocked(tableMode());
+    IOLockUnlock(g.lock);
     native_adreno_table_switches[6]=uint32_t(switching);
-    if(switching || submit->tableMode()!=1)
-        return diag("CPU TTBR switching failed attach",switching?switching:kIOReturnNotReady);
-    native_adreno_cp_aperture[3]=submit->tableMode();
+    if(switching)return diag("TTBR switching failed attach",switching);
+    IOLog("pong-gpu: page tables switched by the %s (aperture %x/%x, check %x: %x %x %x %x %x)\n",submit->tableMode()==2?"GPU":"CPU",
+        native_adreno_cp_aperture[0],native_adreno_cp_aperture[1],native_adreno_cp_aperture[2],native_adreno_cp_check[0],
+        native_adreno_cp_check[1],native_adreno_cp_check[2],native_adreno_cp_check[3],native_adreno_cp_check[4]);
     {
         unsigned status_page=1;
         PE_parse_boot_argn("gpu-status-page",&status_page,sizeof status_page);

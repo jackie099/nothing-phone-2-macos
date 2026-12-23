@@ -21,7 +21,139 @@ sysctl_pong_wifi SYSCTL_HANDLER_ARGS
     return pong_wifi_request((unsigned)value);
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_pong_wifi, "I", "WCN6855 1 start 2 rescan 3 attach 4 join 5 enable data 6 stats 0 stop");
+    NULL, 0, sysctl_pong_wifi, "I", "WCN6855 1 start 2 rescan 3 attach 4 join 5 enable data 6 stats 0 stop; key renewal tests: 7 made-up group key 8 ask for a group key 9 ask for a handshake; 10 count frames from here (pong_wifi_link); 11 the firmware stops, 12 the bus stops it");
+
+/* 0: a renewed key ends the link and the retry joins again. 1: take new group
+ * keys, 2: take a new pairwise handshake. 2 keeps the PMK in memory, from the
+ * next join on. Boot argument pong-wifi-rekey. */
+extern unsigned nw_wifi_rekey;
+extern int nw_wifi_rekey_text(char *,unsigned);
+static int
+sysctl_pong_wifi_rekey SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = (int)__atomic_load_n(&nw_wifi_rekey,__ATOMIC_RELAXED);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 3) return EINVAL;
+    __atomic_store_n(&nw_wifi_rekey,(unsigned)value,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_rekey, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_rekey, "I", "Wi-Fi key renewal on the live link: 1 group key 2 pairwise key");
+
+/* Received aggregates (block acknowledgement): 0 the access point gets no
+ * answer and sends every frame alone, 1 yes, 2..64 yes, with at most so many
+ * frames. Turning it off ends the agreements of the live link. Turning it on
+ * waits for the access point to ask again, which may need a new join. Boot
+ * argument pong-wifi-agg. */
+extern unsigned nw_wifi_agg;
+extern int nw_wifi_agg_text(char *,unsigned);
+extern int nw_wifi_link_text(unsigned,char *,unsigned);
+static int
+sysctl_pong_wifi_agg SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = (int)__atomic_load_n(&nw_wifi_agg,__ATOMIC_RELAXED);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 64) return EINVAL;
+    __atomic_store_n(&nw_wifi_agg,(unsigned)value,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_agg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_agg, "I", "Wi-Fi: received aggregates, 0 off 1 on 2-64 most frames");
+/* What joins, leaves and waits do as Linux does, a bit each (PongAth11k.c):
+ * 1 waits go on under load 2 rates before the first frame 4 the network's own
+ * channel 8 order of a leave 16 goodbye. Boot argument pong-wifi-fix. Two
+ * tests: ghost, for the next join only, joins an address that nobody has, 2
+ * also at the rate the other band would have left behind; band keeps all
+ * further joins in one band. */
+extern unsigned nw_wifi_fix, nw_wifi_ghost, nw_wifi_band;
+extern int nw_wifi_join_text(char *,unsigned);
+static int
+sysctl_pong_wifi_join SYSCTL_HANDLER_ARGS
+{
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    unsigned *where = arg1;
+    int value = (int)__atomic_load_n(where,__ATOMIC_RELAXED);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > (int)arg2 || (where == &nw_wifi_band && value != 0 && value != 2 && value != 5)) return EINVAL;
+    __atomic_store_n(where,(unsigned)value,__ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_fix, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &nw_wifi_fix, 31, sysctl_pong_wifi_join, "I", "Wi-Fi as Linux: 1 waits under load 2 rates 4 channel 8 leave order 16 goodbye");
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_ghost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &nw_wifi_ghost, 2, sysctl_pong_wifi_join, "I", "Wi-Fi test: 1 the next join goes to nobody 2 and starts at the other band's rate");
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_band, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &nw_wifi_band, 5, sysctl_pong_wifi_join, "I", "Wi-Fi test: joins only at 2 (2.4 GHz) or 5 (5 GHz), 0 any");
+/* After a stop of the firmware the radio starts again, so often until the next
+ * reboot (Restart.h). 0: it stays off, as before. Boot argument
+ * pong-wifi-restart. */
+unsigned pong_wifi_restart = 3;
+extern int pong_wifi_restart_text(char *,unsigned);
+/* What may rest, a bit each (Worker.h, LinkRest.h, Rest.inc): 1 the link to the radio, 2 the radio between beacons while the screen is
+ * dark, 4 the same always. */
+unsigned pong_wifi_rest = 0;
+extern int pong_wifi_rest_text(char *,unsigned);
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &pong_wifi_rest, 7, sysctl_pong_wifi_join, "I", "Wi-Fi rests: 1 the link between transfers 2 the radio between beacons with the screen dark 4 always");
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_restart, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &pong_wifi_restart, 3, sysctl_pong_wifi_join, "I", "Wi-Fi: restarts after a stop of the firmware until the next reboot, 0-3");
+/* Counts only: no names, no addresses. */
+static int
+sysctl_pong_wifi_link SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char text[640];
+    nw_wifi_agg_text(text,sizeof text);
+    int error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
+    text[0] = '\n';
+    if (nw_wifi_join_text(text + 1,sizeof text - 1) > 0 && !error) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
+    for (unsigned line = 0; !error && nw_wifi_link_text(line,text + 1,sizeof text - 1) > 0; line++) {
+        text[0] = '\n';
+        error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
+    }
+    text[0] = '\n';
+    if (!error && pong_wifi_restart_text(text + 1,sizeof text - 1) > 0) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
+    if (!error && pong_wifi_rest_text(text + 1,sizeof text - 1) > 0) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
+    return error ? error : SYSCTL_OUT(req,"",1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_link, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_link, "A", "Wi-Fi: aggregates, rates and air time of the link");
+
+/* 1: the radio thread sleeps until an interrupt or a timer, 0: it looks at
+ * all rings every 2 ms. Idle.h. Boot argument pong-wifi-irq. */
+extern int pong_wifi_irq_allow(int);
+extern void pong_wifi_irq_text(char *,unsigned);
+static int
+sysctl_pong_wifi_irq SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = pong_wifi_irq_allow(-1);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    return value < 0 || value > 1 ? EINVAL : pong_wifi_irq_allow(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_irq, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_irq, "I", "Wi-Fi: 1 interrupts 0 look every 2 ms");
+static int
+sysctl_pong_wifi_irq_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char text[320];
+    pong_wifi_irq_text(text,sizeof text);
+    return SYSCTL_OUT(req,text,strlen(text)+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_irq_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_irq_status, "A", "Wi-Fi interrupts and naps");
 
 #include <sys/vnode.h>
 #include <sys/proc.h>
@@ -114,9 +246,10 @@ static int sysctl_pong_air SYSCTL_HANDLER_ARGS {
  if (!pong_air_admin()) return EPERM;
  unsigned values[7];
  for(unsigned i=0;i<7;i++)values[i]=__atomic_load_n(pong_air_counts+i,__ATOMIC_RELAXED);
- char text[168];
- int n=snprintf(text,sizeof text,"gets=%u scans=%u rows=%u joins=%u authorized=%u events=%u failedEvents=%u",
+ char text[512];
+ int n=snprintf(text,sizeof text,"gets=%u scans=%u rows=%u joins=%u authorized=%u events=%u failedEvents=%u ",
     values[0],values[1],values[2],values[3],values[4],values[5],values[6]);
+ if(n>0 && n<(int)sizeof text)n+=nw_wifi_rekey_text(text+n,sizeof text-n);
  return n<0 || n>=(int)sizeof text ? EOVERFLOW : SYSCTL_OUT(req,text,n+1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_air, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,

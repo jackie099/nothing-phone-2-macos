@@ -6,6 +6,7 @@ struct DbgJob {
     unsigned state,in[128],n,out[1024],used;
     uint64_t until;
     int error;
+    void (*ring)()=nullptr; // wakes the worker, if it sleeps
     unsigned get(){return __atomic_load_n(&state,__ATOMIC_ACQUIRE);}
     void put(unsigned v){__atomic_store_n(&state,v,__ATOMIC_RELEASE);}
     bool change(unsigned a,unsigned b){
@@ -26,6 +27,7 @@ struct DbgJob {
         until=now()+timeout;
         const uint64_t limit=until+10;
         put(Queued);
+        if(ring)ring();
         while(get()!=Done){
             if(now()>=limit){
                 if(change(Queued,Idle) || change(Running,Abandoned))return ETIMEDOUT;

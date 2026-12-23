@@ -27,6 +27,12 @@ struct NativeAdrenoRingIo {
      * ready); with clear set, also clears it. Without it, WPTR writes are not checked. */
     void *fence_cookie;
     int (*fence_status)(void *,int clear,uint32_t *status);
+    /* Optional, for a GPU whose core may be powered off between jobs. awake: keep it on until release; nonzero is the right to hand back,
+     * zero a refusal. Single accesses need neither, the callbacks above see to them. rptr_in_memory: nonzero while the read pointer is to
+     * be taken from its shadow in memory (CP_RB_RPTR_ADDR), as msm and KGSL do, because the register would wake the core. */
+    unsigned (*awake)(void *);
+    void (*release)(void *,unsigned);
+    int (*rptr_in_memory)(void *);
 };
 struct NativeAdrenoRingCache {
     void *cookie;

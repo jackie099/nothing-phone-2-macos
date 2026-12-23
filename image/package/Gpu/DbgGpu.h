@@ -2,8 +2,21 @@
 // Included inside the platform namespace. State 5 retains all five maps.
 // On merge2 there is no queue producer after the boot worker publishes 5.
 // With gpuclk the scaling loop services requests between ordinary votes.
+// The caller reads GX through the bare pointer, so it takes the right to GX first (DbgExec.h) and keeps it until it is done.
+static unsigned dbgInside;
+extern "C" unsigned pong_dbg_gx_enter(){
+    const unsigned right=pong_gx_enter(0xffff);
+    if(right)__atomic_fetch_add(&dbgInside,1u,__ATOMIC_ACQ_REL);
+    return right;
+}
+extern "C" void pong_dbg_gx_leave(unsigned right){
+    if(!right)return;
+    __atomic_fetch_sub(&dbgInside,1u,__ATOMIC_ACQ_REL);
+    pong_gx_leave(right);
+}
 extern "C" uintptr_t pong_dbg_gpu_map(unsigned base,unsigned size){
     if(__atomic_load_n(&state,__ATOMIC_ACQUIRE)!=5 || failure())return 0;
+    if(base==windows[PongGpuCore].pa && ifpc.free() && !__atomic_load_n(&dbgInside,__ATOMIC_ACQUIRE))return 0;
     const Mapping *allowed[]={&windows[PongGpuCore],&windows[PongGpuGmu],
                              &windows[PongGpuClock],&gcc,&rsc};
     for(auto m:allowed)if(m->pa==base && m->bytes>=size)return m->cpu;

@@ -1,7 +1,25 @@
-/* WPA2-Personal, RSN descriptor v2. One key installation per association.
- * No open/legacy fallback. Fail closed on rekey rather than reuse a key
- * slot or reset any live packet counters. */
-static u64 group_pn[17];
+/* WPA2-Personal, RSN descriptor v2. No open/legacy fallback.
+ * Renewals on a live link: a new group key goes in beside the one in use,
+ * a new four-way handshake replaces the pairwise key once the access point
+ * has message 4. An installed key is never installed again, so no live
+ * packet counter is ever reset. Anything a renewal cannot finish drops the
+ * link, and the retry joins again, as with the switch off. */
+unsigned nw_wifi_rekey;       /* kern.pong_wifi_rekey: 1 group key, 2 pairwise key */
+unsigned nw_wifi_rekey_test;  /* kern.pong_wifi=7..9: 1 made-up key, 2 ask for a group key, 3 for a handshake */
+enum {RekeyGroup,RekeySame,RekeyPair,RekeyFailed,RekeyBadMic,RekeyReplayed,RekeyPlain,
+      RekeyAsked,RekeyMs,RekeyOldFrames,RekeyFrames,RekeyCounts=RekeyFrames+4};
+static unsigned rekeys[RekeyCounts];
+/* For kern.pong_air and the statistics request, from any thread. frames: group
+ * frames taken per key index 1/2/3, frames below the packet counter. */
+int nw_wifi_rekey_text(char *out,unsigned n){
+  unsigned v[RekeyCounts];
+  for(int i=0;i<RekeyCounts;i++)v[i]=__atomic_load_n(rekeys+i,__ATOMIC_RELAXED);
+  return snprintf(out,n,"rekey=%u group=%u same=%u pair=%u rejoined=%u badMic=%u replayed=%u plain=%u asked=%u "
+    "installMs=%u groupFrames=%u/%u/%u oldFrames=%u",nw_wifi_rekey,v[RekeyGroup],v[RekeySame],v[RekeyPair],
+    v[RekeyFailed],v[RekeyBadMic],v[RekeyReplayed],v[RekeyPlain],v[RekeyAsked],v[RekeyMs],
+    v[RekeyFrames+1],v[RekeyFrames+2],v[RekeyFrames+3],v[RekeyOldFrames]);
+}
+static u64 group_pn[4][17];   /* per key index: 0 is the pairwise key's */
 static int differs(const u8 *x,const u8 *y,unsigned len){
   volatile unsigned diff=0;
   while(len--)diff|=*x++ ^ *y++;
@@ -11,85 +29,215 @@ static u64 packet_number(const u8 *iv){
   return (u64)iv[0]|(u64)iv[1]<<8|(u64)iv[4]<<16|(u64)iv[5]<<24|
          (u64)iv[6]<<32|(u64)iv[7]<<40;
 }
+/* The access point goes on with the old group key until every station has the
+ * new one, so each installed index counts for itself. */
 static int group_valid(struct sk_buff *skb,unsigned hl){
   if(skb->len<hl+8||hl<24)return 0;
   const u8 *iv=skb->data+hl;
-  if((iv[3]>>6)!=C.gtk_idx||!(iv[3]&0x20)||iv[2])return 0;
+  unsigned idx=iv[3]>>6;
+  if(!C.gtk_key[idx]||!(iv[3]&0x20)||iv[2])return 0;
+  if(C.group_hold&&idx==(unsigned)C.gtk_idx){
+    if(lx_now_ms()<C.group_hold)return 0;
+    C.group_hold=0;
+  }
   unsigned tid=(skb->data[0]&0x80)?(skb->data[24]&15):16;
   u64 pn=packet_number(iv);
-  if(pn<=group_pn[tid])return 0;
-  group_pn[tid]=pn;
+  if(pn<=group_pn[idx][tid]){rekeys[RekeyOldFrames]++;
+    if(rekeys[RekeyOldFrames]<=10)lx_log(4,"wifi: old group frame, index %u tid %u number %u, have %u, current index %u",idx,tid,(unsigned)pn,(unsigned)group_pn[idx][tid],(unsigned)C.gtk_idx);
+    return 0;}
+  group_pn[idx][tid]=pn;
+  rekeys[RekeyFrames+idx]++;
   return 1;
 }
-static void handle_eapol(const u8 *p,unsigned len){
+static void set_group_pn(unsigned idx,const u8 *rsc){
+  u64 pn=0;
+  for(int j=5;j>=0;j--)pn=pn<<8|rsc[j];
+  for(int i=0;i<17;i++)group_pn[idx][i]=pn;
+}
+/* The unwrapped key data of message 3 or of a group message: one 16 byte
+ * group key, and no RSN element but the one of the scan. Returns the key's
+ * index byte, a reserved byte and the key. Our RSN element does not offer
+ * management frame protection, so there is no IGTK to take. */
+static const u8 *group_kde(const u8 *kd,unsigned len,int *match){
+  const u8 *found=0,*rsn=find_rsn(C.ap.ie,C.ap.ie_len);
+  for(unsigned i=0;i+2<=len;){
+    unsigned tag=kd[i],sz=kd[i+1];
+    if(tag==221&&!sz)break;
+    if(i+2+sz>len)return 0;
+    if(tag==WLAN_EID_RSN){
+      if(!rsn||*match||sz!=rsn[1]||memcmp(kd+i,rsn,sz+2))return 0;
+      *match=1;
+    }
+    if(tag==221&&sz>=4&&!memcmp(kd+i+2,OUI_RSN,3)&&kd[i+5]==1){
+      if(found||sz!=22||!(kd[i+6]&3))return 0;
+      found=kd+i+6;
+    }
+    i+=sz+2;
+  }
+  return found;
+}
+/* The group key of a live link. The same key again, from a repeated message
+ * or in message 3 of a pairwise renewal, only gets its answer: installing it
+ * would let recorded frames in once more (CVE-2017-13078, -13080). */
+static int renew_group(const u8 *kde,const u8 *rsc){
+  int idx=kde[0]&3;
+  const u8 *key=kde+2;
+  for(int i=1;i<4;i++)if(C.gtk_key[i]&&!differs(C.gtk_key[i]->key,key,16)){
+    if(i!=idx)return -EINVAL;
+    rekeys[RekeySame]++;
+    return 0;
+  }
+  u64 start=lx_now_ms();
+  int r=install_key(0,idx,key,16);
+  if(r)return r;
+  rekeys[RekeyMs]=lx_now_ms()-start;
+  set_group_pn(idx,rsc);
+  /* An access point that keeps to one index replaces the key in use. Frames
+   * decrypted with the old key may still be queued: their high packet
+   * numbers must not count for the new one. */
+  if(idx==C.gtk_idx)C.group_hold=lx_now_ms()+100;
+  C.gtk_idx=idx;
+  rekeys[RekeyGroup]++;
+  lx_log(4,"wifi: new group key installed, index %u starts at %u",(unsigned)idx,(unsigned)group_pn[idx][16]);
+  return 0;
+}
+static void renewal_failed(void){
+  rekeys[RekeyFailed]++;
+  lx_log(4,"wifi: key renewal failed, joining again");
+  teardown(1,0);
+}
+/* Messages 2 and 4, the answer to a group message and our own requests. */
+static void reply(const u8 *kck,unsigned info,const u8 *replay,int with_rsn){
+  static const u8 rsn[]={WLAN_EID_RSN,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+  u8 buf[sizeof(struct eapol_key)+sizeof rsn]={0};
+  struct eapol_key *o=(void *)buf;
+  unsigned n=with_rsn?sizeof rsn:0;
+  o->ver=2;o->type=3;o->desc=2;o->len[1]=sizeof *o-4+n;
+  o->info[0]=info>>8;o->info[1]=info;memcpy(o->replay,replay,8);
+  if(n){memcpy(o->nonce,C.snonce,32);o->datalen[1]=n;memcpy(o->data,rsn,n);}
+  sign(kck,o,sizeof *o+n);
+  send_eapol(o,sizeof *o+n);
+}
+static void handle_eapol(const u8 *p,unsigned len,int decrypted){
   const struct eapol_key *k=(const void *)p;
   if((C.state!=NW_STA_KEYS&&C.state!=NW_STA_UP)||len<sizeof *k||
      (k->ver!=1&&k->ver!=2&&k->ver!=3)||k->type!=3||k->desc!=2)return;
+  int up=C.state==NW_STA_UP;
   unsigned info=k->info[0]<<8|k->info[1], dlen=k->datalen[0]<<8|k->datalen[1];
   unsigned total=sizeof *k+dlen;
   if(total>len||total>512||total!=4u+(k->len[0]<<8)+k->len[1])return;
   u64 rc=be64(k->replay);
-  if(C.have_replay&&rc<=C.replay)return;
-  u8 buf[512]={0};
-  struct eapol_key *o=(void *)buf;
-  if(info==0x008a&&C.state==NW_STA_KEYS&&C.hs_stage<=1){
-    if(k->keylen[0]||k->keylen[1]!=16)return;
-    if(!C.ptk_ready||memcmp(C.anonce,k->nonce,32)){
-      memcpy(C.anonce,k->nonce,32);make_nonce(C.snonce);derive_ptk();
-    }
-    C.replay=rc;C.have_replay=1;C.hs_stage=1;
-    static const u8 rsn[]={WLAN_EID_RSN,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-    o->ver=2;o->type=3;o->desc=2;o->len[1]=sizeof *o-4+sizeof rsn;
-    o->info[0]=1;o->info[1]=10;
-    memcpy(o->replay,k->replay,8);memcpy(o->nonce,C.snonce,32);
-    o->datalen[1]=sizeof rsn;memcpy(o->data,rsn,sizeof rsn);
-    sign(o,sizeof *o+sizeof rsn);
-    send_eapol(o,sizeof *o+sizeof rsn);
-    lx_log(6,"wifi: M1 received, M2 submitted");return;
-  }
-  if(!C.ptk_ready||(info!=0x13ca&&info!=0x1382))return;
-  memcpy(buf,p,total);memset(o->mic,0,16);
-  u8 mac[20];
-  nw_hmac_sha1(C.ptk,16,buf,total,mac);
-  if(differs(mac,k->mic,16)){lx_log(4,"wifi: MIC rejected");return;}
-  if(info==0x1382){
-    if(C.state==NW_STA_UP){lx_log(4,"wifi: group rekey requires reconnect");teardown(1,0);}
+  if(C.have_replay&&rc<=C.replay){
+    if(up)rekeys[RekeyReplayed]++;
     return;
   }
-  if(C.state!=NW_STA_KEYS||(C.hs_stage!=1&&C.hs_stage!=3)||
-     memcmp(C.anonce,k->nonce,32)||k->keylen[0]||k->keylen[1]!=16||
-     dlen<24||dlen>408||(dlen&7))return;
-  u8 plain[400];
-  if(nw_aes_unwrap(C.ptk+16,k->data,dlen,plain))return;
-  const u8 *gtk=0,*rsn=find_rsn(C.ap.ie,C.ap.ie_len);
-  int gtkid=0,match=0;
-  for(unsigned i=0;i+2<=dlen-8;){
-    unsigned tag=plain[i],sz=plain[i+1];
-    if(tag==221&&!sz)break;
-    if(i+2+sz>dlen-8)goto erase;
-    if(tag==WLAN_EID_RSN){
-      if(!rsn||match||sz!=rsn[1]||memcmp(plain+i,rsn,sz+2))goto erase;
-      match=1;
+  /* The handshake signs with the key it is making. On a live link that is
+   * not yet the key in use, see derive_ptk. */
+  const u8 *ptk=up?C.next_ptk:C.ptk;
+  /* Message 1 has no MIC. On a live link only the old key's encryption shows
+   * that it comes from the access point. It may carry the secure bit then. */
+  if(info==0x008a||(up&&info==0x028a)){
+    if(k->keylen[0]||k->keylen[1]!=16||(!up&&C.hs_stage>1))return;
+    if(up){
+      if(!(nw_wifi_rekey&2)||(C.hs_stage==3&&!memcmp(C.anonce,k->nonce,32)))return;
+      if(!decrypted){rekeys[RekeyPlain]++;return;}
+      if(!C.pmk_kept){renewal_failed();return;}
     }
-    if(tag==221&&sz>=4&&!memcmp(plain+i+2,OUI_RSN,3)&&plain[i+5]==1){
-      if(gtk||sz!=22)goto erase;
-      gtk=plain+i+8;gtkid=plain[i+6]&3;
+    if(!C.ptk_ready||C.hs_stage==4||memcmp(C.anonce,k->nonce,32)){
+      memcpy(C.anonce,k->nonce,32);make_nonce(C.snonce);derive_ptk();
+      if(up)nw_wifi_m4_cookie=(nw_wifi_m4_cookie+8u)|4u;
     }
-    i+=sz+2;
+    C.replay=rc;C.have_replay=1;C.hs_stage=1;C.m4_done=0;C.m4_at=lx_now_ms();
+    reply(ptk,up?0x030a:0x010a,k->replay,1);
+    lx_log(6,"wifi: M1 received, M2 submitted");return;
   }
-  if(!match||!gtk||!gtkid)goto erase;
-  if(C.hs_stage==3&&(C.gtk_idx!=gtkid||differs(C.gtk,gtk,16)))goto erase;
-  C.replay=rc;
-  memset(o,0,sizeof *o);o->ver=2;o->type=3;o->desc=2;o->len[1]=sizeof *o-4;
-  o->info[0]=3;o->info[1]=10;memcpy(o->replay,k->replay,8);sign(o,sizeof *o);
+  /* A group message, its reserved bits (index, install) ignored as 802.11 asks. */
+  int group=(info&~0x70u)==0x1382;
+  if(!C.ptk_ready||(!group&&info!=0x13ca))return;
+  if(group)ptk=C.ptk;
+  else if(C.hs_stage!=1&&C.hs_stage!=3)return;
+  u8 buf[512]={0};
+  memcpy(buf,p,total);memset(((struct eapol_key *)buf)->mic,0,16);
+  u8 mac[20];
+  nw_hmac_sha1(ptk,16,buf,total,mac);
+  if(differs(mac,k->mic,16)){
+    if(up)rekeys[RekeyBadMic]++;
+    lx_log(4,"wifi: MIC rejected");return;
+  }
+  if(group&&!up)return;
+  if(group&&!(nw_wifi_rekey&1)){
+    lx_log(4,"wifi: group rekey requires reconnect");teardown(1,0);return;
+  }
+  if(!group&&(memcmp(C.anonce,k->nonce,32)||k->keylen[0]||k->keylen[1]!=16))return;
+  u8 plain[400];
+  int match=0;
+  const u8 *kde=0;
+  if(dlen>=24&&dlen<=408&&!(dlen&7)&&!nw_aes_unwrap(ptk+16,k->data,dlen,plain))
+    kde=group_kde(plain,dlen-8,&match);
+  if(up){
+    /* The MIC is right: this is the access point's key, and without it the
+     * link is of no use. */
+    if(!kde||(!group&&!match)||renew_group(kde,k->rsc)){renewal_failed();goto erase;}
+    C.replay=rc;
+    if(group){reply(ptk,0x0302,k->replay,0);goto erase;}
+  }else{
+    if(!kde||!match)goto erase;
+    if(C.hs_stage==3&&(C.gtk_idx!=(kde[0]&3)||differs(C.gtk,kde+2,16)))goto erase;
+    C.replay=rc;
+  }
   if(C.hs_stage==1){
-    memcpy(C.gtk,gtk,16);C.gtk_len=16;C.gtk_idx=gtkid;
-    u64 rsc=0;for(int j=5;j>=0;j--)rsc=(rsc<<8)|k->rsc[j];
-    for(int i=0;i<17;i++)group_pn[i]=rsc;
+    if(!up){
+      memcpy(C.gtk,kde+2,16);C.gtk_len=16;C.gtk_idx=kde[0]&3;
+      set_group_pn(C.gtk_idx,k->rsc);
+    }
     C.hs_stage=3;C.m4_done=0;C.m4_at=lx_now_ms();
   }
-  send_eapol(o,sizeof *o);
+  reply(ptk,0x030a,k->replay,0);
   lx_log(6,"wifi: M3 verified, M4 submitted");
 erase:
   memset(plain,0,sizeof plain);
+}
+/* The access point changes to the new pairwise key when it has message 4, so
+ * ours goes in on that frame's acknowledgement. One command replaces index 0:
+ * removing the old key first would let queued frames out in the clear. */
+static void pairwise_tick(u64 now){
+  if(C.hs_stage==3&&C.m4_done){
+    C.m4_done=0;
+    /* As mac80211: no agreement on aggregates outlives the key. Frames that
+     * wait in the reorder window have packet numbers of the old one. The
+     * access point asks again. */
+    ba_stop_all(1);
+    if(!differs(C.next_ptk+32,C.ptk+32,16)||install_key(1,0,C.next_ptk+32,16)){renewal_failed();return;}
+    memcpy(C.ptk,C.next_ptk,sizeof C.ptk);memset(C.next_ptk,0,sizeof C.next_ptk);
+    C.hs_stage=4;
+    rekeys[RekeyPair]++;
+    lx_log(6,"wifi: new pairwise key installed");
+  }else if(C.hs_stage!=4&&now-C.m4_at>=8000){
+    /* No message 3: both sides still have the old key. No acknowledgement of
+     * message 4: nobody knows which key the access point uses. */
+    if(C.hs_stage==3){renewal_failed();return;}
+    memset(C.next_ptk,0,sizeof C.next_ptk);C.hs_stage=4;
+  }
+}
+/* Outer loop only. 1: a random key at an index the access point does not use
+ * now, to see that the radio takes a second group key while traffic flows.
+ * It never sends with it, and its next key for that index replaces it.
+ * 2, 3: an EAPOL-Key request, the standard way of a station to ask for new
+ * keys. It is signed with this link's key, not with the passphrase. */
+static void rekey_test(unsigned what){
+  if(C.state!=NW_STA_UP||C.hs_stage!=4)return;
+  if(what==1){
+    u8 kde[18]={0};
+    static const u8 rsc[8];
+    int used=C.gtk_idx;
+    kde[0]=used==1?2:1;PongWifiRandom(kde+2,16);
+    int r=renew_group(kde,rsc);
+    memset(kde,0,sizeof kde);
+    if(r)renewal_failed();else C.gtk_idx=used;
+    return;
+  }
+  u8 n[8];
+  put_be64(n,lx_now_ms());   /* only has to grow */
+  reply(C.ptk,what==3?0x0b0a:0x0b02,n,0);
+  rekeys[RekeyAsked]++;
 }

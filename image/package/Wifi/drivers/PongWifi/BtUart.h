@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Pong QUPv3 wrapper 2, serial engine 5. Polled FIFO only. No DMA route,
-// remote wake or IRQ ownership on this board.
+// Pong QUPv3 wrapper 2, serial engine 5. FIFO only. No DMA route or remote
+// wake on this board. BtIrq.h owns the interrupt, for received bytes.
 namespace bt {
 static unsigned phaseBT, stopBT;
 static void publish(unsigned v) { __atomic_store_n(&phaseBT,v,__ATOMIC_RELEASE); }
 // Touch and GPU readiness only gates a start (setup). The radio needs neither
 // of them to keep running, and a glitch there must not take a keyboard away.
-static bool stopped() {
-    unsigned w=pong_wifi_state();
-    return counter(&stopBT) || cancel() || (w>=9 && w<=11); }
+static bool over(unsigned w) { return counter(&stopBT) || cancel() || (w>=9 && w<=11); }
+static bool ended() { return over(pong_wifi_state()); }
+// While Wi-Fi restarts only the session ends. The thread waits for state 15.
+static bool stopped() { unsigned w=pong_wifi_state(); return over(w) || w==Restarting; }
 
 // The existing fault-recoverable accessors return nonzero on a sync abort.
 // A failed read cannot supply a value for a subsequent RMW.
@@ -39,7 +40,7 @@ struct Reg {
 
 struct Uart {
     Reg g,wrapper,se,pads,enable,xo;
-    unsigned tx=0,rx=0,word=0,bytes=0,added=0,step=0,hw=0,detail=0;
+    unsigned tx=0,rx=0,word=0,bytes=0,added=0,step=0,hw=0,detail=0,words=0;
     bool engine=false,claimed=false,raised=false,changed=false;
     unsigned old[4]{};
     static constexpr unsigned vote=0x62010, root=0x2e618, rfr=0x2ac;
@@ -201,6 +202,21 @@ struct Uart {
         return ok && !g.bad && !se.bad && !enable.bad && !xo.bad && !pads.bad;
     }
     bool pending() { return bytes || (se.r(0x804)&0x1ffffff); }
+    // S_IRQ bits 26 and 27: the FIFO is half full, or the line was quiet for
+    // ten characters after the last one. They are cleared here, so look at
+    // pending() afterwards. close() and prepare() want everything off.
+    static constexpr unsigned received=0xc000000;
+    bool ringing() { return listening && (se.r(0x640)&received); }
+    void listen(bool on) {
+        if (on!=listening) {
+            se.set(0x810,on?rx/2:2);
+            se.set(0x644,on?received:0);
+            se.set(0xe1c,on?8:0);       // GENI_S_IRQ_EN
+            listening=on;
+        }
+        if (on) se.set(0x648,received);
+    }
+    bool listening=false;
     int byte(uint8_t &out,uint64_t until) {
         unsigned spins=0;
         while (!bytes) {
@@ -213,7 +229,7 @@ struct Uart {
                 unsigned tail=(f>>28)&7;
                 bytes=count==1 && (f>>31) && tail?tail:4;
                 if (bytes>4) return EILSEQ;
-                word=se.r(0x780);
+                word=se.r(0x780); ++words;
                 se.set(0x648,flags&0xc000000);
                 if (se.bad) return EIO;
             } else if (++spins<16) IODelay(5);

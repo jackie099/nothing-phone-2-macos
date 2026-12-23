@@ -18,6 +18,7 @@ struct VolumeKeys {
         IOLog("pong-vol: PPID=18d apid=%d type=%x subtype=%x observer\n",apid,type,subtype);
         return type==0x10 && subtype>=0x10 && subtype<=0x15;
     }
+    bool quiet() const {return !plus.raw && !minus.raw && !plus.pressed && !minus.pressed && (!mode || (plus.armed && minus.armed));}
     bool tick(int next,uint8_t pon,bool power){
         if(mode!=next){
             put(VolState,0);

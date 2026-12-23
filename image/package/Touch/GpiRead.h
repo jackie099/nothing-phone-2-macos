@@ -338,10 +338,18 @@ static bool pollEvents(uint8_t *version) {
   note("pong-touch: timeout TX=%u RX=%u EV=%u seen=%x\n",tx,rx,producer,seen);
   return block("GPI DMA timeout");
 }
+// The other instances, all 112 stream routes, both context images and both tables: 500 reads. They guard against somebody else's change
+// of what never changes in normal use, so while input runs once a second is enough. Each packet still proves its own two routes, contexts
+// and faults (Stream::ready), rings, pointers, controller state and buffers.
+static uint64_t surveyed;
 static bool submit(uint8_t *version) {
-  if (!peers(false,2) || !Stream::rings.audit(true) || inspect() != GpiOnly || !healthy() ||
+  const uint64_t now=nowMs();
+  const bool full=!polling || !surveyed || now-surveyed>=1000;
+  if (full && (!peers(false,2) || !Stream::rings.audit(true))) return false;
+  if (inspect() != GpiOnly || !healthy() ||
       !verifyRing(EvCh) || !verifyRing(TxCh) || !verifyRing(RxCh) ||
-      !initialPointers() || !expect(1,EndSrc,0) || !Stream::inspectBoth() || !payloadIntact()) return false;
+      !initialPointers() || !expect(1,EndSrc,0) || (full && !Stream::inspectBoth()) || !payloadIntact()) return false;
+  if (full) surveyed=now;
   if (cancelled()) return false;
   if (!TouchPower::checkPads(false) || (!polling && !usbRecord("pong-touch: CDC before RX1 TX0\n",true)) || !Stream::ready() ||
       !healthy() || !initialPointers() || cancelled()) return false;
@@ -361,7 +369,7 @@ static bool submit(uint8_t *version) {
 // Only the length word and complete IC_INFO may use the large buffer.
 // Bind event reads and the single-byte clear to the validated window.
 static unsigned report;
-static bool nextPacket(unsigned reg,unsigned n,uint8_t *out) {
+static bool transact(unsigned reg,unsigned n,uint8_t *out) {
   if (cancelled() || packet>=PacketLimit || !complete || seen!=3 || consumed!=2*(packet+1) ||
       producer!=consumed || !healthy() || !Stream::ready() || inspect()!=GpiOnly) return false;
   bool info=reg==Berlin::Info && ((packet==0 && n==2) || (packet==1 && n>=91 && n<Berlin::MaxInfo));
@@ -389,6 +397,13 @@ static bool nextPacket(unsigned reg,unsigned n,uint8_t *out) {
   note("pong-touch: packet failed index=%u addr=%x wire=%u seen=%x producer=%u consumed=%u\n",
        packet,reg,wire,seen,producer,consumed);
   return false;
+}
+static bool nextPacket(unsigned reg,unsigned n,uint8_t *out) {
+  vouched=false;
+  vouched=polling && powered();
+  bool ok=transact(reg,n,out);
+  vouched=false;
+  return ok;
 }
 #include "BerlinPoll.h"
 

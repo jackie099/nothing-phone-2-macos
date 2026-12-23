@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Called with the service lock, retirement drained, GMU OOB held, one ring.
+// Called with the service lock, retirement drained, one ring. GMU OOB held:
+// pong_gx_stay() takes it back for good, and GX sleeps again only when
+// kern.pong_gpu_ifpc is set again after the restart.
 // The governor owns HFI. Exclude samples/votes during the GX restart.
 extern "C" bool pong_reset_enter();
 extern "C" void pong_reset_leave();
@@ -38,7 +40,8 @@ static IOReturn pongRestartLocked(NativeAdrenoRing *ring,uint32_t completed)
     if(!wr(GEN7_RBBM_SW_RESET_CMD,1))return cp_error("reset assert");
     (void)rd(GEN7_RBBM_SW_RESET_CMD);
     IODelay(100);
-    if(gpu->poisoned || !wr(GEN7_RBBM_SW_RESET_CMD,0) || rd(GEN7_RBBM_SW_RESET_CMD) ||
+    // Reads as 0xdeafbead whatever was written, so it says nothing. The read only orders the write.
+    if(gpu->poisoned || !wr(GEN7_RBBM_SW_RESET_CMD,0) || ((void)rd(GEN7_RBBM_SW_RESET_CMD),gpu->poisoned) ||
        !pongHalt(GEN7_RBBM_GBIF_HALT,GEN7_RBBM_GBIF_HALT_ACK,0) ||
        !wr(GEN7_GMU_AO_AHB_FENCE_CTRL,fenceCtrl) || !pong_gpu_held_power())
         return cp_error("reset release");
@@ -81,9 +84,14 @@ static IOReturn pongRestartLocked(NativeAdrenoRing *ring,uint32_t completed)
 
 static IOReturn pongRestart(void *,NativeAdrenoRing *ring,uint32_t completed)
 {
-    if(!pong_reset_enter())return kIOReturnBusy;
+    if(const char *why=pong_gx_stay())return cp_error(why,kIOReturnNotReady);
+    if(!pong_reset_enter()) {
+        pong_gx_allow();
+        return kIOReturnBusy;
+    }
     const auto rc=pongRestartLocked(ring,completed);
     if(rc)gpu->poisoned=true;
     pong_reset_leave();
+    pong_gx_allow();
     return rc;
 }
