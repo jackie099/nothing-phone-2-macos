@@ -82,7 +82,14 @@ def same_lines(old, new, patch=False):
             filler = '\\\n' if out and out[-1].endswith('\\\n') else '\n'  # inside a macro
             empty += range(len(out), len(out) + (b - a) - (d - c))
             out += [filler] * ((b - a) - (d - c))
+    if patch and changes(out) != changes(new):  # a new hunk or file, another context: only the patch as it is says that
+        return ''.join(new)
     return ''.join(out)
+
+
+def changes(patch):
+    """What a patch does: its files, how many hunks, and the lines it takes and gives, without the empty ones."""
+    return [line[:2] if line.startswith('@@') else line for line in patch if line[0] in '-+@' and line != '+\n']
 
 
 def request(rows, image):
