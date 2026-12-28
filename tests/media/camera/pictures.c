@@ -104,7 +104,7 @@ static void one(void)
         else if (cam) CHECK(h.width==3280 && h.height==2462 && h.stride==4112 && h.bayer==0 && h.frame_bytes==4112*2462,"front header");
         else CHECK(h.width==2032 && h.height==1536 && h.stride==2544 && h.bayer==1 && h.frame_bytes==2544*1536,"back header");
         check_picture(slot,pattern,1);                  // the model counts a frame when it begins
-        const char *dir=getenv("FRAMES");               // for test/png.py: the same bytes as kern.pong_camera_frame gives
+        const char *dir=getenv("FRAMES");               // to look at them: the same bytes as kern.pong_camera_frame givess
         if (dir) {
             char path[1024];
             snprintf(path,sizeof path,"%s/%s-%u-%u",dir,part_name[cam],by_frame,pattern);

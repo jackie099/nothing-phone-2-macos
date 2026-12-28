@@ -1,5 +1,5 @@
 /* Buffer sizes and counts for many streams: built once against upstream's calculator (-DUPSTREAM) and once against ours; the
- * two outputs must be the same (test/run.sh compares them). */
+ * two outputs must be the same: sizes.sha256 is the first one. */
 #include <stdio.h>
 #include "QcomIrisBuffers.h"
 int main(void)

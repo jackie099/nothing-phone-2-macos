@@ -4,7 +4,7 @@
 # as they are against made-up hardware. No phone, no network. Tests in real time (camera-device, usb, quiet) can fail on a busy Mac.
 # Without a name: everything but camera-mistakes and video-all, which take several minutes and are for a change of the driver or of a test:
 #   camera-mistakes [PART/OF] [WORDS]   breaks the camera driver on purpose, about 150 times; each has to be caught
-#   video-all                           a fault at every access and not at every 37th or more
+#   video-all                           a fault at every access and not at every 7th
 # V=1: with the whole output. Firmware of this phone is only read, never copied; without it the parts that need it are SKIPPED:
 #   VPU=file      vpu20_4v.mbn             (default: pmos/pmaports/device/testing/device-nothing-pong/ next to this repository)
 #   SLPI=folder   slpi.mdt and slpi.mbn    (default: notes/opus-sensors/private/fw/ next to this repository)
@@ -119,10 +119,14 @@ video_build() {         # plain|address|thread: the driver, VideoToolbox's side 
   must "${c[@]}" -Wno-unknown-pragmas -I"$d/kernel" -I"$here/iris" -c "$here/iris/door_control.c" -o "$d/control.o" &&
     must "${cpp[@]}" -I"$d/kernel" -I"$here/iris" "$iris"/{PongVtHost,PongVideoToolbox}.cpp "$here/iris/door.cpp" "$d"/*.o -lz -o "$d/door"
 }
-sizes() {               # numbers.sha256: the output with Linux's own calculator
+sizes() {               # sizes.sha256: the output with Linux's own calculator
   clang -std=gnu11 -I"$iris" "$iris"/{iris_vpu_buffer,IrisBuffers}.c "$here/iris/sizes.c" -o "$work/sizes" && "$work/sizes" >"$work/sizes.txt" || return 1
   [[ $(shasum -a 256 <"$work/sizes.txt" | cut -d' ' -f1) == $(cat "$here/iris/sizes.sha256") ]] || { echo "buffer sizes are not Linux's any more"; return 1; }
   echo "$(wc -l <"$work/sizes.txt" | tr -d ' ') sizes and counts, the same as Linux's"
+}
+core_media() {          # format and samples, through the code that takes them apart
+  clang -std=gnu11 -O1 -fsanitize=address,undefined -c "$here/iris/vtreal_clip.c" -o "$work/clip.o" && clang++ -std=gnu++17 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+    -I"$iris" "$here/iris/vtreal.cpp" "$work/clip.o" -o "$work/real" -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -lz && "$work/real" "$clips"/*.piv
 }
 no_encoder() { ! grep -rnE 'CODEC_ENCODE|qcom_iris_encoder|DOMAIN_ENCODER|domain *== *ENCODER' "$iris" && echo "no way to the encoder in the sources"; }
 video() {
@@ -130,7 +134,7 @@ video() {
   [[ -f $vpu ]] || { skipped video "$vpu"; return; }
   video_build address || return; local t c
   for t in ladder streams trouble; do check "video, $t" limit 200 "$work/video-address/driver" "$vpu" $t; done
-  if [[ -d $clips ]]; then for c in "$clips"/*.piv; do check "video, clip $(basename "$c" .piv)" limit 100 "$work/video-address/driver" "$vpu" clip "$c"; done; else skipped "video clips" "$clips"; fi
+  if [[ -d $clips ]]; then check "video, what CoreMedia makes of the clips" core_media; for c in "$clips"/*.piv; do check "video, clip $(basename "$c" .piv)" limit 100 "$work/video-address/driver" "$vpu" clip "$c"; done; else skipped "video clips" "$clips"; fi
   done_with_these
 }
 video_apps() {          # programs that behave, that do not, that write nonsense, and all at once with real threads
@@ -259,7 +263,7 @@ quiet() {
 if [[ ${1:-} == camera-mistakes ]]; then shift; exec "$here/camera/mistakes.sh" "$@"; fi
 for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb quiet}"; do for p in $part; do
   case $p in
-    mic|speaker|camera|video|sensors|sharing|bell|usb|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 20;; video-all) video_faults 1;;
+    mic|speaker|camera|video|sensors|sharing|bell|usb|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
     *) echo "no such part: $p"; exit 2;;
   esac
 done; done

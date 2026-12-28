@@ -340,14 +340,14 @@ int iris_hw_scm(unsigned call,uint64_t pa,int64_t *answer)
     return refuse ? -6 : 0;             // done, but the answer says no
 }
 
-// ---- Firmware: older generation 2 behaviour (notes/pmos-setup.md), several sessions ----
+// ---- Firmware: older generation 2 behaviour , several sessions ----
 struct out {uint64_t due; uint32_t bytes; uint8_t data[1024];};
 enum {Outs=8192, Sessions=16};
 // What a picture holds, as this firmware's log of op 10 shows it (logs/op10-h264-720p.txt): each needs a picture buffer of the program
 // ("raw"), one of the driver's for the reference (DPB), and motion vectors ("colmv"). The program's comes back with the picture. The
 // other two stay with it until three newer pictures, or a key frame, have replaced it: also over a drain.
 // The firmware forgets its references without letting go of them when the stream side begins again while the picture side goes on:
-// RESUME after a drain, or STOP and START (notes/pmos-setup.md, Firefox' loops). Those DPBs never come back; with the picture side
+// RESUME after a drain, or STOP and START. Those DPBs never come back; with the picture side
 // stopped as well all of them do.
 enum {References=3, Colmv=9, Ahead=8};          // units that are taken before their pictures can begin
 enum dpb {Free, Held, Forgotten};
