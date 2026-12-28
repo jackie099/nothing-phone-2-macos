@@ -301,7 +301,7 @@ static bool settle(bool silent,uint64_t began){
         }
         bool locked=s.locked();
         quiet=locked&&s.quiet()?quiet+1:0;
-        // main 2026-12-22: B0 keeps SWS/AMPS clear while the zero pre-roll is idle (live merge3b:
+        // Amplifier B0 keeps SWS/AMPS clear while the zero pre-roll is idle (seen on the phone:
         // ctl 4208, MANSTATE 9, s13 810f, s11 8044 for 13 samples). Accept locked+operating here and
         // log whether switching appears once tone samples flow (stream checks still require operating).
         engaged=locked&&s.operating()?engaged+1:0;

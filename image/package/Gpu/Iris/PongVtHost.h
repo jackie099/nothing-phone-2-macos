@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The kernel's side of VideoToolbox's paravirtualized decoder. PongVtHost.cpp is the logic, without a kernel header:
-// PongVideoToolbox.cpp has the I/O Kit classes and what is declared here as vt_os_*, test/vttest.cpp has them for the host.
+// PongVideoToolbox.cpp has the I/O Kit classes and what is declared here as vt_os_*, tests/media/iris/vttest.cpp has them for the host.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

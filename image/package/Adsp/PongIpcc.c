@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Doorbells of the DSPs, after Linux' drivers/mailbox/qcom-ipcc.c. Before this file the workers of both links looked into shared
-// memory up to 1000 times a second, also while nobody had written anything.
+// Doorbells of the DSPs, after Linux' drivers/mailbox/qcom-ipcc.c. Without them the workers of both links look into shared memory up
+// to 1000 times a second, also while nobody has written anything.
 //
 // The block at 0xed18000 belongs to the application processor. A peer rings by writing client and signal into its own block, the bit
 // becomes pending here, and the interrupt line stays up until it is cleared. Sending was always done by the links themselves
 // (Adsp.cpp, Slpi.cpp write SEND_ID), and still is. Here: the interrupt, and four signals, SMP2P and GLINK of the two DSPs.
 // Anything else that turns up is cleared, switched off and counted, never handled.
 //
-//   kern.pong_ipcc          1 sleep until the doorbell rings (default), 0 look as often as before. Root, at any time. The boot argument
+//   kern.pong_ipcc          1 sleep until the doorbell rings (default), 0 look all the time. Root, at any time. The boot argument
 //                           pong-ipcc=0 starts with 0, and then nothing here is touched before somebody writes 1.
 //   kern.pong_ipcc_status   the interrupt, and for each link: doorbells, sleeps, doorbells that did not come
 //

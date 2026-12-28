@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Included by PongCameraControl.c. The running picture for one program, the camera extension (notes/camera5/ext):
+// Included by PongCameraControl.c. The running picture for one program, the camera extension:
 //   /dev/pong-camera the ultrawide on the back, /dev/pong-camera-front the front camera, /dev/pong-camera-main the main camera.
 //   One of them at a time: while one is open, or still on its way down, opening any gives EBUSY at once.
 //   open    starts the stream     read    the next frame, 64 bytes of struct cam_frame_header and then RAW10; waits up to 100 ms, ETIMEDOUT

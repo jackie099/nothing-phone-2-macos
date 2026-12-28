@@ -1,0 +1,54 @@
+cci base 180441088
+csiphy base 181329920
+rcg cci 78124
+rcg mclk 86156
+rcg timer 86412
+fast timer 769
+clk cci 78148
+clk mclk 86180
+clk phy 86440
+clk timer 86436
+hw cci 1
+hw mclk 0
+hw timer 0
+ldoj1 mV 1104
+ldoi3 mV 2904
+ldoj3 mV 1800
+sda pin 110
+scl pin 111
+mclk pin 105
+reset pin 118
+sda cfg 7
+mclk mA linux 2
+mclk mA stock 6
+exposure low 8
+exposure high 7558
+gain code high 960
+settle 29
+thigh 201
+tlow 174
+tsu-sto 204
+tsu-sta 231
+thd-dat 22
+thd-sta 162
+tbuf 227
+scl-stretch-en 0
+trdhld 6
+tsp 3
+slave 16
+id register 22
+chip id 1557
+frame width 3280
+frame height 2464
+orientation 3
+mipi bits 10
+lanes 4
+lines of a frame 7606
+rx cfg0 6496515
+rdi cfg0 2150363136
+rdi packing 32768
+wm cfg0 161480961
+wm cfg2 4112
+wm on 1
+order linux reset- ldoi3+ ldoj1+ ldoj3+ mclk+ reset+ / mclk- reset- ldoj3- ldoj1- ldoi3-
+order stock reset- ldoi3+ ldoj1+ ldoj3+ mclk+ reset+ / mclk- reset- ldoj3- ldoj1- ldoi3-

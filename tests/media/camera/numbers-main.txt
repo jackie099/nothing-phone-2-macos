@@ -1,0 +1,80 @@
+cci base 180441088
+cci master 1
+csiphy base 181297152
+rcg cci 78124
+rcg mclk 86044
+rcg timer 86276
+fast timer 769
+clk cci 78148
+clk mclk 86068
+clk phy 86304
+clk timer 86300
+hw cci 1
+hw mclk 0
+hw timer 0
+ldoi1 mV 1104
+ldoj5 mV 2800
+ldoj3 mV 1800
+ldoi5 mV 1780
+ldoi7 mV 2800
+sda pin 112
+scl pin 113
+mclk pin 101
+reset pin 24
+sda cfg 7
+mclk mA linux 2
+mclk mA stock 6
+exposure low 8
+exposure high 3764
+gain code high 16128
+gain code of 4 12288
+settle 28
+motor 12
+motor high 4095
+trio status 2904
+cphy header 556
+capture 45089463
+trouble 27240448
+i2c scl 512
+i2c misc 528
+i2c data 536
+i2c level 540
+i2c exec 0 1280
+i2c count 0 1284
+i2c load 0 1296
+i2c exec 1 1536
+i2c count 1 1540
+i2c load 1 1552
+i2c error 1626234880
+i2c nack 1610612736
+i2c halted 67108864
+i2c read done 4096
+i2c written 65536
+thigh 201
+tlow 174
+tsu-sto 204
+tsu-sta 231
+thd-dat 22
+thd-sta 162
+tbuf 227
+scl-stretch-en 0
+trdhld 6
+tsp 3
+slave 16
+id register 22
+chip id 2192
+frame width 4096
+frame height 3072
+orientation 3
+mipi bits 10
+lanes 3
+lines of a frame 3812
+rx cfg0 18882818
+rdi cfg0 2150363136
+rdi packing 32768
+wm cfg0 201326912
+wm cfg2 5120
+wm on 1
+lanes 1000=1+5000 1000=0 1018=2 1018=0 1014=2a 1018=1 101c=7a 1084=0 270=0 274=3 278=45 288=20 28c=30 26c=3d 290=2 214=9 670=0 674=7 678=45 688=20 68c=30 66c=3d 690=2 614=9 a70=0 a74=7 a78=45 a88=20 a8c=30 a6c=3d a90=2 a14=9 108c=0 268=f1+100 294=9 2f4=0 2f8=0 2fc=0 2f0=0+2 2f0=ef+100 204=0 20c=1c 208=0 210=0 2e4=0 2e8=7f 2ec=7f 218=3e 21c=41 220=41 224=7f 228=0 22c=0 264=1 284=0 244=b2 310=35 2bc=d0 254=0 240=0 260=a8 668=f1+100 694=9 6f4=0 6f8=0 6fc=0 6f0=0+2 6f0=ef+100 604=0 60c=1c 608=0 610=0 6e4=0 6e8=7f 6ec=7f 618=3e 61c=41 620=41 624=7f 628=0 62c=0 664=1 684=0 644=b2 710=35 6bc=d0 654=0 640=0 660=a8 a68=f1+100 a94=9 af4=0 af8=0 afc=0 af0=0+2 af0=ef+100 a04=0 a0c=1c a08=0 a10=0 ae4=0 ae8=7f aec=7f a18=3e a1c=41 a20=41 a24=7f a28=0 a2c=0 a64=1 a84=0 a44=b2 b10=35 abc=d0 a54=0 a40=0 a60=a8+100 1000=e 102c=0 1030=0 1034=0 1038=0 103c=0 1040=0 1044=0 1048=0 104c=0 1050=0 1054=0+115706 1014=0 1018=0
+order linux reset- ldoi5+ ldoj5+ ldoi1+ ldoj3+ reset+ mclk+ / reset- mclk- ldoj3- ldoi1- ldoj5- ldoi5-
+order stock reset- ldoi5+ ldoj5+ ldoi1+ ldoj3+ reset+ mclk+ / reset- mclk- ldoj3- ldoi1- ldoj5- ldoi5-

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The microphones of the Nothing Phone (2): rails and codec reset, LPASS clocks, the SoundWire bus to the WCD9385 codec, its ADC, the
 // TX macro, and a capture graph on the audio DSP. Everything is off until kern.pong_mic asks. Parts go up in the order of the table
-// in PongMicCore.c and come down in the opposite order, whatever stopped them. See notes/next/mic/README.md.
+// in PongMicCore.c and come down in the opposite order, whatever stopped them.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

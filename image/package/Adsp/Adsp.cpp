@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Pong PAS1, based on the board-specific UniXNU PongPower transport.
-// No IRQ routing, remote processor restart, or automatic boot.
+// Pong PAS1: the audio DSP, based on the board-specific UniXNU PongPower transport. It is started once and never restarted.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -39,8 +38,8 @@ void pong_adsp_release_image(void);
 // Only accessed by the one ADSP worker. Use existing guarded access PCs.
 static bool denied;
 static unsigned tcsHeld;
-// GPU and touch have completed their votes at states 5 and 208. When
-// merged with Wi-Fi, its DRV2 transactions also take this bounded lease.
+// GPU and touch have completed their votes at states 5 and 208. Everyone
+// else who votes through DRV2 (Wi-Fi, sensors, camera) takes this bounded lease.
 extern "C" bool pong_adsp_take_tcs(void) {
     for (unsigned i=0;i<250;i++) {
         if (!__atomic_exchange_n(&tcsHeld,1,__ATOMIC_ACQUIRE)) return true;

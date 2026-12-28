@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The camera sequence itself: plain C, no kernel calls, so that test/ runs exactly this file against a register model.
+// The camera sequence itself: plain C, no kernel calls, so that tests/media/camera runs exactly this file against a register model.
 #include "PongCamera.h"
 #include <stdarg.h>
 #ifdef KERNEL

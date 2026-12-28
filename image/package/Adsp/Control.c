@@ -150,8 +150,7 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_battery,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED
     NULL,0,battery,"A","Pong ADSP battery status");
 
 // Optional local provisioning, checked once on the first ready desktop.
-// The M1 image still requires an active debug console even with opt-in.
-// Based on the Wi-Fi track's vnode ownership checks.
+// With the opt-in it still waits for an active USB console.
 #include <sys/vnode.h>
 #include <sys/stat.h>
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The messages between VideoToolbox and the kernel's side of its paravirtualized decoder. Derived from UniXNU QcomIris d037ff9,
 // kernel/VtWire.h (same licence), which has them from a recording of Apple's own two halves. Reading was rewritten for messages
-// that are made to do harm: nothing here reads outside of [p,p+n) whatever the bytes say, and test/vtfuzz.cpp tries.
+// that are made to do harm: nothing here reads outside of [p,p+n) whatever the bytes say, and tests/media/iris/vttest.cpp tries.
 //   A message is a row of atoms (size, four letters, body), big endian. The first is 'vtpv', 48 bytes: message type, flags (1 a
 //   program's request, 4 our reply, 2 our request, 8 the program's reply, 16 more to come, 0 one way), the session's UUID, the
 //   request's number.

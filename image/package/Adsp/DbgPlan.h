@@ -31,7 +31,7 @@ static bool smmuArray(unsigned start,unsigned end){
            (start>=0x1000 && end<=0x1000+75*4) || (start>=0x1800 && end<=0x1800+75*4);
 }
 // Display engine (0xae00000, the MDP itself at +0x1000). Only the blocks that Linux's dpu_8_1_sm8450.h names and its snapshot reads:
-// a read between two blocks (+0x30000) never came back and took the whole SoC down (2026-12-22).
+// a read between two blocks (+0x30000) never came back and took the whole SoC down.
 struct Span { unsigned at,size; };
 static const Span mdssBlocks[]={
     {0,0x200},{0x1000,0x494},                                             // subsystem, top

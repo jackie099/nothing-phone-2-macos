@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Pong video decoder: the iris block (VPU 2) of SM8475, step by step. notes/next/iris/README.md has the plan and the live test.
+// Pong video decoder: the iris block (VPU 2) of SM8475, step by step.
 // Register facts come from the stock Cape device tree and from Linux 7.3 (videocc-sm8450.c, gcc-sm8450.c, clk-alpha-pll.c, clk-rcg2.c,
 // gdsc.c, iris_vpu_common.c, iris_vpu2.c, iris_firmware.c); no code of these was taken into the PongIris files.
 // The message layer is another matter: Iris*.c, QcomIris*.h and iris_*.[ch] are UniXNU's port of the Linux driver, GPL-2.0-only.
@@ -185,7 +185,7 @@ unsigned iris_stream_pending(unsigned id);                              // pictu
 bool iris_stream_finish(struct iris_state *c,unsigned id);              // no more units for now: out with what is held back
 bool iris_stream_finished(struct iris_state *c,unsigned id);            // that is done; the next unit has to be one that needs no other
 
-// What the core needs from its surroundings: PongIris.cpp on the phone, test/model.c on the Mac.
+// What the core needs from its surroundings: PongIris.cpp on the phone, tests/media/iris/model.c on the Mac.
 int iris_hw_read(unsigned window,uint32_t offset,uint32_t *value);      // nonzero: the access faulted
 int iris_hw_write(unsigned window,uint32_t offset,uint32_t value);
 int iris_hw_read_wide(unsigned window,uint32_t offset,uint64_t *value);

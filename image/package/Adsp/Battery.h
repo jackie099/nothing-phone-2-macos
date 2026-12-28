@@ -13,7 +13,7 @@ struct Sample {
     }
     int percent() const {return (value[Capacity]+50)/100;}
     int mv() const {return value[Voltage]/1000;}
-    int ma() const {return value[Current]/1000;}  // battmgr reports + while charging (observed 2026-12-21: status=charging raw_uA=+552000); Apple Amperage is + while charging
+    int ma() const {return value[Current]/1000;}  // + while charging, in the DSP's report and in Apple's Amperage
     bool temp() const {return (valid&(1u<<Temperature)) && value[Temperature]>=-4000 && value[Temperature]<=9000;}
     // What the cable delivers. With a full battery and no battery current this is all the phone uses.
     bool input() const {return ((valid>>UsbVoltage)&3)==3 && value[UsbVoltage]>=0 && value[UsbVoltage]<=25000000 && value[UsbCurrent]>=-10000000 && value[UsbCurrent]<=10000000;}
