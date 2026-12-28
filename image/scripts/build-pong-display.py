@@ -37,16 +37,16 @@ PROBES = ['PongLegacyDisplayProbe.cpp']
 # Strong "feature absent" definitions of the driver's 23 optional board hooks, compiled inside the driver's own translation
 # unit (appended to the build copy) so each definition is checked against the driver's extern "C" declaration.
 ABSENT = 'PongDisplayAbsent.cpp'
-VSYNC = ['PongVsync.patch', 'PongVsync.h', 'PongVsync.inc', 'PongScale.patch', 'PongMode.h', 'PongScanout.h', 'PongSnap.patch', 'PongSnap.h','PongDpu.h','PongDpuPlan.h']
+VSYNC = ['PongVsync.patch', 'PongVsync.h', 'PongVsync.inc', 'PongScale.patch', 'PongMode.h', 'PongScanout.h', 'PongSnap.patch', 'PongSnap.h',
+         'PongDpu.h', 'PongDpuPlan.h', 'PongLtpo.h', 'PongSmmu.h']
 # Two additional nonvirtual Legacy methods from the same digest-pinned KC.
-# Address verification and disassembly in notes/astra-vsync/kc.
 VSYNC_BINDINGS = {'_pong_vsync_note_vbl': 0xfffffe000ac2e59c,
                   '_pong_vsync_mark_state': 0xfffffe000ac26990}
 WEAK_IMPORT = ' __attribute__((weak_import))'
 WEAK_IMPORTS = 21  # in NativeLegacyDisplay.cpp; NativeGpuTrace.h's two follow NATIVE_GPU_TRACE_OPTIONAL
 # Exact text changes in the build copy of NativeLegacyDisplay.cpp; each must occur exactly once.
 SUBSTITUTIONS = [
-    # rotate1. Preserve WS composition for every angle. These two CA flags
+    # Preserve WS composition for every angle. These two CA flags
     # govern layer scanout, independently of the Displays pane capability.
     ('        IOService::registerService(options);native_legacy_registration_observed(this);\n',
      '        if(primary) {\n'
@@ -55,25 +55,85 @@ SUBSTITUTIONS = [
      '        }\n'
      '        IOService::registerService(options);native_legacy_registration_observed(this);\n'),
     ('#include "PongVsync.h"', '#include "PongVsync.h"\nextern "C" bool pong_panel_skip(void);'),
-    ('    void kickOnce() {', '    bool panelSkip(const OriginalLegacySwapRequest *request) {\n        if(!pong_panel_skip())return false;\n        PongDpu::device.copied(false);\n        shadowValid=false;\n        transferred=true;\n        finishTransfer(request,false,mach_absolute_time());\n        return true;\n    }\n    void kickOnce() {'),
+    ('    void kickOnce() {',
+     '''    bool panelSkip(const OriginalLegacySwapRequest *request) {
+        if(!pong_panel_skip())return false;
+        PongDpu::device.copied(false);
+        shadowValid=false;
+        transferred=true;
+        finishTransfer(request,false,mach_absolute_time());
+        return true;
+    }
+    void kickOnce() {'''),
     ('            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.', '            if(panelSkip(request))return;\n            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.'),
     ('        if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();\n        directToBoot();', '        if(panelSkip(request))return;\n        if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();\n        directToBoot();'),
-    # gpu-ws: wait for the GPU before every CPU copy (upstream waits only with direct scanout, which pong never starts).
+    # Wait for the GPU before every CPU copy (upstream waits only with direct scanout, which pong never starts).
     ('        if(!nativeFull && directOn && fenceTimer && !latchRequest) {\n',
      '        if(fenceTimer && !latchRequest) {\n'),
     ('        // Firmware owns MDSS. Never enter startDirect on pong, even with a stray boot argument.\n        return true;\n',
      '        // Firmware owns MDSS. Never enter startDirect on pong, even with a stray boot argument.\n'
-     '        // gpu-ws: the fence timer re-polls a copy that waits for the GPU (fenceTick); stop() removes it.\n'
+     '        // The fence timer re-polls a copy that waits for the GPU (fenceTick); stop() removes it.\n'
      '        if(IOWorkLoop *loop=getWorkLoop()) {\n'
      '            fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);\n'
      '            if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);\n'
      '        }\n'
      '        return true;\n'),
-    # gpu-ws: read GPU-rendered (write-combined) surfaces through a cacheable staging copy (PongDisplayAbsent.cpp head).
+    # Read GPU-rendered (write-combined) surfaces through a cacheable staging copy.
     ('                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n                srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U,snap);\n',
      '                pongStage(memory,source),source->getLength(),sourceStride,\n                srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U,snap);\n'),
-    ('extern "C" uint64_t mach_continuous_time(void);\n', 'extern "C" uint64_t mach_continuous_time(void);\n// gpu-ws (main session, gpu11ws6): the compositor\'s GPU-rendered surfaces are write-combined, and the read-only map keeps that\n// (PongVsync.patch): the CPU copy read every pixel uncached, 73-119 ms a frame (live gpu11ws4/5, source page attribute 0x44).\n// Stage the surface instead: per 4 KiB of each physical segment of managed DRAM, clean and invalidate the kernel\'s cacheable\n// physical-aperture lines (nothing writes through them, and the GPU is done: the copy waited for its fences), then copy through\n// them into one reused buffer, and scale from there. Anything else (or pong-stage=0) reads the mapping as before. Only the\n// display work loop calls this.\nextern "C" uint64_t phystokv(uint64_t pa);\nextern "C" boolean_t pmap_valid_address(uint64_t pa);\nstatic uint8_t *pong_stage_buffer;\nstatic size_t pong_stage_capacity;\nextern "C" {volatile uint32_t pong_stage_counts[4];} // staged, mapped reads, last bytes, allocation failures\nstatic const void *pongStage(IOMemoryDescriptor *memory,IOMemoryMap *source) {\n    const void *mapped=reinterpret_cast<const void *>(source->getVirtualAddress());\n    const size_t length=(size_t)source->getLength();\n    static int mode=-1;\n    if(mode<0){unsigned v=1;PE_parse_boot_argn("pong-stage",&v,sizeof(v));mode=v?1:0;}\n    bool ok=mode && memory && length && length<=(64u<<20) && memory->getLength()>=length;\n    if(ok && length>pong_stage_capacity) {\n        if(pong_stage_buffer)IOFreeData(pong_stage_buffer,pong_stage_capacity);\n        pong_stage_capacity=0;\n        pong_stage_buffer=static_cast<uint8_t *>(IOMallocData(length));\n        if(pong_stage_buffer)pong_stage_capacity=length;\n        else {ok=false;pong_stage_counts[3]=pong_stage_counts[3]+1;}\n    }\n    uint64_t ctr=0;__asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));\n    const uint64_t line=4ull<<((ctr>>16)&15);\n    for(size_t done=0;ok && done<length;) {\n        IOByteCount segment=0;\n        const addr64_t pa=memory->getPhysicalSegment(done,&segment,kIOMemoryMapperNone);\n        if(!pa || !segment){ok=false;break;}\n        if(segment>length-done)segment=length-done;\n        for(IOByteCount off=0;ok && off<segment;) {\n            const uint64_t at=pa+off;\n            uint64_t chunk=4096-(at&4095);\n            if(chunk>segment-off)chunk=segment-off;\n            if(!pmap_valid_address(at&~4095ull)){ok=false;break;}\n            const uint64_t va=phystokv(at);\n            for(uint64_t l=va&~(line-1);l<va+chunk;l+=line)__asm__ volatile("dc civac, %0"::"r"(l):"memory");\n            __asm__ volatile("dsb sy":::"memory");\n            __builtin_memcpy(pong_stage_buffer+done+off,reinterpret_cast<const void *>(va),chunk);\n            off+=chunk;\n        }\n        done+=segment;\n    }\n    if(!ok){pong_stage_counts[1]=pong_stage_counts[1]+1;return mapped;}\n    pong_stage_counts[0]=pong_stage_counts[0]+1;pong_stage_counts[2]=(uint32_t)length;\n    return pong_stage_buffer;\n}\n'),
-    # gpu-ws: the panel's scanout memory write-combined (was Device, attribute 0x0c): the 2x copy stores 10.4 MB a frame there.
+    ('''extern "C" uint64_t mach_continuous_time(void);
+''',
+     '''extern "C" uint64_t mach_continuous_time(void);
+// The compositor's GPU-rendered surfaces are write-combined, and the read-only map keeps that (PongVsync.patch): a CPU copy
+// that reads every pixel uncached takes 73-119 ms a frame.
+// Stage the surface instead: per 4 KiB of each physical segment of managed DRAM, clean and invalidate the kernel's cacheable
+// physical-aperture lines (nothing writes through them, and the GPU is done: the copy waited for its fences), then copy through
+// them into one reused buffer, and scale from there. Anything else (or pong-stage=0) reads the mapping itself. Only the
+// display work loop calls this.
+extern "C" uint64_t phystokv(uint64_t pa);
+extern "C" boolean_t pmap_valid_address(uint64_t pa);
+static uint8_t *pong_stage_buffer;
+static size_t pong_stage_capacity;
+extern "C" {volatile uint32_t pong_stage_counts[4];} // staged, mapped reads, last bytes, allocation failures
+static const void *pongStage(IOMemoryDescriptor *memory,IOMemoryMap *source) {
+    const void *mapped=reinterpret_cast<const void *>(source->getVirtualAddress());
+    const size_t length=(size_t)source->getLength();
+    static int mode=-1;
+    if(mode<0){unsigned v=1;PE_parse_boot_argn("pong-stage",&v,sizeof(v));mode=v?1:0;}
+    bool ok=mode && memory && length && length<=(64u<<20) && memory->getLength()>=length;
+    if(ok && length>pong_stage_capacity) {
+        if(pong_stage_buffer)IOFreeData(pong_stage_buffer,pong_stage_capacity);
+        pong_stage_capacity=0;
+        pong_stage_buffer=static_cast<uint8_t *>(IOMallocData(length));
+        if(pong_stage_buffer)pong_stage_capacity=length;
+        else {ok=false;pong_stage_counts[3]=pong_stage_counts[3]+1;}
+    }
+    uint64_t ctr=0;__asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
+    const uint64_t line=4ull<<((ctr>>16)&15);
+    for(size_t done=0;ok && done<length;) {
+        IOByteCount segment=0;
+        const addr64_t pa=memory->getPhysicalSegment(done,&segment,kIOMemoryMapperNone);
+        if(!pa || !segment){ok=false;break;}
+        if(segment>length-done)segment=length-done;
+        for(IOByteCount off=0;ok && off<segment;) {
+            const uint64_t at=pa+off;
+            uint64_t chunk=4096-(at&4095);
+            if(chunk>segment-off)chunk=segment-off;
+            if(!pmap_valid_address(at&~4095ull)){ok=false;break;}
+            const uint64_t va=phystokv(at);
+            for(uint64_t l=va&~(line-1);l<va+chunk;l+=line)__asm__ volatile("dc civac, %0"::"r"(l):"memory");
+            __asm__ volatile("dsb sy":::"memory");
+            __builtin_memcpy(pong_stage_buffer+done+off,reinterpret_cast<const void *>(va),chunk);
+            off+=chunk;
+        }
+        done+=segment;
+    }
+    if(!ok){pong_stage_counts[1]=pong_stage_counts[1]+1;return mapped;}
+    pong_stage_counts[0]=pong_stage_counts[0]+1;pong_stage_counts[2]=(uint32_t)length;
+    return pong_stage_buffer;
+}
+'''),
+    # The panel's scanout memory write-combined (was Device, attribute 0x0c): the 2x copy stores 10.4 MB a frame there.
     ('        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);\n',
      '        unsigned pongGopWc=1;PE_parse_boot_argn("pong-gop-wc",&pongGopWc,sizeof(pongGopWc));\n'
      '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,pongGopWc?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'),
@@ -95,6 +155,105 @@ SUBSTITUTIONS = [
     ('        vc_progress_set(FALSE,0);\n        PE_initialize_console(nullptr,kPEDisableScreen);\n',
      '        vc_progress_set(FALSE,0);\n        pong_display_console_handoff();\n'),
     ('    void handOffConsole() {\n', '    void handOffConsole() {\n        extern void pong_display_console_handoff(void) asm("_pong_display_console_handoff");\n'),
+    # The GPU driver drew this frame into a compressed companion: its own memory holds an old picture, never show that.
+    ('            const int blitted=PongMode::blit(',
+     '''            const bool pongStale=PongDpu::stale(memory);
+            const int blitted=pongStale?1:PongMode::blit('''),
+    # The generic answer 7 makes QuartzCore ask for surfaces that the CPU cannot map, and WindowServer then aborts on
+    # protected video. There is no content protection here.
+    ('    bool isMainDisplay() override {return primary;}',
+     '''    bool isMainDisplay() override {return primary;}
+    uint64_t protectionBits() override {return 0;}'''),
+    # The way to the display controller (PongDpu.h): stop before anything else writes the picture, and flip instead of
+    # copying once the frame's fences are done.
+    ('            PongVsync::counts.failed.add();',
+     '''            if(primary && PongDpu::device.shown)PongDpu::device.stop(bootMapping,PongDpu::Changed);
+            PongVsync::counts.failed.add();'''),
+    ('''            transferred=false;
+            kickSwapQueue();
+        }
+    }
+    void flipStagedNow()''',
+     '''            transferred=false;
+            // Existing 200 us fence timer, on the same display gate.
+            // Recheck head, validation and captured fence before a flip.
+            if(!fromIrq && !pongStopping && !kicking && vsyncArmed && fenceFor &&
+               PongDpu::device.live() && PongVsync::enabled() && fenceFor==pendingSwapRequest() &&
+               !ml_at_interrupt_context() && ml_get_interrupts_enabled()) {
+                kicking=true;
+                kickOnce();
+                kicking=false;
+                return;
+            }
+            kickSwapQueue();
+        }
+    }
+    void flipStagedNow()'''),
+    ('class NativeLegacyDisplay;',
+     '''#include "PongDpu.h"
+class NativeLegacyDisplay;'''),
+    ('            d->pongStopping=true;',
+     '''            if(d->primary)PongDpu::device.stop(d->bootMapping);
+            d->pongStopping=true;'''),
+    ('        PongVsync::counts.timeouts.add();',
+     '''        if(primary && !ml_at_interrupt_context() && ml_get_interrupts_enabled())
+            PongDpu::device.stop(bootMapping);
+        PongVsync::counts.timeouts.add();'''),
+    ('            noteScanTaken(request,&scanBlank);',
+     '''            PongDpu::device.blanked(bootMapping);
+            if(PongDpu::device.quarantine())return;
+            noteScanTaken(request,&scanBlank);'''),
+    ('''            traceGpuComplete=true;
+            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,''',
+     '''            traceGpuComplete=true;
+            if(PongDpu::device.level)PongDpu::fenceOK=known && globalDone && detail[2]==2;
+            if(PongDpu::device.level && !PongDpu::fenceOK)PongDpu::stats.escaped.add();
+            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,'''),
+    ('''        if(fenceTimer && !latchRequest) {
+            if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+        }''',
+     '''        if(PongDpu::device.level)PongDpu::fenceOK=false;
+        if(fenceTimer && !latchRequest) {
+            if(!gpuWrote(request,nullptr,&pendingE1)) {
+                if(PongDpu::device.level)PongDpu::stats.waits.add();
+                transferred=true;return;
+            }
+        }'''),
+    ('''        directToBoot();
+        noteScanTaken(request,&scanBlank);''',
+     '''        directToBoot();
+        if(PongDpu::device.live()) {
+            // A CPU stall escape is not a producer fence. Leave this head
+            // queued and the old front on screen for a fresh timer query.
+            if(!PongDpu::fenceOK) {
+                PongDpu::refuse(PongDpu::Producer);
+                return;
+            }
+            if(!PongDpu::device.owns(scanReturn.lastShown())) {
+                PongDpu::device.stop(bootMapping,PongDpu::Changed);
+                return;
+            }
+            const int pid=(!gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height)?
+                pongPresented.eligible(request,format,planes,srcRect,dstRect):0;
+            PongDpu::stats.width.set(unsigned(surfW));PongDpu::stats.height.set(unsigned(surfH));
+            PongDpu::stats.bytes.set(unsigned(memory->getLength()));PongDpu::stats.planes.set(planes);
+            PongDpu::stats.tagged.set(pid>0);
+            if(PongDpu::device.present(bootMapping,surface,memory,sourceStride,allocation,format,pid,
+                                        PongDpu::fenceOK)) {
+                pongCompleteDpu(request,memory,length);
+                return;
+            }
+        }
+        if(PongDpu::device.shown)PongDpu::device.stop(bootMapping);
+        if(PongDpu::device.quarantine())return;
+        noteScanTaken(request,&scanBlank);'''),
+    ('            pongPresented.finish(ws,video.v_rowBytes,snap,true);',
+     '''            pongPresented.finish(ws,video.v_rowBytes,snap,true);
+            if(pongStale)pongPresented.invalidate();
+            if(PongDpu::device.level)PongDpu::stats.copies.add();
+            // Good means that level 4 could have shown it as well.
+            PongDpu::device.copied(ws>0 && !gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height &&
+                PongDpu::allowedSurface(sourceStride,memory->getLength(),allocation));'''),
 ]
 
 
@@ -409,23 +568,15 @@ def main():
     copy.write_bytes(source.read_bytes())
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / VSYNC[0])],
                    cwd=OUT, check=True)
-    require(sha(copy) == 'dbc81654e2a1327e35719d2dc55ec372fe3c2e3de91c32b57b1d86a9949f81bd',
+    require(sha(copy) == 'eccb3be086d6a0431d28e8ddeb7c29afa4b1a8c0303252ac9ecec19b0ab18a92',
             'recheck logical mode patch against the vsync driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongScale.patch')],
                    cwd=OUT, check=True)
-    require(sha(copy) == '6a5ad8bb2dc3bc3ed932ccd974cdf8da8ae4d80e7d8d05c9fad2f3ff1e94e667',
-            'recheck snapshot against the dev5 driver')
+    require(sha(copy) == '15c917cc485723aad8a21892695b44361669af9c7b17fa33ffb6a9802a31003f',
+            'recheck snapshot patch against the logical mode driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongSnap.patch')],
                    cwd=OUT, check=True)
     text = copy.read_text()
-    SUBSTITUTIONS.extend([
-        # The GPU driver drew this frame into a compressed companion: its own memory holds an old picture, never show that.
-        ('            const int blitted=PongMode::blit(', '            const bool pongStale=PongDpu::stale(memory);\n            const int blitted=pongStale?1:PongMode::blit('),
-        # The generic answer 7 makes QuartzCore ask for surfaces that the CPU cannot map, and WindowServer then aborts on
-        # protected video. There is no content protection here.
-        ('    bool isMainDisplay() override {return primary;}', '    bool isMainDisplay() override {return primary;}\n    uint64_t protectionBits() override {return 0;}'),
-    ])
-    SUBSTITUTIONS.extend([('            PongVsync::counts.failed.add();', '            if(primary && PongDpu::device.shown)PongDpu::device.stop(bootMapping,PongDpu::Changed);\n            PongVsync::counts.failed.add();'), ('            transferred=false;\n            kickSwapQueue();\n        }\n    }\n    void flipStagedNow()', '            transferred=false;\n            // Existing 200 us fence timer, on the same display gate.\n            // Recheck head, validation and captured fence before a flip.\n            if(!fromIrq && !pongStopping && !kicking && vsyncArmed && fenceFor &&\n               PongDpu::device.live() && PongVsync::enabled() && fenceFor==pendingSwapRequest() &&\n               !ml_at_interrupt_context() && ml_get_interrupts_enabled()) {\n                kicking=true;\n                kickOnce();\n                kicking=false;\n                return;\n            }\n            kickSwapQueue();\n        }\n    }\n    void flipStagedNow()'), ('class NativeLegacyDisplay;', '#include "PongDpu.h"\nclass NativeLegacyDisplay;'), ('            d->pongStopping=true;', '            if(d->primary)PongDpu::device.stop(d->bootMapping);\n            d->pongStopping=true;'), ('        PongVsync::counts.timeouts.add();', '        if(primary && !ml_at_interrupt_context() && ml_get_interrupts_enabled())\n            PongDpu::device.stop(bootMapping);\n        PongVsync::counts.timeouts.add();'), ('            noteScanTaken(request,&scanBlank);', '            PongDpu::device.blanked(bootMapping);\n            if(PongDpu::device.quarantine())return;\n            noteScanTaken(request,&scanBlank);'), ('            traceGpuComplete=true;\n            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,', '            traceGpuComplete=true;\n            if(PongDpu::device.level)PongDpu::fenceOK=known && globalDone && detail[2]==2;\n            if(PongDpu::device.level && !PongDpu::fenceOK)PongDpu::stats.escaped.add();\n            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,'), ('        if(fenceTimer && !latchRequest) {\n            if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}\n        }', '        if(PongDpu::device.level)PongDpu::fenceOK=false;\n        if(fenceTimer && !latchRequest) {\n            if(!gpuWrote(request,nullptr,&pendingE1)) {\n                if(PongDpu::device.level)PongDpu::stats.waits.add();\n                transferred=true;return;\n            }\n        }'), ('        directToBoot();\n        noteScanTaken(request,&scanBlank);', '        directToBoot();\n        if(PongDpu::device.live()) {\n            // A CPU stall escape is not a producer fence. Leave this head\n            // queued and the old front on screen for a fresh timer query.\n            if(!PongDpu::fenceOK) {\n                PongDpu::refuse(PongDpu::Producer);\n                return;\n            }\n            if(!PongDpu::device.owns(scanReturn.lastShown())) {\n                PongDpu::device.stop(bootMapping,PongDpu::Changed);\n                return;\n            }\n            const int pid=(!gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height)?\n                pongPresented.eligible(request,format,planes,srcRect,dstRect):0;\n            PongDpu::stats.width.set(unsigned(surfW));PongDpu::stats.height.set(unsigned(surfH));\n            PongDpu::stats.bytes.set(unsigned(memory->getLength()));PongDpu::stats.planes.set(planes);\n            PongDpu::stats.tagged.set(pid>0);\n            if(PongDpu::device.present(bootMapping,surface,memory,sourceStride,allocation,format,pid,\n                                        PongDpu::fenceOK)) {\n                pongCompleteDpu(request,memory,length);\n                return;\n            }\n        }\n        if(PongDpu::device.shown)PongDpu::device.stop(bootMapping);\n        if(PongDpu::device.quarantine())return;\n        noteScanTaken(request,&scanBlank);'), ('            pongPresented.finish(ws,video.v_rowBytes,snap,true);', '            pongPresented.finish(ws,video.v_rowBytes,snap,true);\n            if(pongStale)pongPresented.invalidate();\n            if(PongDpu::device.level)PongDpu::stats.copies.add();\n            // Good means that level 4 could have shown it as well.\n            PongDpu::device.copied(ws>0 && !gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height &&\n                PongDpu::allowedSurface(sourceStride,memory->getLength(),allocation));')])
     for old, new in SUBSTITUTIONS:
         require(text.count(old) == 1, f'substitution does not match exactly once: {old[:60]!r}')
         text = text.replace(old, new)

@@ -38,5 +38,4 @@ static inline void tag(uint8_t uuid[16]) {
 static inline bool logical(unsigned w, unsigned h) {
     return w == Width && h == Height;
 }
-static inline unsigned fromPanel(unsigned physical) { return physical / zoom(); }
 } // namespace PongMode

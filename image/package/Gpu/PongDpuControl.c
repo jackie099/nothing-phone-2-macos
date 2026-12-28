@@ -23,8 +23,8 @@ static int sysctl_pong_dpu SYSCTL_HANDLER_ARGS
     if (value >= 8 && value <= 286) return pong_dpu_request((unsigned)value);
     if (value < 0 || value > 4) return EINVAL;
     if (value && !pong_usb_active()) return ENOTCONN;
-    // Panel modes, sleep and the power key no longer exclude any level: the
-    // panel worker holds the climb back while the panel is dark. A stopped
+    // Panel modes, sleep and the power key exclude no level: the panel
+    // worker holds the climb back while the panel is dark. A stopped
     // worker (state -1) keeps the copied path until the next boot.
     if (value && pong_panel_get(4) < 0) return EIO;
     return pong_dpu_request((unsigned)value);

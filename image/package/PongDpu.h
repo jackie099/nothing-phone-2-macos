@@ -985,7 +985,7 @@ struct Driver {
         return expect(mdss,0x1000+off,what,value);
     }
     // Bit 31 is blend_cfg. Linux writes it, but Cape's QSEED3LITE 3.1 reads it
-    // back as zero (pong 2026-12-22: wrote 80034001, read 00034001).
+    // back as zero (wrote 80034001, read 00034001).
     static constexpr unsigned QseedStored=~(1u<<31);
     bool expectQseed(unsigned off,unsigned value) {
         unsigned n;
@@ -1038,8 +1038,8 @@ struct Driver {
     }
     // With AUTO off, there can be at most one start. Do not depend on
     // sampling its busy pulse, or on repeated INTF counts during WS idle.
-    // One panel transfer takes 8 to 17 ms. present() used to hold the display
-    // gate for all of it, so WindowServer could not queue the next frame.
+    // One panel transfer takes 8 to 17 ms. If present() held the display gate
+    // for all of it, WindowServer could not queue the next frame meanwhile.
     // Only the thread inside present() lets go, one millisecond at a time.
     // The link lock stays held: every other user of it on the gate must go
     // through stop(), which first waits for the flight to land.

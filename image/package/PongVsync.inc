@@ -197,7 +197,7 @@
         if (counts.vblanks.add() == 1)
             IOLog("pong-vsync: first vblank sent seq=%llu time=%llu delta=%llu\n", sequence, when, delta);
     }
-    // Keep the 60 Hz clock regular while this thread waits for the panel.
+    // Keep the clock regular while this thread waits for the panel.
     static void pongNapped(void *owner) {
         auto d = static_cast<NativeLegacyDisplay *>(owner);
         if (d->pongStopping || !d->pongClockOn || !PongVsync::enabled() || mach_absolute_time() < d->vsyncNext) return;
