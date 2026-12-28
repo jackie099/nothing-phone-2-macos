@@ -246,7 +246,7 @@ static int command(unsigned op)
         return 0;
     }
     if (!pong_usb_active()) return ENOTCONN;
-    if (pong_gpu_state()!=5 || pong_touch_state()!=208) return EAGAIN;
+    if (pong_gpu_state()!=5 || pong_touch_state()!=208) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
     if (op==1 && (s==SlpiOff || s==SlpiUpload)) {
         int rc=prepare();
         if (rc) return rc;
@@ -267,7 +267,7 @@ static int command(unsigned op)
     } else if (op==3 && s==SlpiArmed) {
         // Both links use the APSS hardware lock and the proxy rails while they start. Never overlap them:
         // the ADSP must be live, a state it can only leave for good.
-        if (pong_adsp_current()!=5) return EAGAIN;
+        if (pong_adsp_current()!=5) return EBUSY;
         slpi_state(SlpiStarting);
     } else return EBUSY;
     int rc=slpi_launch(image,op==3);

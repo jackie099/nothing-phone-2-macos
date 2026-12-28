@@ -53,7 +53,7 @@ static int camera_control SYSCTL_HANDLER_ARGS
     error=cam_run(&camera[sensor],(unsigned)value);
     lck_mtx_unlock(&camera_lock);
     if (!error && value==CamOpFrame) camera_publish(sensor);
-    return error;
+    return error==EAGAIN ? ENOTSUP : error;                     // an operation before it is missing. Never EAGAIN: XNU repeats such a sysctl for ever
 }
 static int camera_sensor SYSCTL_HANDLER_ARGS
 {

@@ -110,6 +110,9 @@ static void one(void)
     CHECK(!camera_publish(cam) && mine->made==1 && mine->uid==Camera && mine->mode==0600 && !strcmp(mine->name,names[cam]),"node %s",mine->name);
     OTHERS(s) foreign+=node[s].made;
     CHECK(AS(Camera,do_open())==EAGAIN && AS(Root,do_open())==EAGAIN && !m.accesses,"open without checks");
+    // In the wrong order: refused, and never with EAGAIN, because macOS repeats such a sysctl for ever.
+    CHECK(AS(Root,put(sysctl_pong_camera,2))!=EAGAIN && !m.accesses,"a sysctl that never ends");
+    CHECK(AS(Root,put(sysctl_pong_camera,9))==ENOTSUP && AS(Root,put(sysctl_pong_camera,4))==ENOTSUP && !m.accesses,"operations before the ones they need");
     for (int op=1;op<=8;op++) if (op!=5) {
         CHECK(!AS(Root,put(sysctl_pong_camera,op)),"operation %d",op);
         CHECK(AS(Camera,do_open())==EAGAIN,"open after operation %d",op);
