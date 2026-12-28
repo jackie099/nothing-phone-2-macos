@@ -10,7 +10,7 @@
 //              fault of its own. So the chip is as dark as before the first start, and coldLink() finds what it found then.
 //   macOS      sees a lost access point. After the start a scan and "driver available" let it join as after a boot.
 //
-//   kern.pong_wifi_restart  how many are allowed, 0 to 3 (default). 0: state 11 at once, as before. Boot argument pong-wifi-restart.
+//   kern.pong_wifi_restart  how many are allowed, 0 to 3 (default). 0: state 11 at once. Boot argument pong-wifi-restart.
 extern "C" {
 extern char pong11_begin[] __asm("section$start$__DATA$__pong11"),pong11_end[] __asm("section$end$__DATA$__pong11");
 extern unsigned nw_wifi_band,pong_wifi_restart;

@@ -26,7 +26,7 @@ static int setup(Blobs *fw,Uart &uart,Hci<Uart> &hci,bool stack,bool &opened) {
     if (wifi!=0 && wifi!=6 && wifi!=7 && wifi!=13 && wifi!=15) return EAGAIN;
     uart.stage(2);
     if (!wifi) {
-        // Explicit bt1 diagnostic only, with automatic Wi-Fi disabled.
+        // Diagnostics only (kern.pong_bt=1 or 2), with automatic Wi-Fi disabled.
         if (!supplies()) return EIO;
         IOSleep(20);
     }
@@ -107,10 +107,10 @@ static int cycle(bool probe,bool stack,bool &attempted) {
                         hci.major,hci.manufacturer,hci.events,hci.reports);
     return rc;
 }
-// A UART or firmware fault used to end Bluetooth until the next boot. The
-// radio is off after cycle(), so the next open may start it again, at most
-// five times. Ten good minutes refill that. The pause outlasts bluetoothd's
-// 15 s of open attempts, which it makes with its stack mutex held.
+// After a UART or firmware fault the radio is off once cycle() returns, so
+// the next open may start it again, at most five times. Ten good minutes
+// refill that. The pause outlasts bluetoothd's 15 s of open attempts, which
+// it makes with its stack mutex held.
 struct Recovery {
     static constexpr unsigned limit=5,pause=20000,good=600000;
     unsigned used;

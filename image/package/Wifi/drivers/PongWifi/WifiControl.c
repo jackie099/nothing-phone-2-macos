@@ -65,7 +65,7 @@ sysctl_pong_wifi_agg SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_agg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_wifi_agg, "I", "Wi-Fi: received aggregates, 0 off 1 on 2-64 most frames");
-/* What joins, leaves and waits do as Linux does, a bit each (PongAth11k.c):
+/* What joins, leaves and waits do as Linux does, a bit each (Join.inc):
  * 1 waits go on under load 2 rates before the first frame 4 the network's own
  * channel 8 order of a leave 16 goodbye. Boot argument pong-wifi-fix. Two
  * tests: ghost, for the next join only, joins an address that nobody has, 2
@@ -92,8 +92,7 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_ghost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_band, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &nw_wifi_band, 5, sysctl_pong_wifi_join, "I", "Wi-Fi test: joins only at 2 (2.4 GHz) or 5 (5 GHz), 0 any");
 /* After a stop of the firmware the radio starts again, so often until the next
- * reboot (Restart.h). 0: it stays off, as before. Boot argument
- * pong-wifi-restart. */
+ * reboot (Restart.h). 0: it stays off. Boot argument pong-wifi-restart. */
 unsigned pong_wifi_restart = 3;
 extern int pong_wifi_restart_text(char *,unsigned);
 /* What may rest, a bit each (Worker.h, LinkRest.h, Rest.inc): 1 the link to the radio, 2 the radio between beacons while the screen is

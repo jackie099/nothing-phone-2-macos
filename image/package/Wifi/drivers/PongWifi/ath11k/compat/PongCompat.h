@@ -3,7 +3,7 @@
 #define PONG_ATH11K_COMPAT_H
 #include "lx_pci.h"
 /* Linux permits side effects in wait conditions. ath11k's WMI condition
- * transfers skb ownership on success; the shared shim used to evaluate it
+ * transfers skb ownership on success; the shared shim evaluates it
  * again when returning, sending the same skb twice. Check once per round
  * and honor deadlines even while other IRQ/work items remain busy. */
 #undef wait_event_timeout

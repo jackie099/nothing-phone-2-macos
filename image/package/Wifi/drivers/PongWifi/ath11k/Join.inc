@@ -1,7 +1,7 @@
 /* A join and a leave as Linux 7.0.14 does them (net/mac80211/mlme.c), where
  * the shared station differed. */
-/* kern.pong_wifi_fix, boot argument pong-wifi-fix. Each bit brings the older
- * behaviour back when it is off:
+/* kern.pong_wifi_fix, boot argument pong-wifi-fix. A bit that is off leaves
+ * the shared station as it is:
  *  1 waits for the firmware go on when many received frames are queued
  *  2 the rates of a network are known before the first frame to it
  *  4 the channel of a network is the one it names, not the one it was heard on
