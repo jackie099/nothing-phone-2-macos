@@ -134,8 +134,8 @@ public:
 // The same identity gives the same key at every boot, or existing keychain items could not be opened again.
 bool deviceKey(uint8_t key[32]) {
     static uint8_t cached[32];
-    static volatile bool ready;
-    if (!ready) {
+    static bool ready; // set after the bytes: a second thread must not see it earlier
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
         uint8_t id[32];
         size_t n = native_aks_device_id(id, sizeof id);
         if (!n) return false;
@@ -144,7 +144,7 @@ bool deviceKey(uint8_t key[32]) {
         hash.update(domain, sizeof domain - 1);
         hash.update(id, n);
         hash.final(cached);
-        ready = true;
+        __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     }
     for (unsigned i = 0; i < 32; ++i) key[i] = cached[i];
     return true;
