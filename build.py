@@ -25,6 +25,9 @@ ROOT = HERE.parent
 IMAGE = HERE / 'image'
 STORAGE = 'package/Ufs/'
 NAME = 'merge8src'
+# build/base.sha256 decides what is sent, so a file must never look the same there when the host has another: 64 zeros stand for "the host has another version".
+# make.py compares the finished board with image/ again.
+RENEWED = {'scripts/verify-pong-root-image.py', 'scripts/build-pong-display.py', 'patches/xnu-12377/pong-nmetal.patch', 'patches/xnu-12377/pong-reset.patch'}  # by the kit: pins, bundle, xnu/
 ABSENT = {'proprietary-files.txt'}  # in the base's list, but never copied to this Mac
 
 
@@ -44,6 +47,12 @@ def sources():
     if gone := sorted(set(base) - seen - ABSENT):
         sys.exit(f'the base has files that image/ lacks: {gone}')  # the build host would still have them
     return found
+
+
+def board():
+    """Digests of all files that the workspace's board must have exactly as image/ has them."""
+    names = {f.relative_to(IMAGE).as_posix(): f for f in IMAGE.rglob('*') if f.is_file() and f.name != '.DS_Store'}
+    return {n: digest(f) for n, f in names.items() if n not in RENEWED and not n.startswith(('xnu/', STORAGE))}
 
 
 def digest(path):
@@ -93,6 +102,7 @@ def build_track(ssh, base):
         for name in ('make.py', 'checks.py', 'damage.py', 'fastkernel.py'):
             shutil.copy(HERE / 'build' / name, t)
         Path(t, 'base').write_text(base + '\n')  # make.py takes no other
+        Path(t, 'board.json').write_text(json.dumps(board()))
         subprocess.run([*ssh, f'mkdir -p -m 700 {there}'], check=True, stdin=subprocess.DEVNULL)
         subprocess.run(['rsync', '-rt', '--delete', '-e', ' '.join(ssh[:-1]), f'{t}/', f'{ssh[-1]}:{there}/'], check=True, stdin=subprocess.DEVNULL)
 

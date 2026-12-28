@@ -78,6 +78,10 @@ def generations(action):
         before.rmdir()
 
 
+def unlike(board, wanted):
+    return sorted(n for n, digest in wanted.items() if not (board / n).is_file() or sha(board / n) != digest)
+
+
 def verify_base():
     """The newest build of the workspace is the one that build.py asks for, passed everything, has no patch door, and the workspace is still exactly that build."""
     runs = sorted((f for f in (BASE / 'loop/runs' / SRC).glob('*/loop.json')), key=lambda f: f.stat().st_mtime)
@@ -91,6 +95,8 @@ def verify_base():
     run(['sha256sum', '-c', '--strict', '--quiet', 'inputs.sha256'], cwd=WS / f'pong-volatile-{OLD}')
     assert (WS / f'track-{OLD}/loop-kept').read_text().split('\n')[:-1] == [n for n in result['changed'] if n != 'NativeAdrenoMetalV2.bundle' and not n.startswith('unixnu:')]
     assert not [n for n in result['changed'] if n.startswith('package/Ufs/')]
+    wrong = unlike(WS / f'track-{OLD}/board-pmos', json.loads((HERE / 'board.json').read_text()))
+    assert not wrong, f'the base was built with other files than image/ has: {wrong}'
     say(f'base {folder.name}: {result["checks"]} checks, {len(result["changed"])} changes')
     return result, folder
 

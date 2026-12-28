@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
 import sys
 import tempfile
 
@@ -84,6 +85,19 @@ def sources():
     expect('sent, but not in image/', [n for n, f in found.items() if f not in here.values()], [])
 
 
+def same_board(folder):
+    """make.py refuses a workspace whose board is not image/; build.py names every file for that, but those that the kit writes itself."""
+    tool, make = runpy.run_path(str(PORT / 'build.py')), runpy.run_path(str(PORT / 'build/make.py'), run_name='make')
+    wanted, unlike = tool['board'](), make['unlike']
+    names = {f.relative_to(PORT / 'image').as_posix() for f in (PORT / 'image').rglob('*') if f.is_file() and f.name != '.DS_Store'}
+    expect('not compared', {n for n in names - set(wanted) if not n.startswith(('xnu/', 'package/Ufs/'))}, tool['RENEWED'])
+    shutil.copytree(PORT / 'image', folder)
+    expect('the same board', unlike(folder, wanted), [])
+    (folder / 'package/PongMode.h').write_text('older')
+    (folder / 'package/Gpu/PongCameraPart.h').unlink()
+    expect('an older and a missing file', unlike(folder, wanted), ['package/Gpu/PongCameraPart.h', 'package/PongMode.h'])
+
+
 def fitting():
     """The gate as image/ has it still takes the changes for the plain kernel section; another firmware than the tested one is refused."""
     fast = runpy.run_path(str(PORT / 'build/fastkernel.py'), run_name='fastkernel')
@@ -138,6 +152,8 @@ def last_base(folder):
 
 with tempfile.TemporaryDirectory() as t:
     last_base(Path(t))
+with tempfile.TemporaryDirectory() as t:
+    same_board(Path(t) / 'board')
 request()
 lines()
 meaning()
