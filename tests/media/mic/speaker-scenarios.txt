@@ -14,6 +14,8 @@ pcm_long
 pcm_broken
 pcm_stall
 pcm_sleep
+pcm_console
+pcm_denied
 pcm_death
 pcm_cancel
 pcm_bad

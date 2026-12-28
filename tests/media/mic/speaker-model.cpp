@@ -38,7 +38,8 @@ static bool (*otherPeer)(const uint8_t *,uint32_t);
 static void (*otherPump)();
 static void IOSleep(unsigned n){IODelay(n*1000);}
 #define IOLog printf
-static bool environment(){return true;}
+static bool console=true,denied;
+static bool environment(){return console && !denied;}
 #ifdef MIC
 #include "PongMicLink.h"
 static uint64_t mach_absolute_time(){return ticks;}
@@ -402,6 +403,8 @@ static void incoming(void*,QcomGlinkChannel*,const uint8_t *p,uint32_t n){
             if(is("pcm_broken")&&sent==45)tok-=16;
             if(is("pcm_stall")&&sent>=20){++sent;return;}
             if(is("pcm_sleep")&&sent==40)Endpoint::awake=0;
+            if(is("pcm_console")&&sent==40&&!previousToken)console=false;     // in the first sound only
+            if(is("pcm_denied")&&sent==40)denied=true;
             if(is("pcm_death")&&sent==40)++Endpoint::epoch;
             if(is("pcm_cancel")&&sent==40)pong_audio_command(0);
             if((is("pcm_long")||is("pcm_nosws"))&&sent<360)produce(1920);
@@ -665,6 +668,21 @@ int main(int argc,char **argv){
             if(is("pcm_nosws")){assert(Audio::state==7&&Audio::fault==24&&!Endpoint::available);return 0;}
             if(is("pcm_broken")||is("pcm_stall")){
                 assert(Audio::state==7 && !Endpoint::available && Audio::fault==(is("pcm_broken")?11:20));return 0;
+            }
+            if(is("pcm_denied")){assert(Audio::state==7 && Audio::fault && !Endpoint::available);return 0;}
+            if(is("pcm_console")){
+                // The USB console went away in the middle: silent without it, and sound again when it is back.
+                assert(Audio::state==6 && !Audio::fault && !Audio::Dma::liveRoute && Endpoint::available);
+                const unsigned before=sent;
+                produce(4321);Audio::dispatch();
+                assert(sent==before && Audio::state==6);
+                console=true;previousToken+=sent;
+                amp[0]=0x4201;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
+                memset(activeReads,0,sizeof(activeReads));
+                sent=starts=closes=prepared=stops=releases=unmaps=opens=0;
+                Audio::dispatch();
+                assert(sent && Audio::state==5 && !Audio::fault && !Audio::Dma::liveRoute && stops==2 && closes==2);
+                return 0;
             }
             if(is("pcm_sleep")||is("pcm_death")||is("pcm_cancel")){
                 assert(Audio::state==6 && !Audio::fault && !Audio::Dma::liveRoute);
