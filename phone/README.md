@@ -9,6 +9,7 @@ Installed by hand on the phone's Data volume; an image does not carry them.
 | `pong-panel-up.sh` | `/usr/local/libexec/`, root cron, every minute | Once per start, before `pong-desktop-up.sh`: native brightness, 60 s after the start |
 | `pong-wifi-rejoin.sh` | `/usr/local/libexec/`, root cron, every minute | Joins the stored network again when Wi-Fi is on but idle (state 14) |
 | `pong-bt-nudge.sh` | `/usr/local/libexec/`, root cron, every minute | Once per start: Bluetooth daemon again when the radio came too late |
+| `lockkeyboard/` | `/usr/local/libexec/pong-lockkeyboard`, `/Library/LaunchAgents/org.unixnu.pong-lockkeyboard.plist` | Apple's on-screen keyboard while the screen is locked, and only then: PongKeyboard cannot appear there. `build.sh /ABSOLUTE/OUT`. Log: `~pong/Library/Logs/pong-lockkeyboard.log` |
 | `camera/` | `/Library/PongCamera/` and its launchd job | Camera extension for all apps. Its digest is pinned in the image |
 | `microphone/` | `/Library/Audio/Plug-Ins/HAL/PongMicrophone.driver` | Core Audio plug-in |
 
