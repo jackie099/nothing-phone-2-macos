@@ -335,7 +335,8 @@ static void service(){
     deadline=workerStart+7000;
     IOLog("pong-audio: begin mode=%u\n",load(command));
     bool ok=!aborting()&&setup(silent)&&(continuous()?PCM::play():play(silent,workerStart));
-    bool stopped=interrupted();
+    // Without the desktop or the USB console nothing plays, but only a refused access is a fault: the next sound waits for both.
+    bool stopped=interrupted()||(!denied&&!environment());
     if(!ok&&!stopped)issue(30+load(where));
     bool closed=close();
     running=false;
