@@ -18,7 +18,9 @@ sysctl_pong_wifi SYSCTL_HANDLER_ARGS
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
     if (value && !pong_usb_active()) return ENOTCONN;
-    return pong_wifi_request((unsigned)value);
+    // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
+    error = pong_wifi_request((unsigned)value);
+    return error==EAGAIN ? EBUSY : error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_wifi, "I", "WCN6855 1 start 2 rescan 3 attach 4 join 5 enable data 6 stats 0 stop; key renewal tests: 7 made-up group key 8 ask for a group key 9 ask for a handshake; 10 count frames from here (pong_wifi_link); 11 the firmware stops, 12 the bus stops it");

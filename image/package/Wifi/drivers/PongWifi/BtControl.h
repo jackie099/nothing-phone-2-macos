@@ -38,7 +38,9 @@ static int sysctl_pong_bt SYSCTL_HANDLER_ARGS
     int value = (int)pong_bt_state();
     int rc = sysctl_handle_int(oidp, &value, 0, req);
     if (rc || !req->newptr) return rc;
-    return pong_bt_request((unsigned)value);
+    // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
+    rc = pong_bt_request((unsigned)value);
+    return rc==EAGAIN ? EBUSY : rc;
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_bt, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_bt, "I", "WCN6855 1 firmware/version/passive LE, 2 ROM only, 3 attach with boot opt-in, 4 test: fail the running link once, 0 cancel");

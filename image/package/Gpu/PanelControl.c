@@ -22,7 +22,9 @@ sysctl_pong_panel SYSCTL_HANDLER_ARGS
     if (value && !pong_usb_active()) return ENOTCONN;
     // Every request is asynchronous. The panel worker gets the display
     // back on firmware GOP by itself before it sleeps (pong_dpu_hold).
-    return pong_panel_request(arg2,value);
+    // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
+    error = pong_panel_request(arg2,value);
+    return error==EAGAIN ? EBUSY : error;
 }
 #define PANEL_CTL(name,i,access,help) \
     SYSCTL_PROC(_kern, OID_AUTO, name, CTLTYPE_INT | CTLFLAG_##access | CTLFLAG_LOCKED, \

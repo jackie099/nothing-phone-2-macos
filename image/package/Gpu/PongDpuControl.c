@@ -53,7 +53,9 @@ static int sysctl_pong_ltpo SYSCTL_HANDLER_ARGS
     int value = pong_ltpo_mode();
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
-    return pong_ltpo_request(value);
+    // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
+    error = pong_ltpo_request(value);
+    return error==EAGAIN ? EBUSY : error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_ltpo, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_ltpo, "I", "Panel refresh while idle: 0 always 120 Hz, 1/10/60 slow down but not below, 201/210/260 straight to 1/10/60 Hz");

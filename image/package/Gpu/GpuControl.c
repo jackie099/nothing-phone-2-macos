@@ -16,7 +16,9 @@ sysctl_pong_gpu SYSCTL_HANDLER_ARGS
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
     if (value && !pong_usb_active()) return ENOTCONN;
-    return pong_gpu_request((unsigned)value);
+    // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
+    error = pong_gpu_request((unsigned)value);
+    return error==EAGAIN ? EBUSY : error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu, "I", "Pong A730 1 preflight 2 cold CP test 3 offscreen hold 0 cancel");
