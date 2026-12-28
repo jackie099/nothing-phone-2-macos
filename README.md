@@ -20,5 +20,7 @@ Everything the phone's macOS image and graphics driver are built from, in one pl
 ## Rules
 - Only code that ran on the phone goes to `main`. A tag `works-DATE` marks a state whose image was booted and checked.
 - New work: a git worktree or branch here, not another copy of the tree. For a quick image: `tools/pong-loop merge8p package/X=port/image/package/X --no-boot`.
-- A change that should not change behaviour has to pass `check.py`. Anything else needs the phone before it gets a tag.
+- A change that should not change behaviour has to pass `check.py --lines` (`0 not`, nothing marked NOT). Anything else needs the phone before it gets a tag.
+- A kernel source that is in `image/xnu` is edited only there: the parts of `pong-reset.patch` for these files are not used, and have to stay as they are.
+  The build also refuses any change to `patches/xnu-12377/series`.
 - Switches (`kern.pong_*`) are used by scripts on the phone (`../notes/desktop-up`): do not rename them.

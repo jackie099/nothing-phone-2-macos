@@ -1,6 +1,6 @@
 """Does merge8p's check-pmos.py notice damage? One instruction of a copy of the linked kernel each time. On buildhost:
 cd ~/pong-uefi-work && nice -n 10 python3 -IB merge8p-make/damage.py
-After a refresh that failed at stage pmos: the same from inside ~/pong-uefi-work/merge8p.failed."""
+After a chain that failed at stage pmos: the same from inside ~/pong-uefi-work/merge8p.failed."""
 import subprocess, sys, struct, os, pathlib
 M=pathlib.Path(__file__).resolve().parent; code=pathlib.Path('track-merge8p/scripts/check-pmos.py').read_text()
 g={}

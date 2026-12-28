@@ -245,7 +245,7 @@ get_cons_ops_index(void)
 
 #if __arm64__
 /*
- * pong (UniXNU-pong pong-ramlog.patch): unattended boot debugging on the Nothing Phone (2), all off unless the
+ * pong: unattended boot debugging on the Nothing Phone (2), all off unless the
  * boot-args below are set.
  *
  * Console copies in RAM: every byte _cnputc sees (minus '\r'), plus pong's own notes.
@@ -258,7 +258,7 @@ get_cons_ops_index(void)
  *    so DRAM decay across a cold reset is outvoted bit by bit on the Mac (tools/pong-xnu-log.py).
  * pong-dload-off=1: clear Qualcomm download mode at init (TCSR dload bits through the SCM IO calls, as Linux qcom_scm
  *    does at probe), so neither a reset nor a watchdog bite stops in crash-dump mode, whose minidumps are encrypted
- *    here (2026-12-20: a DBGC ring XNU wrote into md_UEFI_LOG came back as random bytes).
+ *    here (a DBGC ring XNU wrote into md_UEFI_LOG came back as random bytes).
  * pong-wdt=<s>: arm Gunyah's watchdog for this VM (bark 30 s, bite 32 s: u16 milliseconds, Gunyah's limit). Pets: from
  *    console output (at most once a second) until the timer below runs, then from the timer, until <s> seconds
  *    after arming; at <s> the timer warm-resets. A bite therefore means timer interrupts stopped (a hard hang).
@@ -274,7 +274,7 @@ get_cons_ops_index(void)
 
 void pong_ramlog_init(void);
 void pong_panic_reset(void);
-/* bsd/kern/kern_exit.c (UniXNU-pong pong-bootcount.patch) */
+/* bsd/kern/kern_exit.c */
 void pong_count_console_line(const char *s, uint32_t len);
 void pong_count_summary(void (*note)(const char *));
 static bool pong_count_half_noted, pong_count_late_noted;
@@ -312,7 +312,7 @@ static bool pong_wdt_on, pong_wdt_noted, pong_panic_reset_ran, pong_dload_cleare
 static uint64_t pong_last_out, pong_quiet;
 /* pong-systrace=<max pid>: BSD syscalls and Mach traps of pids 1..max into the RAM copies only (not the console), on
  * entry (">") and return ("<"), at most pong-systrace-lines lines (default 50000; the rings keep the newest).
- * Hooks in bsd/dev/arm/systemcalls.c and osfmk/arm64/bsd_arm64.c (UniXNU-pong pong-systrace.patch). */
+ * Hooks in bsd/dev/arm/systemcalls.c and osfmk/arm64/bsd_arm64.c. */
 extern uint32_t pong_systrace_max;
 uint32_t pong_systrace_max;
 static uint32_t pong_systrace_left;
@@ -441,7 +441,7 @@ pong_ramlog_drops(void)
  * (pong_ramlog_want), so writers wake it once per sleep, not once per line. The log's lock orders the two: a writer that had it before
  * the worker has written what the worker reads, one that gets it later sees the wish.
  * Only from where a thread may be woken. What is written with a spin lock held, in an interrupt or in a panic is fetched when the worker
- * looks by itself, 50 ms later at most. So is the output of the run command (pong_run_record, which belongs to pong-smp4.patch). */
+ * looks by itself, 50 ms later at most. So is the output of the run command (pong_run_record). */
 static void (*pong_log_bell)(void);
 static uint32_t pong_log_wanted;
 void pong_ramlog_listen(void (*bell)(void));
@@ -641,8 +641,6 @@ pong_smp_line(const char *line)
 	pong_log_knock();
 }
 
-/* Only a received command can grant time. Petting, TX, automatic
- * replays, enumeration and userspace polls cannot extend the deadline. */
 /* One outstanding event per core. No printing, lock acquisition, extra
  * stack walk or Device access on the preemption measurement path. */
 struct pong_latency {
@@ -717,6 +715,8 @@ pong_report_work(void)
 	}
 }
 
+/* Only a received command can grant time. Petting, TX, automatic
+ * replays, enumeration and userspace polls cannot extend the deadline. */
 static uint64_t pong_usb_until;
 static uint32_t pong_usb_reset_pending;
 void pong_usb_dump_done(unsigned mode);
@@ -1072,7 +1072,7 @@ void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t 
     uint64_t ret, const char *path);
 
 /* One trace line: "sc <ms> <pid> ><code> name(a0, a1, a2) path" or "sc <ms> <pid> <<code> name err <a0> rv <ret>".
- * BSD syscalls have code >= 0, Mach traps the negative trap number. Interrupts off around the ring write (cpus=1). */
+ * BSD syscalls have code >= 0, Mach traps the negative trap number. Interrupts off around the ring write. */
 void
 pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
     uint64_t ret, const char *path)
@@ -1122,7 +1122,7 @@ pong_ramlog_putc(__unused char c)
  * pong: a graphics console (vc-text=0, or a display driver pausing the text console) sets disableConsoleOutput, and the
  * console sinks then drop every character before _cnputc. The RAM log, its console-line records and its quiet-timer and
  * watchdog pets must still see each character exactly once: _cnputs and console_write_unbuffered hand them here instead.
- * Out of line so that the pong_ramlog_putc body is compiled once (the image sits at its span guard).
+ * Out of line so that the pong_ramlog_putc body is compiled once.
  */
 static __attribute__((noinline)) void
 pong_ramlog_puts(const char *s, int n)
@@ -1130,7 +1130,7 @@ pong_ramlog_puts(const char *s, int n)
 #if defined(__arm64__)
 	/*
 	 * Up to 64 characters at a time: the lock, the cursors of all copies and the watchdog once for each piece instead of for
-	 * each character. A character cost 4 us that way, and launchd a quarter of its time while macOS starts (notes/bootspeed).
+	 * each character. A character cost 4 us that way, and launchd a quarter of its time while macOS starts.
 	 */
 	while (n > 0 && __atomic_load_n(&pong_log_ready, __ATOMIC_ACQUIRE)) {
 		const int part = n < 64 ? n : 64;
@@ -1470,7 +1470,7 @@ void
 console_write(char *str, int size)
 {
 	/*
-	 * pong (Astra round 10): with output disabled, keep the normal queue and drain policy, so the ring drain reaches
+	 * pong: with output disabled, keep the normal queue and drain policy, so the ring drain reaches
 	 * the RAM log at _cnputs, serialized as before. Only an interrupt-disabled caller is still dropped here, where
 	 * console_io_allowed() would otherwise panic; early, suspended and PPL output goes direct to _cnputs as usual.
 	 */

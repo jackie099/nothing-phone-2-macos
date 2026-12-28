@@ -3,12 +3,12 @@
 
 Runs from the generated tree (cwd; its package/ links to UniXNU's) with UNIXNU_UEFI and UNIXNU_DEVICE set. Fails
 closed unless:
-- uefi-pong is at 997ae23d, the revision the patch and the 2026-12-19 RAM boot used;
+- uefi-pong is at 997ae23d, the revision the patch was made for;
 - every UniXNU file that firmware/unixnu-ramdisk-mailbox-address.patch and firmware/unixnu-ramdisk-brotli.patch
   touch is exactly UniXNU HEAD plus those two patches, in that order (otherwise pong's BootShim and the driver could
   use different mailboxes, or the packer and the driver different chunk frames);
 - after applying, every file the patch touches is exactly HEAD plus the patch, the only other tracked change is
-  build_uefi.py (the 2026-12-19 AsmMacroLib fix to uefi-pong's own build script, which UniXNU does not run), and
+  build_uefi.py (the AsmMacroLib fix to uefi-pong's own build script, which UniXNU does not run), and
   the submodules the build uses sit at their recorded commits with no tracked changes.
 The patch stays applied (UniXNU does not revert preflight changes): `git -C <uefi-pong> apply -R <patch>` undoes it.
 Idempotent. See firmware/README.md.

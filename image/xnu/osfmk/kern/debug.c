@@ -276,7 +276,7 @@ void panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args,
 static void kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags);
 void panic_spin_forever(void) __dead2;
 #if defined(__arm64__)
-extern void pong_panic_reset(void); /* osfmk/console/serial_console.c (UniXNU-pong pong-ramlog.patch) */
+extern void pong_panic_reset(void); /* osfmk/console/serial_console.c */
 #endif
 void panic_stackshot_release_lock(void);
 extern void PE_panic_hook(const char*);
@@ -1398,7 +1398,7 @@ static void
 kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
 {
 #if defined(__arm64__)
-	pong_panic_reset(); /* pong: SIP keeps panicDebugging off, so ordinary panics end here (Astra review 2) */
+	pong_panic_reset(); /* pong: SIP keeps panicDebugging off, so ordinary panics end here */
 #endif
 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);

@@ -6,8 +6,8 @@
             patch door. This build must pass every check on its own.
  2  track   build/make.py on the build host makes the track merge8p from that workspace, adds image/package/Ufs (storage), renews all pins and runs the
             track's complete chain. If anything fails, the track that was there before is put back.
---list only shows what would be sent, with digests; --base stops after 1, --track does 2 alone from the last base. Never touches the phone: boot the
-result with tools/pong-loop --image NAME --accept touch16. One quick image with a changed file: tools/pong-loop merge8p BOARD/PATH=FILE --no-boot.
+--list only shows what would be sent, with digests; --base stops after 1, --track does 2 alone from the last base, which must have been built from the files
+as they are now. Never touches the phone: boot the result with tools/pong-loop --image NAME --accept touch16. One quick image with a changed file: tools/pong-loop merge8p BOARD/PATH=FILE --no-boot.
 """
 import argparse
 import hashlib
@@ -51,7 +51,7 @@ def digest(path):
 
 
 def build_base(loop, items):
-    """The kit's own incremental build with all checks; what only Xcode can compile goes through pong-loop's relay."""
+    """The kit's own incremental build with all checks; what only Xcode can compile goes through pong-loop's relay. Returns its name."""
     loop['request'].__globals__['fold'] = lambda data: (data, {})  # leave the cache of pong-loop's transfers alone
     data = loop['request'](items)
     for _ in range(4):
@@ -75,7 +75,7 @@ def build_base(loop, items):
         if not result or p.returncode or result['blocked'] or result['needs_accept'] or result['accepted']:
             sys.exit(f'the base does not build or does not pass: {result and (result["blocked"] + result["needs_accept"])}')
         print(f'base {tag}: {result["checks"]} checks passed, {len(result["changed"])} files differ from merge7p')
-        return
+        return tag
     sys.exit('the base still needs Xcode after three relays')
 
 
@@ -86,12 +86,13 @@ def relay():
         return subprocess.run(['nice', '-n', '15', '/opt/homebrew/bin/python3', '-I', script], stdin=subprocess.DEVNULL).returncode == 0  # needs 3.10
 
 
-def build_track(ssh):
+def build_track(ssh, base):
     there = 'pong-uefi-work/merge8p-make'
     with tempfile.TemporaryDirectory(prefix='port-') as t:
         shutil.copytree(IMAGE / STORAGE, f'{t}/Ufs')
         for name in ('make.py', 'checks.py', 'damage.py', 'fastkernel.py'):
             shutil.copy(HERE / 'build' / name, t)
+        Path(t, 'base').write_text(base + '\n')  # make.py takes no other
         subprocess.run([*ssh, f'mkdir -p -m 700 {there}'], check=True, stdin=subprocess.DEVNULL)
         subprocess.run(['rsync', '-rt', '--delete', '-e', ' '.join(ssh[:-1]), f'{t}/', f'{ssh[-1]}:{there}/'], check=True, stdin=subprocess.DEVNULL)
 
@@ -116,14 +117,23 @@ def main():
         for path, f in [*files.items(), *((STORAGE + f.name, f) for f in sorted((IMAGE / STORAGE).iterdir()))]:
             print(f'{digest(f)}  {path}')
         return
+    bundle = a.bundle.resolve()
+    sent = {path: digest(f) for path, f in [*files.items(), *((f'bundle:{f.relative_to(bundle)}', f) for f in sorted(bundle.rglob('*')) if f.is_file())]}
+    record = HERE / 'out/base.json'  # which files the last base was built from
     loop = runpy.run_path(str(ROOT / 'tools/pong-loop'), run_name='loop')
     if not a.track:
         while subprocess.run([*loop['SSH'], "pgrep -u $USER -f '[l]oop.py build' >/dev/null"], stdin=subprocess.DEVNULL).returncode == 0:
             print('another pong-loop build is running, waiting', flush=True)
             time.sleep(20)
-        build_base(loop, [f'{path}={f}' for path, f in files.items()] + [str(a.bundle.resolve())])
+        record.unlink(missing_ok=True)
+        tag = build_base(loop, [f'{path}={f}' for path, f in files.items()] + [str(bundle)])
+        record.parent.mkdir(exist_ok=True)
+        record.write_text(json.dumps(dict(tag=tag, files=sent), indent=1))
     if not a.base:
-        sys.exit(build_track(loop['SSH']))
+        last = json.loads(record.read_text()) if record.is_file() else {}
+        if last.get('files') != sent:
+            sys.exit('the last base was not built from these files: leave out --track')
+        sys.exit(build_track(loop['SSH'], last['tag']))
 
 
 if __name__ == '__main__':

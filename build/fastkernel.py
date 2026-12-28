@@ -1,9 +1,9 @@
-"""buildhost: make a track build its image from a firmware pack (pack.py), with the kernel section uncompressed.
+"""buildhost: make a track build its image from a finished firmware pack, with the kernel section uncompressed.
 
   make.py calls apply() on the new track before it writes the pins. By hand:  fastkernel.py TRACK_DIR UNIXNU_DIR CHAIN PACK
 
 Every replacement must fit exactly once. Changes: the firmware (a copy inside the track, listed in scripts/uefi.sha256), bootimg.py
-of the track's UniXNU, the gate and the chain. See ../README.md for what each check said before and says now.
+of the track's UniXNU, the gate and the chain.
 """
 import hashlib
 import json
@@ -14,6 +14,7 @@ import struct
 import sys
 
 OLD_FD = 'b509370d31bc052149b785dbd8c7c576080463f3706b7aa93e21efbdc6e4a2bc'
+FAST_FD = '0a0c4e25da481828dc343a49cc5d695785189a8ccd990439f6a09e3a1e10895b'  # the firmware of the image that works
 FD = 'Build/pongPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd'
 GATE = 'scripts/verify-pong-root-image.py'
 TEXT_OFFSET = 0x80000
@@ -177,6 +178,7 @@ def apply(track, unixnu, chain_file, pack):
         assert sha(target) == digest, name
     (track / 'scripts/uefi.sha256').write_bytes(listing)
     fd = sha(track / 'uefi' / FD)
+    assert fd == FAST_FD, f'{pack} holds another firmware ({fd}): test it, then change FAST_FD'
     own = switches(json.loads((track / 'uefi/Build/pongPkg/DEBUG_CLANGPDB/.unixnu-defines.json').read_text()))
     packer, board = unixnu / 'scripts/unixnu/bootimg.py', track / 'board-pmos'
     packer.write_text(bootimg(packer.read_text()))

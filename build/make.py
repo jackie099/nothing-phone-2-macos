@@ -1,5 +1,5 @@
 """buildhost: the track merge8p from the loop workspace merge8src (a finished build of merge7p with everything our images have) and the storage
-files beside this script. Run by refresh.py. The track that was there before stays until the new chain has passed: see generations()."""
+files beside this script. Run by build.py. The track that was there before stays until the new chain has passed: see generations()."""
 import fcntl
 import hashlib
 import json
@@ -24,8 +24,7 @@ REL = 'pong/macos-27.3-26C5035r/pong_macos'
 OUTPUT = f'out-{OLD}/{REL}'
 TRACK, SCRIPTS, BOARD = BASE / f'track-{NEW}', BASE / f'track-{NEW}/scripts', BASE / f'track-{NEW}/board-pmos'
 PARTS = [f'track-{NEW}', f'out-{NEW}', f'UniXNU-{NEW}', f'pong-volatile-{NEW}', f'pong-root-chain-{NEW}.sh']
-# These differ from merge7p by today's changes (GPU, USB, Wi-Fi and display sources; since 2026-12-23 Ethernet: its worker sleeps until the USB interrupt);
-# HID, config, policies and fixtures must not.
+# These differ from merge7p (GPU, USB, Ethernet, Wi-Fi and display sources); HID, config, policies and fixtures must not.
 PRODUCTS = ['kernel.macho', 'libPongGpu.a', 'libPongUsb.a', 'libPongEthernet.a', 'libPongWifi.a', 'libNativeLegacyDisplay.late.a', 'build-report.json']
 T0 = time.monotonic()
 
@@ -80,9 +79,10 @@ def generations(action):
 
 
 def verify_base():
-    """The newest build of the workspace passed everything, has no patch door, and the workspace is still exactly that build."""
+    """The newest build of the workspace is the one that build.py asks for, passed everything, has no patch door, and the workspace is still exactly that build."""
     runs = sorted((f for f in (BASE / 'loop/runs' / SRC).glob('*/loop.json')), key=lambda f: f.stat().st_mtime)
     result, folder = json.loads(runs[-1].read_text()), runs[-1].parent
+    assert folder.name == (HERE / 'base').read_text().strip(), f'{folder.name} was built since, from other files'
     assert (result['track'], result['kind'], result['door']) == (OLD, 'DEV', False)
     assert not result['blocked'] and not result['needs_accept'] and not result['accepted'], 'the base did not pass'
     assert 'RESULT PASS' in (folder / 'image.log').read_text().splitlines()
@@ -188,7 +188,7 @@ def pins(base, stored):
 
 
 def run_chain():
-    """The track's own chain from start to end. 75: Xcode must compile a source first (refresh.py does that and calls `make.py chain`)."""
+    """The track's own chain from start to end. 75: Xcode must compile a source first (build.py does that and calls `make.py chain`)."""
     say(f'chain, log in {TRACK}/chain.log')
     with (TRACK / 'chain.log').open('w') as log:
         code = subprocess.run(['bash', BASE / f'pong-root-chain-{NEW}.sh', 'pmos'], cwd=BASE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode

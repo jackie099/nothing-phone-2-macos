@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""(UniXNU-pong gate helper, written by GPT-6.3-Astra on 2026-12-20 for the IOService::_Dispatch PAC panic.)
-Offline regression check for Pong DEVELOPMENT arm64e, 26C5035r, Clang 24.
+"""Offline regression check for the IOService::_Dispatch PAC panic: Pong DEVELOPMENT arm64e, 26C5035r, Clang 24. Run by the gate.
 Pass kernel.macho or a directory of the 19 *.iig.cpo files.
 Checks the observed constant-IA dispatch forms, including outlined _Invoke
 calls. Stops on unfamiliar forms. Not a general ARM data-flow verifier.

@@ -469,13 +469,12 @@ SYSCTL_PROC(_kern, OID_AUTO, rt_allow_limit_interval_ms,
  *   kern.pong_edge_overflow       A510s full: threads that prefer them may go to the P cores
  *   kern.pong_edge_prime*         which threads get the Cortex-X2 first, see sched_clutch.c
  *   kern.pong_cpuclk              text report of the three CPU clock domains, reads only
- *   kern.pong_cpuclk_max          bit per domain (1 A510, 2 A710, 4 X2): ask for its highest regular level, see below
  */
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);     /* machine_routines.h hides it from BSD */
 extern bool pong_edge_control(int which, uint32_t value);
 extern size_t pong_edge_report(char *buf, size_t size);
 extern _Atomic uint32_t pong_edge_e_buckets;
-extern int pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_cpu;
+extern int pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_main, pong_edge_prime_cpu;
 
 static LCK_GRP_DECLARE(pong_edge_lck_grp, "pong_edge");
 static LCK_MTX_DECLARE(pong_edge_mtx, &pong_edge_lck_grp);
@@ -527,7 +526,6 @@ SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_
     "pong Cortex-X2 first for 0 nobody 1 heavy UI threads 2 heavy threads of default QoS and above");
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_pct, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_pct, 0,
     "pong percent of a core that makes a thread heavy");
-extern int pong_edge_prime_main;
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_main, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_main, 0,
     "pong WindowServer's main thread: 0 like any thread, 1 placed on the Cortex-X2, 2 bound to it");
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_cpu, 0,
@@ -536,8 +534,8 @@ SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &p
 /*
  * CPU clock domains (Qualcomm EPSS, "qcom,cpufreq-epss" in Linux; register layout from drivers/cpufreq/qcom-cpufreq-hw.c).
  * The hardware owns the clock, the voltage and their order; software only writes the index of a row of the fused table to
- * PERF_STATE. Rows marked as turbo (core count field 1) are never requested, nor is a row above the domain's cap here,
- * nor one that would lower the running clock. Nothing is written until kern.pong_cpuclk_max is set.
+ * PERF_STATE. Here it is only read: kern.pong_cpufreq (PongCpuFreq.c) is the one that writes. Rows marked as turbo (core
+ * count field 1) and rows above the domain's cap do not count as its highest regular level (top).
  */
 #define PONG_EPSS_ENABLE        0x000
 #define PONG_EPSS_DOMAIN_STATE  0x020
@@ -550,14 +548,12 @@ SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &p
 static struct pong_cpuclk {
 	const char      *name;
 	vm_offset_t     phys;
-	unsigned int    cores;
 	unsigned int    cap_mhz;        /* highest level Linux uses on this phone, rounded up */
 	vm_offset_t     base;
-	int             saved;          /* the firmware's index + 1 once a request replaced it */
 } pong_cpuclk[] = {
-	{ .name = "A510", .phys = 0x17d91000, .cores = 4, .cap_mhz = 1810 },
-	{ .name = "A710", .phys = 0x17d92000, .cores = 3, .cap_mhz = 2520 },
-	{ .name = "X2",   .phys = 0x17d93000, .cores = 1, .cap_mhz = 3010 },
+	{ .name = "A510", .phys = 0x17d91000, .cap_mhz = 1810 },
+	{ .name = "A710", .phys = 0x17d92000, .cap_mhz = 2520 },
+	{ .name = "X2",   .phys = 0x17d93000, .cap_mhz = 3010 },
 };
 #define PONG_CPUCLK_DOMAINS (sizeof(pong_cpuclk) / sizeof(pong_cpuclk[0]))
 
@@ -595,15 +591,6 @@ pong_cpuclk_top(const struct pong_cpuclk *domain)
 	return top;
 }
 
-static void
-pong_cpuclk_write(const struct pong_cpuclk *domain, uint32_t index)
-{
-	const bool per_core = (pong_cpuclk_read(domain, PONG_EPSS_DCVS_CTRL) & 1) != 0;
-	for (unsigned int core = 0; core < (per_core ? domain->cores : 1); core++) {
-		ml_io_write32(domain->base + PONG_EPSS_PERF_STATE + core * 4, index);
-	}
-}
-
 /* Maps the domains on first use. The caller holds pong_edge_mtx. */
 static void
 pong_cpuclk_map(void)
@@ -631,10 +618,10 @@ sysctl_pong_cpuclk SYSCTL_HANDLER_ARGS
 		const uint32_t state = pong_cpuclk_read(domain, PONG_EPSS_DOMAIN_STATE);
 		const int top = pong_cpuclk_top(domain);
 		used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used,
-		    "%s enable=0x%x state=0x%x mhz=%u request=%u dcvs=0x%x top=%d top_mhz=%u changed=%d\n", domain->name,
+		    "%s enable=0x%x state=0x%x mhz=%u request=%u dcvs=0x%x top=%d top_mhz=%u\n", domain->name,
 		    pong_cpuclk_read(domain, PONG_EPSS_ENABLE), state, (state & 0xff) * 192 / 10,
 		    pong_cpuclk_read(domain, PONG_EPSS_PERF_STATE), pong_cpuclk_read(domain, PONG_EPSS_DCVS_CTRL), top,
-		    top < 0 ? 0 : pong_cpuclk_row_mhz(pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + (uint32_t)top * 4)), domain->saved != 0);
+		    top < 0 ? 0 : pong_cpuclk_row_mhz(pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + (uint32_t)top * 4)));
 		used += scnprintf(text + used, PONG_EDGE_REPORT_SIZE - used, " rows index:mhz:mv:turbo");
 		unsigned int previous = 0;
 		for (uint32_t row = 0; row < PONG_EPSS_ROWS; row++) {
@@ -656,52 +643,4 @@ sysctl_pong_cpuclk SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_cpuclk, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
     sysctl_pong_cpuclk, "A", "pong CPU clock domains");
-
-/* Write a bit mask of domains: a set bit requests the highest regular level, a clear bit gives back the firmware's level. */
-static int
-sysctl_pong_cpuclk_max SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int now = 0;
-	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
-		now |= (pong_cpuclk[i].saved != 0) << i;
-	}
-	int value = now, changed = 0;
-	int error = sysctl_io_number(req, now, sizeof(now), &value, &changed);
-	if (error != 0 || !changed) {
-		return error;
-	}
-	if (value < 0 || value >= (1 << PONG_CPUCLK_DOMAINS)) {
-		return EINVAL;
-	}
-	lck_mtx_lock(&pong_edge_mtx);
-	pong_cpuclk_map();
-	for (size_t i = 0; i < PONG_CPUCLK_DOMAINS; i++) {
-		struct pong_cpuclk *domain = &pong_cpuclk[i];
-		if ((value & (1 << i)) == 0) {
-			if (domain->saved != 0) {
-				pong_cpuclk_write(domain, (uint32_t)domain->saved - 1);
-				domain->saved = 0;
-			}
-			continue;
-		}
-		if (domain->saved != 0) {
-			continue;
-		}
-		const int top = pong_cpuclk_top(domain);
-		const uint32_t request = pong_cpuclk_read(domain, PONG_EPSS_PERF_STATE);
-		const unsigned int running = (pong_cpuclk_read(domain, PONG_EPSS_DOMAIN_STATE) & 0xff) * 192 / 10;
-		if ((pong_cpuclk_read(domain, PONG_EPSS_ENABLE) & 1) == 0 || top < 0 || request >= PONG_EPSS_ROWS ||
-		    request >= (uint32_t)top ||
-		    pong_cpuclk_row_mhz(pong_cpuclk_read(domain, PONG_EPSS_FREQ_LUT + (uint32_t)top * 4)) <= running) {
-			continue;       /* off, already there, or a table this code does not understand */
-		}
-		domain->saved = (int)request + 1;
-		pong_cpuclk_write(domain, (uint32_t)top);
-	}
-	lck_mtx_unlock(&pong_edge_mtx);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, pong_cpuclk_max, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
-    sysctl_pong_cpuclk_max, "I", "pong CPU clock domains at their highest regular level");
 #endif /* __AMP__ && defined(BCM2837) */

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Build libPongBoard.a: the pong board objects linked into the kernel (CONFIG_XNU_EXTRA_LD_ARCHIVES).
 
-Stage 1 holds only kits/pong/PongBoardStubs.c, the inert definitions of board symbols the shared kernel code
-refers to. Run by the kernel step from the build tree ([kernel] archives in board.toml).
+Only kits/pong/PongBoardStubs.c, the inert definitions of board symbols the shared kernel code refers to. Run by the kernel step from the build tree ([kernel] archives in board.toml).
 """
 from pathlib import Path
 import subprocess
