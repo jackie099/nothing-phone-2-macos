@@ -164,7 +164,7 @@ extern "C" bool native_adreno_is_dpu_scanout_surface(uint64_t first) {
 extern "C" bool native_adreno_note_ubwc_companion(uint64_t first,void *mem,uint32_t bytes,uint32_t pixels,uint32_t pitch,uint32_t flags) {
     return Pairs::put(first,static_cast<IOMemoryDescriptor *>(mem),{bytes,pixels,pitch,flags});
 }
-extern "C" void native_adreno_forget_ubwc_companion(uint64_t first) {Pairs::forget(first);}
+extern "C" void native_adreno_clear_ubwc_by_anchor(uint64_t first) {Pairs::forget(first);}
 extern "C" void native_adreno_clear_ubwc_by_companion(void *mem) {Pairs::drop(static_cast<IOMemoryDescriptor *>(mem));}
 // Compressed in place: every companion is announced so before it is paired, and so are compressed surfaces of apps. The panel only
 // ever reads surfaces of WindowServer, which have no room for the flags, so there is nothing to remember.
