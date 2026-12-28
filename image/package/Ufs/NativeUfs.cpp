@@ -18,14 +18,12 @@
 #endif
 #include <mach/mach_vm.h>
 #include <sys/param.h>
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
 #include "verified_root.h"
 #include "VerifiedBlockPolicy.h"
 extern "C" {
 extern const struct vr_crypto vr_xnu_crypto;
 extern const uint8_t verified_root_key[];
 }
-#endif
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSIterator.h>
 #include <IOKit/IOBSD.h>
@@ -108,7 +106,6 @@ class NativeUfsBlock : public IOBlockStorageDevice {
     IOLockWakeup (windowLock, &bounceFree, true);
     IOLockUnlock (windowLock);
   }
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   struct vr_view verified = {};
   vm_offset_t verifiedStorage = 0;
   vm_size_t verifiedStorageBytes = 0;
@@ -124,12 +121,9 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   bool cachedEnvelopeDigest (uint8_t out[48]);
   bool configureVerification ();
   bool configureCachedTable (const uint8_t *manifest, uint64_t hashBytes);
-#endif
 public:
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   bool authenticatesVolume (const char *uuid, uint8_t *manifestDigest = nullptr);
   bool signedVolumeUuid (char out[37]) const;
-#endif
   const char *windowLabel () const { return label; }
   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
   bool start (IOService *provider) override;
@@ -157,14 +151,12 @@ public:
 };
 OSDefineMetaClassAndStructors (NativeUfsBlock, IOBlockStorageDevice)
 
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
 // The source runtime owns registration and attachment after IOStorageFamily
 // has loaded. No second IOKit personality starts this service in that mode.
 extern "C" IOService *native_ufs_source_create (void)
 {
   return new NativeUfs;
 }
-#endif
 
 extern "C" {
 volatile uint32_t native_ufs_blocks_published = 0;
@@ -218,13 +210,9 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
     }
     bounceFree |= 1U << k;
   }
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   // Reads are served only after each 4096-byte integrity block verifies against the owner-signed
   // policy; without a matching policy the device is never published.
   return configureVerification ();
-#else
-  return true;
-#endif
 }
 
 // Data objects of the root image (version 2 manifest), recorded by startRoot before windows are configured.
@@ -232,7 +220,6 @@ static RootWindow gRootObject[4];
 static uint32_t gRootObjects;
 static uint64_t gRootObjectBase;
 
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
 volatile uint64_t native_ufs_verified_blocks = 0;
 
 // The LUN 0 block of the root image object "<window>.vroot", the hash table of a header-only policy, whose size must be tableBytes.
@@ -598,7 +585,6 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
   }
   return block->authenticatesVolume (uuid, digest) ? 1 : 0;
 }
-#endif
 
 bool NativeUfsBlock::start (IOService *provider)
 {
@@ -647,10 +633,8 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
   }
   struct Operations {
     IOMemoryDescriptor *buffer;
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
     const vr_view *view;
     const VrootTable *table;   // cached table mode when view->hashes is null
-#endif
     void lock () {}     // the request's own bounce buffer holds its snapshot
     void unlock () {}
     IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
@@ -660,7 +644,6 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
       return r;
     }
     IOReturn verify (uint64_t index, const void *data, size_t length) {
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
       uint64_t t0 = timerTicks ();
       int status;
       if (view->hashes) {
@@ -677,14 +660,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
         return kIOReturnNotPrivileged;
       }
       __atomic_fetch_add (&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
       boot_progress_poll ();
-#else
-      if (boot_progress_poll) boot_progress_poll ();
-#endif
-#else
-      (void) index; (void) data; (void) length;
-#endif
       return kIOReturnSuccess;
     }
     uint64_t copy (uint64_t offset, const void *data, uint64_t length) {
@@ -694,11 +670,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
       if (copied == length) __atomic_fetch_add (&native_ufs_block_reads, 1, __ATOMIC_RELAXED);
       return copied;
     }
-  } operations = { buffer
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
-    , &verified, &table
-#endif
-  };
+  } operations = { buffer, &verified, &table };
   const uint64_t entered = mach_absolute_time ();
   uint8_t *bounce = takeBounce ();
   UfsWindowResult outcome = ufsReadWindow (operations, absolute, bytes, block, count, bounce);
@@ -718,7 +690,6 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
 }
 void NativeUfsBlock::free ()
 {
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   if (table.where) {
     VrootKernelOps ops;
     vrootTableDrop (gVrootCache, ops, table);
@@ -740,7 +711,6 @@ void NativeUfsBlock::free ()
     verifiedStorage = 0;
   }
   verifiedReady = false;
-#endif
   for (unsigned k = 0; k < kBounces; ++k) {
     if (bounces[k]) IOFree (bounces[k], kDataMax);
     bounces[k] = nullptr;
@@ -946,7 +916,6 @@ bool NativeUfs::startRoot (IOService *provider)
     bool validate () {
       gRootDiagnostic.stage = "signed window identities";
       gRootDiagnostic.publicationPhase = static_cast<unsigned> (UfsRootPhase::Identity);
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
       for (unsigned i = 0; i < gPending; ++i) {
         gRootDiagnostic.publicationWindow = i;
         static const char *const expected[] = {
@@ -960,9 +929,6 @@ bool NativeUfs::startRoot (IOService *provider)
         for (unsigned j = 0; j < i; ++j) if (!strcmp (gPendingUuid[i], gPendingUuid[j])) return false;
       }
       return true;
-#else
-      return false; // Root publication requires owner verification in every build.
-#endif
     }
     bool schedule () {
       gRootDiagnostic.stage = "root publisher thread";

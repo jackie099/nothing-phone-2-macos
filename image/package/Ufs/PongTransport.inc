@@ -86,7 +86,7 @@ static void cacheInvalidate(const void *start, size_t size) {
 }
 static void hostWrite(unsigned offset, uint32_t value) { write32(gHost.hc, offset, value); }
 // SMMUv2 CBn_FSR fault bits (MULTI, SS, UUT, ASF, TLBLKF, TLBMCF, EF, PF, AFF, TF), as Linux ARM_SMMU_CB_FSR_FAULT and
-// the other pong drivers. FORMAT (bits 10:9) is not a fault: it reads 0b10 once CBA2R.VA64 is set (r19s5: 0 -> 0x400
+// the other pong drivers. FORMAT (bits 10:9) is not a fault: it reads 0b10 once CBA2R.VA64 is set (seen: 0 -> 0x400
 // after configuration, global FSR 0, NOP IN response written by DMA).
 static constexpr uint32_t kSmmuFsrFault = 0xc00001feU;
 #include "RootQueue.h"
