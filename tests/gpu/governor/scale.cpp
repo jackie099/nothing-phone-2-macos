@@ -38,6 +38,7 @@ static int pong_gpu_st32(uintptr_t a,uint32_t v) {
     assert(a>=uintptr_t(gm) && a<uintptr_t(gm)+sizeof gm);
     *(uint32_t*)a=v;return 0;
 }
+static constexpr size_t gmOffset(uint32_t reg) {return reg*4-0x68000;}
 static bool live(){return true;}
 static int healthy(void*){return 0;}
 // GX never sleeps here: tests/gpu/sleep is about that.
