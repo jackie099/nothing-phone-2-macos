@@ -60,6 +60,8 @@ static PongPowerInputs inputs;
 static PongPowerTables power;
 extern "C" int PongAdrenoScaleReady(const PongPowerInputs *,const PongPowerTables *) {return true;}
 static bool gx_live() {return true;}
+static bool live() {return true;}
+static struct {void look() {}} ifpc;           // its sleep has tests of its own
 static bool cancelled() {return false;}
 static void record(const char *,unsigned,unsigned=0,unsigned=0) {}
 enum PongGpuStatus {PongGpuSuccess,PongGpuIo};
@@ -166,6 +168,7 @@ bool pong_button_submit(unsigned) {return true;}
 bool pong_volume_submit(unsigned) {return true;}
 bool pong_panel_activity(bool) {return true;}
 }
+extern "C" {int pong_rest=3;}                              // as in the image: keys are looked at less often while nothing happens
 #include "Panel.h"
 static void panel(double seconds)
 {

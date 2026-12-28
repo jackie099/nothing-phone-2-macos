@@ -237,7 +237,7 @@ usb() {
 }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
-  local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"
+  local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"
   sed -i '' 's,"../Adsp/PongQuiet.h","PongQuiet.h",' "$d/Panel.h"
   { part_of "$gpu/PongGpuFreq.inc" 'extern "C" {' '// Optional telemetry'; part_of "$gpu/PongGpuFreq.inc" '// After four windows' 'never'; } >"$d/gpu-scale.inc"
   sed '/^#include </d' "$adsp/PongQuiet.c" >"$d/PongQuiet.body.c"
