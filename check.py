@@ -88,8 +88,9 @@ def same_lines(old, new, patch=False):
 
 
 def changes(patch):
-    """What a patch does: its files, how many hunks, and the lines it takes and gives, without the empty ones."""
-    return [line[:2] if line.startswith('@@') else line for line in patch if line[0] in '-+@' and line != '+\n']
+    """What a patch does: its files, its hunks, and the lines it takes and gives, without the empty ones and the hunks that give nothing else."""
+    found = [line[:2] if line.startswith('@@') else line for line in patch if line[0] in '-+@' and line != '+\n']
+    return [line for line, after in zip(found, [*found[1:], '@@']) if line != '@@' or after != '@@' and after[:4] != '--- ']
 
 
 def request(rows, image):
