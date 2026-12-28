@@ -59,6 +59,7 @@ struct PongIfpc {
     uint32_t refs=0;                                    /* under the lock: owners of the present OOB */
     uint32_t irq=IfpcNone;                              /* what the interrupt handler relies on. It runs on one core */
     uint32_t dead=0,switching=0,barred=0;
+    uint32_t slept=0,spent=0;                           /* GX was let sleep since the start; and then the GPU was restarted */
     uint64_t released=0;                                /* under the lock */
     const char *error=nullptr;                          /* why dead */
     /* For kern.pong_gpu_ifpc_stats */
@@ -265,12 +266,16 @@ struct PongIfpc {
         const char *why=nullptr;
         if(get(dead))why=get(error);
         else if(get(barred))why="the GPU is being restarted";
+        // The restart resets the GPU's core and leaves the GMU's firmware running. If GX slept before it, GX goes off once more
+        // and never comes back (seen each time; without a nap before the restart it does). KGSL and Linux restart the GMU as well.
+        else if(get(spent))why="GX slept before a restart of the GPU: only after the next start";
         else if(!free()) {
             (void)write(IfpcFenceClear,7);              // Nothing is left from before
             noteFence(true);
             io.lock(io.cookie);
             ++refs;                                     // The permanent hold, now an owner like the others
             put(mode,uint32_t(IfpcFree));
+            put(slept,1u);
             io.unlock(io.cookie);
             for(unsigned ms=0;get(users);++ms) {
                 if(ms==DrainMs) {
@@ -298,7 +303,7 @@ struct PongIfpc {
                 drop();                                 // Only counts: the OOB stays
             } else why=get(error);
         }
-        if(!why && bar)add(barred);
+        if(!why && bar) {add(barred);put(spent,get(slept));}
         put(switching,0u);
         return why;
     }

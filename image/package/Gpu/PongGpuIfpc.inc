@@ -78,6 +78,7 @@ extern "C" int pong_gpu_ifpc_set(int on)
     const char *why=nullptr;
     if(__atomic_load_n(&state,__ATOMIC_ACQUIRE)!=5)why="the GPU does not run";
     else if(!on)why=ifpc.stay();
+    else if(PongIfpc::get(ifpc.dead))why=PongIfpc::get(ifpc.error);
     else if(gmu.ifpc!=2)why="the GMU was not told of IFPC at its start";
     else if(!ifpc.free() && !(why=pong_cp_may_sleep())) {
         if(GxRight up(true,0x980);up.right && gx_live()) {

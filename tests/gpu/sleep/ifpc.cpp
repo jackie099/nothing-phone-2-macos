@@ -75,11 +75,16 @@ static void basics()
 static void barred()
 {
     Model m;PongIfpc p;p.io=m.ops();m.start();
-    CHECK(!p.sleep());
     CHECK(!p.stay(true) && !p.free());
     CHECK(!strcmp(p.sleep(),"the GPU is being restarted") && !p.free());
     p.allow();
-    CHECK(!p.sleep() && p.free());
+    CHECK(!p.sleep() && p.free());                                  // It never slept before that restart
+    CHECK(!p.stay());
+    CHECK(!p.stay(true));
+    p.allow();
+    const char *why=p.sleep();                                      // Now it had, although the switch was off when the restart came
+    CHECK(why && !strncmp(why,"GX slept before a restart",25) && !p.free() && !p.dead);
+    for(int i=0;i<100;++i)one(p,m,m.rptr);                          // Work goes on without sleep
 }
 static void drain()
 {
@@ -257,6 +262,7 @@ static void storm(unsigned ms,bool eager,bool heedless=false)
                 CHECK(!p.free());
                 for(int i=0;i<20;++i)(void)m.gx(m.wptr);
                 p.allow();
+                PongIfpc::put(p.spent,0u);                          // The model's GMU survives a restart, the phone's does not
             } else if(n%2) CHECK(!p.stay());
             else {const char *why=p.sleep();if(why)fprintf(stderr,"%s\n",why);CHECK(!why);}
             ++switches;

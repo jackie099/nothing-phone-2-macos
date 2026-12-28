@@ -24,6 +24,7 @@ CUTS = {
     'no answer is waited for': ('for(uint64_t us=0;;us=io.now_us(io.cookie)-began) {', 'for(uint64_t us=0;us<1;us=io.now_us(io.cookie)-began+1) {'),
     'stay() leaves the flag of a dropped write': ('''                noteFence(true);                        // No write''', '''                // No write'''),
     'a late owner asks although the OOB is there': ('(refs || !free() || wake())', '(refs || wake())'),
+    'sleep() after a recovery that came after a nap': ('put(spent,get(slept));', ''),
     'sleep() during a recovery': ('else if(get(barred))why="the GPU is being restarted";', ''),
 }
 
