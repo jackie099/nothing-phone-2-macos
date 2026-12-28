@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Lets the USB port serve a keyboard, a mouse or a stick (Usb/Host/PongHostRole.h). Off in two ways, because the console and the internet
+// of this phone run over the same port as a device:
+//
+//   pong_usb_host=1            boot argument. Without it none of the host code runs. With it the connector is watched, and the port polls
+//   pong-active=1              instead of using its interrupt. The second one is needed too: without I/O Kit's power management
+//                              (patches/xnu-12377/pong-root.patch) Apple's controller never leaves its first power state.
+//   kern.pong_usb_host         0 the port stays a device, or becomes one again (default). 1 it follows the connector: a host as long as a
+//                              device is plugged in. 2 to 3600: the same for so many seconds. Root. Setting it again also allows
+//                              another attempt after one that has failed.
+//   kern.pong_usb_host_status  what the charger firmware says about the connector, and what the port does
+//
+// Ways back to device mode without a cable: unplug, kern.pong_usb_host=0 (over Wi-Fi, or in Terminal), the time limit, a restart.
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#include <sys/kauth.h>
+#include <kern/clock.h>
+#include <kern/locks.h>
+#include <mach/mach_time.h>
+#include <pexpert/pexpert.h>
+#include "PongUsbRole.h"
+
+enum {Longest=3600};
+static LCK_GRP_DECLARE(role_group,"pong usb role");
+static LCK_MTX_DECLARE(role_lock,&role_group);
+static int wanted;
+static unsigned changes;
+static uint64_t until;                                  // seconds since the start of the system, 0: no limit
+static struct {
+    unsigned role,mode,hosting;
+    bool source;
+    const char *last;                                   // a literal
+    uint32_t port1,port2,fault,irqs;
+} now_is={.last="none"};
+
+static uint64_t seconds(void)
+{
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return ns/NSEC_PER_SEC;
+}
+static bool given(const char *argument)
+{
+    uint32_t value=0;
+    return PE_parse_boot_argn(argument,&value,sizeof value) && value==1;
+}
+bool pong_usb_host_armed(void)
+{
+    return given("pong_usb_host") && given("pong-active");
+}
+bool pong_usb_host_wanted(unsigned *count)
+{
+    lck_mtx_lock(&role_lock);
+    if (until && seconds()>=until) {
+        until=0;
+        wanted=0;
+    }
+    const bool yes=wanted!=0;
+    *count=changes;
+    lck_mtx_unlock(&role_lock);
+    return yes;
+}
+void pong_usb_host_report(unsigned role,bool source,unsigned mode,bool hosting,const char *last,uint32_t port1,uint32_t port2,uint32_t fault,
+    uint32_t irqs)
+{
+    lck_mtx_lock(&role_lock);
+    now_is.role=role;
+    now_is.source=source;
+    now_is.mode=mode;
+    now_is.hosting=hosting;
+    now_is.last=last;
+    now_is.port1=port1;
+    now_is.port2=port2;
+    now_is.fault=fault;
+    now_is.irqs=irqs;
+    lck_mtx_unlock(&role_lock);
+}
+
+static int role_control SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    lck_mtx_lock(&role_lock);
+    int value=wanted;
+    lck_mtx_unlock(&role_lock);
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value<0 || value>Longest) return EINVAL;
+    if (value && !pong_usb_host_armed()) return ENOTSUP;
+    lck_mtx_lock(&role_lock);
+    wanted=value;
+    until=value>1 ? seconds()+(unsigned)value : 0;
+    changes++;
+    lck_mtx_unlock(&role_lock);
+    return 0;
+}
+static int role_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    static const char *const roles[]={"unknown","nothing","computer","device"};
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char text[320];
+    if (!pong_usb_host_armed()) strlcpy(text,"off: needs the boot arguments pong_usb_host=1 and pong-active=1",sizeof text);
+    else {
+        lck_mtx_lock(&role_lock);
+        snprintf(text,sizeof text,"wanted=%d left=%llus port=%s connector=%s 5V=%s opmode=%u last=\"%s\" portsc=0x%x/0x%x fsr=0x%x irqs=%u",wanted,
+            until>seconds() ? until-seconds() : 0,now_is.hosting ? "host" : "device",now_is.role<4 ? roles[now_is.role] : "?",
+            now_is.role<2 ? "-" : now_is.source ? "from-the-phone" : "from-outside",now_is.mode,now_is.last,now_is.port1,now_is.port2,
+            now_is.fault,now_is.irqs);
+        lck_mtx_unlock(&role_lock);
+    }
+    return SYSCTL_OUT(req,text,strlen(text)+1);
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,role_control,"I",
+    "Pong USB port: 0 device 1 host while a device is plugged in, 2-3600 for so many seconds");
+SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,role_status,"A","Pong USB connector and role");

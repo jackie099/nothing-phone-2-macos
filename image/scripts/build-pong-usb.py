@@ -6,10 +6,12 @@ PongUsb uses only the kernel's own IOKit/Mach interfaces (no collection kext, no
 build-pong-aes.py / build-pong-ethernet.py there is nothing to bind or PAC-check: the source is compiled with the
 kernel's IOPlatformExpert compile record, must carry no static initializer, and exports touch controls and pong_usb_probe, which
 PongSoftwareAES.cpp's after-IOKitBSDInit probe entry calls (pong-usb=1|2 only). Invoke through kernel.archives.
+The host role (package/Usb/Host, only with the boot argument pong_usb_host=1) does need a class of the collection: build-pong-usb-host.py.
 """
 import json
 import os
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 
@@ -20,7 +22,7 @@ TREE = HERE.parent
 SOURCE = TREE / 'kits/pong/Usb/PongUsb.cpp'
 OUT = TREE / 'build/pong-usb'
 RECORD = TREE / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-EXPORTS = ['_pong_panel_get', '_pong_panel_request', '_pong_panel_skip', '_pong_panel_ui_target', '_pong_pmic_format', '_pong_touch_corner_fixture', '_pong_touch_hz', '_pong_touch_inject', '_pong_touch_input_ready', '_pong_touch_lead', '_pong_touch_mimic', '_pong_touch_request', '_pong_touch_state', '_pong_usb_probe']
+EXPORTS = ['_pong_panel_get', '_pong_panel_request', '_pong_panel_skip', '_pong_panel_ui_target', '_pong_pmic_format', '_pong_touch_corner_fixture', '_pong_touch_hz', '_pong_touch_inject', '_pong_touch_input_ready', '_pong_touch_lead', '_pong_touch_mimic', '_pong_touch_request', '_pong_touch_state', '_pong_usb_host_dma_mapped', '_pong_usb_probe']
 
 
 def require(ok, message):
@@ -28,14 +30,14 @@ def require(ok, message):
         raise SystemExit('pong usb: ' + message)
 
 
-def compile_cpp(src, dst, record):
+def compile_cpp(src, dst, record, extra=()):
     args = record['arguments']
     command = []
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == record['file']:
-            command.append(str(src))
+            command += [*extra, str(src)]
         elif arg == '-o':
             command.extend(['-o', str(dst)])
             i += 1
@@ -97,9 +99,10 @@ def main():
             sorted('_pong_touch_' + op + size + suffix for op, suffix in
                    [('ld',''), ('st',''), ('ldr','_insn'), ('str','_insn')] for size in ('32','64')),
             'unexpected SMMU accessors')
+    host = runpy.run_path(str(HERE / 'build-pong-usb-host.py'))['build'](OUT, compile_cpp, record)
     archive = OUT / 'libPongUsb.a'
     archive.unlink(missing_ok=True)
-    subprocess.run(['xcrun', 'ar', 'rcs', archive, obj, io], check=True)
+    subprocess.run(['xcrun', 'ar', 'rcs', archive, obj, io, *host], check=True)
     undefined = sorted(n for n, k in symbols if k == 1)
     print(f'pong usb: {archive} ({obj.stat().st_size} B object, {len(undefined)} kernel imports)')
 

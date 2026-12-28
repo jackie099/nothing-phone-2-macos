@@ -188,7 +188,14 @@ struct Domain {
            expect(smr(112),0x800000e0) && expect(route(112),Root);
   }
   bool identity(unsigned i) {
-    return (i==Usb || i==Root) && expect(bar(i),0x10000) && expect(attr(i),1) && expect(context(i),0);
+    if (i==Usb) { // a bypass, or the map of the whole memory that the port needs as a host: see installIdentity()
+      for (unsigned n=0; __atomic_load_n(&PongUsb::usbBankMoving,__ATOMIC_SEQ_CST); ++n) {
+        if (n==200) return block("USB context is changing");
+        IOSleep(1);
+      }
+      return expect(bar(i),PongUsb::usbBank.bar) && expect(attr(i),1) && expect(context(i),PongUsb::usbBank.control);
+    }
+    return i==Root && expect(bar(i),0x10000) && expect(attr(i),1) && expect(context(i),0);
   }
   bool covers(unsigned m, unsigned sid) {
     return !((m ^ sid) & 0xffff & ~((m >> 16) & 0x7fff));

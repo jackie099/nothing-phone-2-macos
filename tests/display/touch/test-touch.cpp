@@ -38,6 +38,7 @@ unsigned kdebug_enable;void kernel_debug(uint32_t,uintptr_t,uintptr_t,uintptr_t,
 [[maybe_unused]] static void pong_panel_dark_contact() {}
 namespace PongUsb {
 #include "TouchRecord.h"
+#include "UsbBank.h"
 }
 static void (*onSleep)();
 static unsigned timeLimit=1000000;

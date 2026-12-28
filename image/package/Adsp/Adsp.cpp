@@ -294,8 +294,11 @@ static void crash() {
 static void state(void *,QcomGlinkChannel *,int up) {
     if (!up) disconnected=true;
 }
+static void knock(){pong_ipcc_ring(PongIpccAdsp);}
+#include "UcsiLink.h"
 static void receive(void *,QcomGlinkChannel *,const uint8_t *p,uint32_t n) {
     query.receive(sample,p,n);
+    UcsiLink::receive(p,n);
 }
 static bool pump() {
     if (!smp()) return false;
@@ -316,7 +319,6 @@ static bool pump() {
     return qcom_glink_poll(&link)>=0 && !denied && !disconnected;
 }
 // One look of the worker at everything it serves, and the sleep after it. See PongBell.h: what is left for it later than this rings.
-static void knock(){pong_ipcc_ring(PongIpccAdsp);}
 struct Look {
     const unsigned seen=pong_ipcc_seen(PongIpccAdsp),before=link.rx_messages;
     void rest(unsigned poll,unsigned nap) const {
@@ -362,11 +364,12 @@ static bool connect() {
 // step at a time, including while WRITE_DONE drives the stream.
 static unsigned seq,field;
 static uint64_t nextBattery,batteryLimit;
+static Round batteryRound;
 static bool batteryTick(){
     if(!pmic->up || stop())return false;
     if(ms()<nextBattery)return true;
     if(!batteryLimit){
-        if(!field)sample={};
+        if(!field)batteryRound.begin(sample);
         query.prepare(field);batteryLimit=ms()+1500;
     }
     if(!query.answered && ms()<batteryLimit){
@@ -379,7 +382,9 @@ static bool batteryTick(){
     }
     batteryLimit=0;
     if(!query.answered && field<Temperature)return false;
-    if(++field<Count)return true;
+    if(field==Usb)batteryRound.known(sample);
+    do ++field; while(field<All && !batteryRound.asks(field));
+    if(field<All)return true;
     field=0;
     if (!sample.complete() || !smp() || stop() || !publishBattery(sample)) return false;
     char line[220],temp[20]="unavailable",input[48]="";
@@ -410,6 +415,7 @@ static bool monitor(){
     for(;;){
         const Look look;
         if(!pump()||!batteryTick())return false;
+        UcsiLink::service();
         if(seq){
             DbgLink::service(Audio::channel);
             Audio::Mic::online(true);
@@ -420,7 +426,7 @@ static bool monitor(){
         // Core Audio writes sound into a ring that nobody announces, so an open and running client keeps its 10 ms.
         const bool client=Audio::load(Endpoint::clients),playing=client && Audio::load(Endpoint::playing);
         const unsigned poll=Audio::Mic::hot()?2:batteryLimit || (!field && ms()>=nextBattery)?3:playing?10:client?40:100;
-        look.rest(poll,least(batteryNap(),Audio::Mic::waiting?2:playing || Audio::Mic::hot()?10:client?250:1000));
+        look.rest(UcsiLink::waiting()?least(poll,3):poll,least(UcsiLink::waiting()?2:batteryNap(),Audio::Mic::waiting?2:playing || Audio::Mic::hot()?10:client?250:1000));
     }
 }
 static void worker(void *,wait_result_t) {
@@ -431,6 +437,7 @@ static void worker(void *,wait_result_t) {
         pong_adsp_release_image();
         firmwareData=nullptr;
         if (ok && connect()) monitor();
+        UcsiLink::tell(false);
         Endpoint::offline();
         Audio::offline();
         bool stopped=stop();
