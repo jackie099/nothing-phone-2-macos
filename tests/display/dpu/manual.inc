@@ -30,6 +30,7 @@ static void manualTests(){
    for(int i=0;i<80;i++){
      assert(!pong_panel_begin_dcs());
      inDcs=true;go=true;
+     while(!i && !stats.dpuWait.get())std::this_thread::yield(); // the first flip surely has to wait
      std::this_thread::sleep_for(std::chrono::microseconds(60));
      inDcs=false;pong_panel_end_dcs(true,true);
      std::this_thread::yield();
