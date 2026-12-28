@@ -248,7 +248,7 @@ extern "C" {volatile uint32_t native_adreno_recover_trace[4];}
  * ring the CP ran at submit << 16 | switch in flight << 20 | restarts that replayed it << 24, [7] when it was last replayed (us, 0 never).
  * native_adreno_tl_count is the total. */
 /* diag=1, set by the service before any client attaches: the driver's diagnostics (the jobs' timeline, the CP stamps) run only then. */
-extern "C" {volatile uint32_t native_adreno_diag;}
+extern "C" {extern volatile uint32_t native_adreno_diag;}
 extern "C" {volatile uint64_t (*native_adreno_tl)[8]=nullptr;volatile uint32_t native_adreno_tl_cap=0;volatile uint32_t native_adreno_tl_count;}
 /* The stall handler's actions (the newest 32): [0] time (us), [1] fence, [2] event (1 write pointer given again and translations dropped, 3 bus drain,
  * 4 snapshot, 0 the stall ended) | timed-out waits << 8, [3] time the fence had been pending (us), [4] read and write pointer before | after << 32 for
@@ -553,8 +553,31 @@ IOReturn NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingC
     if(!vm || vm==vm_)return kIOReturnBadArgument;
     IOReturn status=waitAll(clock,timeout_us);
     if(status)return status;
+    /* Serialize against any in-flight CP preemption switch before touching CB0 TTBR0 so CPU TTBR0 writes
+     * never race the CP's SMMU_INFO restore. */
+    if(preemption() && preempt_.inFlight()) {
+        uint64_t (*const now_fn)(void *)=clock && clock->now_us?clock->now_us:(preempt_setup_.now?preempt_setup_.now:clock_now_);
+        void *const now_cookie=clock && clock->now_us?clock->cookie:(preempt_setup_.now?preempt_setup_.clock:clock_cookie_);
+        const uint64_t start=now_fn?now_fn(now_cookie):0;
+        for(uint32_t polls=0;preempt_.inFlight() && !preempt_dead_;++polls) {
+            driveSwitch(clock);
+            if(!preempt_.inFlight() || preempt_dead_)break;
+            if((now_fn && now_fn(now_cookie)-start>=timeout_us) || polls>=timeout_us)
+                return kIOReturnTimeout;
+            if(clock && clock->idle) {
+                if(clock->idle(clock->cookie))return kIOReturnTimeout;
+            } else {
+                IODelay(1);
+            }
+        }
+        if(preempt_.inFlight())return kIOReturnTimeout;
+    }
     bool used=table_vm_==vm;
-    for(unsigned i=0;i<ring_count_;++i)used=used || ring(i)->table()==vm->ttbr0();
+    for(unsigned i=0;i<ring_count_;++i) {
+        used=used || ring(i)->table()==vm->ttbr0();
+        uint64_t exec=0;
+        if(preemption() && ring(i)->executedTable(&exec)==kIOReturnSuccess && exec==vm->ttbr0())used=true;
+    }
     if(!used)return kIOReturnSuccess;
     /* The GPU is idle and every queued switch has run: the CPU puts the default table back. */
     status=write_table_?write_table_(table_cookie_,vm_->ttbr0()):kIOReturnNotReady;
@@ -562,7 +585,12 @@ IOReturn NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingC
     native_adreno_table_switches[1]=native_adreno_table_switches[1]+1;
     for(unsigned i=0;i<ring_count_;++i) {
         if(table_mode_==2)ring(i)->tableInstalled(vm_->ttbr0());
-        if(preemption() && ring(i)->resetExecutedTable(vm_->ttbr0()))return poison();
+        if(preemption()) {
+            if(ring(i)->resetExecutedTable(vm_->ttbr0()))return poison();
+            if(preempt_setup_.pages.smmu_cpu[i])
+                (void)NativeAdrenoPreempt::writeSmmuInfo(preempt_setup_.pages.smmu_cpu[i],
+                    vm_->ttbr0(),uint32_t(vm_->ttbr0()>>48),0);
+        }
     }
     table_vm_=vm_;return kIOReturnSuccess;
 }
@@ -613,11 +641,12 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
 {
     (void)clock;
     if(!preemption())return;
+    if(preempt_dead_)return;
     /* A switch the interrupt saw finish (or that finished while its handler could not take the lock) is taken first. */
     if(preempt_.inFlight()) {
         if(!completeSwitch()) {
             /* The CP never finished a switch: no more are tried (the restart in recover() brings the CP back). */
-            if(!preempt_dead_ && preempt_.timedOut(PreemptSwitchTimeoutUs)) {
+            if(preempt_.timedOut(PreemptSwitchTimeoutUs)) {
                 uint32_t progress[6]={};
                 (void)ring(0)->progressState(progress);
                 {
@@ -667,9 +696,11 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
     const Job *const high=pendingOn(0);
     for(unsigned i=0;i<ring_count_;++i) {
         if(i==loaded)continue;
+        /* When refcounted OOB is active (IFPC), return cleanly to Ring 0 once Ring 1 drains idle so OOB releases and IFPC resumes. */
+        const bool idle_return=(i==0 && loaded==1 && !pendingOn(1) && preempt_.hasOob());
         /* The oldest job waiting on `i` (one the ring's CP has not finished) and whether its buffers are clear of the running ring's. */
         const Job *const first=pendingOn(i);
-        if(!first)continue;
+        if(!first && !idle_return)continue;
         if(i!=0 && high) {
             const uint64_t since=first->submit_us>low_service_us_?first->submit_us:low_service_us_;
             if(!(now && since && now>since && now-since>preempt_aging_us_))continue;
@@ -678,6 +709,25 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
          * ring out (read pointer, info, errno); only the write pointer the CP resumes at is given again before every switch. */
         NativeAdrenoRing *const incoming=ring(i);
         if(!incoming || !preempt_setup_.pages.record_cpu[i] || !preempt_setup_.pages.smmu_cpu[i])continue;
+        /* Under IFPC (refcounted OOB installed), hold one OOB window BEFORE touching GX registers or Ring 0, and if Ring 0 was
+         * idle (GX may have collapsed and wiped volatile SQE pseudo-registers), re-seed Ring 0's CP_SET_PSEUDO_REG + CP_SET_AMBLE
+         * and wait for consumption before triggering 0 -> 1. */
+        if(preempt_.hasOob()) {
+            if(!preempt_.holdOob()) {
+                preempt_.noteSkipped();
+                markPreemptDead(1);
+                return;
+            }
+            if(loaded==0 && i==1 && !high) {
+                uint64_t (*const now_fn)(void *)=clock && clock->now_us?clock->now_us:(preempt_setup_.now?preempt_setup_.now:clock_now_);
+                void *const now_cookie=clock && clock->now_us?clock->cookie:(preempt_setup_.now?preempt_setup_.clock:clock_cookie_);
+                if(ring(0)->restorePreemptState(now_fn,now_cookie,PreemptSeedTimeoutUs)!=kIOReturnSuccess) {
+                    preempt_.noteSkipped();
+                    markPreemptDead(1);
+                    return;
+                }
+            }
+        }
         (void)incoming->writePreemptWptr(preempt_setup_.pages.record_cpu[i]);
         /* Restore the table at the saved CP position. Queued work may name a later VM. */
         uint64_t ttbr0=0;
@@ -694,7 +744,7 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
 /* The interrupt's side: a completed switch makes its ring the loaded one and gives that ring's write pointer. */
 bool NativeAdrenoSubmit::completeSwitch()
 {
-    if(!preemption() || !preempt_.inFlight())return false;
+    if(!preemption() || preempt_dead_ || !preempt_.inFlight())return false;
     if(!preempt_.complete())return false;
     NativeAdrenoRing *const now=ring(preempt_.loaded());
     for(unsigned i=0;i<ring_count_;++i)ring(i)->setCurrent(false);
@@ -846,7 +896,13 @@ IOReturn NativeAdrenoSubmit::setPreemption(NativeAdrenoRing *high,NativeAdrenoRi
 {
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(outstanding())return kIOReturnBusy;
-    if(!on) {preempt_on_=false;__atomic_store_n(&ring_count_,1u,__ATOMIC_RELEASE);rings_[1]=nullptr;preempt_nudges_=0;return kIOReturnSuccess;}
+    if(!on) {
+        if(preempt_.attached()) {
+            if(preempt_.inFlight())return kIOReturnBusy;
+            (void)preempt_.detach();
+        }
+        preempt_on_=false;__atomic_store_n(&ring_count_,1u,__ATOMIC_RELEASE);rings_[1]=nullptr;preempt_nudges_=0;return kIOReturnSuccess;
+    }
     if(!high || !low || high==low)return kIOReturnBadArgument;
     if(!high->preemption() || !low->preemption())return kIOReturnBadArgument;
     for(unsigned i=0;i<NativeAdrenoPreemptRingCount;++i)
@@ -931,8 +987,10 @@ IOReturn NativeAdrenoSubmit::release(Job &job,bool acquire_imports)
 }
 IOReturn NativeAdrenoSubmit::detach()
 {
-    if(poisoned_ || outstanding())return kIOReturnBusy;
+    if(poisoned_ || outstanding() || (preempt_.attached() && preempt_.inFlight()))return kIOReturnBusy;
     if(!attached_)return kIOReturnNotReady;
+    if(preempt_.attached())(void)preempt_.detach();
+    preempt_on_=false;__atomic_store_n(&ring_count_,1u,__ATOMIC_RELEASE);rings_[1]=nullptr;
     resetDisplayProgress();
     resetSurfaceGenTable();
     global_imports_.release();
@@ -1540,6 +1598,7 @@ IOReturn NativeAdrenoSubmit::wait(uint32_t fence,const NativeAdrenoRingClock *cl
     if(status)return status;
     ++stats_.completed;
     checkDisplayWatch(false);
+    if(preemption() && preempt_.hasOob())driveSwitch(clock);
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoSubmit::waitAll(const NativeAdrenoRingClock *clock,uint32_t timeout_us)
@@ -1835,7 +1894,7 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
     /* The newest submission of either ring: each ring's fence numbers rise, so the later of the two is the device's newest. */
     const uint32_t last0=ring(0)->lastSubmitted(),last1=preemption()?ring(1)->lastSubmitted():0;
     const uint32_t last=(int32_t)(last1-last0)>0?last1:last0;
-    if(!last)return kIOReturnSuccess;
+    if(!last && !preempt_.inFlight())return kIOReturnSuccess;
     /* A job on a ring that the CP cannot reach: switching was given up (dead), or a second-ring job has waited so long that the
      * switch is not coming. The first ring's progress hides this from the check below, so it is judged on its own. */
     if(preemption()) {
@@ -1850,17 +1909,20 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
         const bool reachable=!preempt_.inFlight() && !pendingOn(0);
         /* The same holds for a first-ring job once switching is given up with the CP left on the second ring (a switch back that
          * the CP never finished): the job waits for a CP that will not come, and is not to blame for it. */
-        for(auto &job:jobs_)if(job.active && !job.retiring && job.ring!=preempt_.loaded() && (job.ring==1 || preempt_dead_)) {
+        const Job *stranded=nullptr;
+        for(const auto &job:jobs_)if(job.active && !job.retiring && job.ring!=preempt_.loaded() && (job.ring==1 || preempt_dead_)) {
             const bool aged=job.ring==1 && reachable && now && job.submit_us && now-job.submit_us>PreemptStrandedUs;
-            if(preempt_dead_ || aged) {
-                /* Keep the stranded ring's state before recovery rewrites its pointers. */
-                native_adreno_stall_hang=0;
-                snapshot(job.fence,fence_issued_,now,0,ring(job.ring));
-                markPreemptDead(preempt_dead_?dead_reason_:3);
-                stranded_=true;*hung=true;++stats_.hangs;
-                native_adreno_stall_hang=(uint32_t)stats_.hangs;
-                return kIOReturnSuccess;
-            }
+            if(preempt_dead_ || aged) {stranded=&job;break;}
+        }
+        /* An idle return can time out after the last job retired. Only a CP restart
+         * can disarm a dead switch and make it safe to tear down the VM. */
+        if(stranded || (preempt_dead_ && preempt_.inFlight())) {
+            native_adreno_stall_hang=0;
+            snapshot(stranded?stranded->fence:last,fence_issued_,now,0,ring(stranded?stranded->ring:preempt_.loaded()));
+            if(!preempt_dead_)markPreemptDead(3);
+            stranded_=true;*hung=true;++stats_.hangs;
+            native_adreno_stall_hang=(uint32_t)stats_.hangs;
+            return kIOReturnSuccess;
         }
     }
     NativeAdrenoRing *const r=ringOfFence(last)?ringOfFence(last):ring(0);
@@ -1972,7 +2034,18 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
         Job *job=find(next);
         NativeAdrenoVm *vm=job && job->vm?job->vm:vm_;
         const bool run=job && !vm->unusable() && job->word_count;
-        status=useVm(vm,clock);
+        if (table_mode_ == 1 && vm != table_vm_) {
+            /* All replay runs on ring 0. The job list still holds fences not yet reissued,
+             * so prove the hardware ring idle before writing the client's TTBR0. */
+            status = ring(0)->idle(clock, 2000000);
+            if (!status) status = write_table_(table_cookie_, vm->ttbr0());
+            if (!status) {
+                table_vm_ = vm;
+                native_adreno_table_switches[1] = native_adreno_table_switches[1] + 1;
+            }
+        } else {
+            status = useVm(vm, clock);
+        }
         if(status) {native_adreno_recover_trace[0]=5;native_adreno_recover_trace[1]=uint32_t(status);return poison();}
         ring(0)->useContext(job?job->context:0);
         uint32_t value=0;
@@ -1994,6 +2067,8 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
 }
 
 void NativeAdrenoSubmit::markPreemptDead(uint32_t reason) {
+    (void)preempt_.releaseKeepalive();
+    preempt_.releaseOob();
     if(!preempt_dead_) {preempt_dead_=true;dead_reason_=reason;__atomic_fetch_add(&recovery_epoch_,1u,__ATOMIC_RELEASE);bumpSurfaceGenOverflow();checkDisplayWatch(true);}
 }
 
