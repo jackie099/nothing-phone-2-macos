@@ -19,11 +19,11 @@ export FIRMWARE=${SLPI:-$beside/notes/opus-sensors/private/fw}; clips=${CLIPS:-$
 work=$(mktemp -d "${TMPDIR:-/tmp}/pong-media.XXXXXX"); trap 'rm -rf "$work"' EXIT
 export ASAN_OPTIONS=${ASAN_OPTIONS:-}
 
-number=0; jobs=0; names=(); bad=0
-# check NAME COMMAND...: runs it next to at most three others. done_with_these: waits, and says how each went, in order.
+number=0; most=4; names=(); bad=0
+# check NAME COMMAND...: runs it next to at most three others, with most=1 alone. done_with_these: waits, and says how each went, in order.
 check() {
   local n=$number; names[n]=$1; shift; number=$((number+1))
-  while (( $(jobs -rp | wc -l) >= 4 )); do sleep .1; done
+  while (( $(jobs -rp | wc -l) >= most )); do sleep .1; done
   { if "$@" >"$work/log.$n" 2>&1; then echo 0; else echo 1; fi >"$work/end.$n"; } &
 }
 done_with_these() {
@@ -231,12 +231,14 @@ usb_wrong() {           # name, scenario, mistake for perl
 usb() {
   must usb_build usb-slow 3000 5000 && must usb_build usb-real 50 1000 && must usb_build usb-gaps 3000 5000 "$usb_gaps" || return; local s
   ! cmp -s <(cat "$work"/usb-gaps/*.inc) <(cat "$work"/usb-slow/*.inc) || { echo "FAILED  usb: the gaps do not apply"; bad=1; return; }
+  most=1                                                # these allow no interrupt to be 3 ms late, also not on the Mac
   for s in log out in; do check "USB, every ring counts, $s" limit 60 "$work/usb-slow/usb" $s 5; done
   for s in log out in good; do check "USB, slow looks, $s" limit 60 "$work/usb-gaps/usb" $s 5; done
+  check "USB, traffic" limit 60 "$work/usb-slow/usb" good 6
+  while (( $(jobs -rp | wc -l) )); do sleep .1; done; most=4
   check "USB, frames without a second look" usb_wrong frames out 's/if \(!length && pong_usbirq_want_frames\(\)\)\n.*\n/if (!length) (void)pong_usbirq_want_frames();\n/'
   check "USB, network without a second look" usb_wrong net in 's/\(delay\(20\), true\) && front\(net.rx, len\)/false/'
   check "USB, log asked for after the look" usb_wrong log log 's/  if \(pong_usbirq_sleeps\(\)\) pong_ramlog_want\(\);\n//; s/if \(first == ringWritten\) return;/if (first == ringWritten) { IODelay(20); if (pong_usbirq_sleeps()) pong_ramlog_want(); return; }/'
-  check "USB, traffic" limit 60 "$work/usb-slow/usb" good 6
   for s in dead dies flaky stuck hollow toggle off halt; do check "USB, $s" limit 60 "$work/usb-real/usb" $s 6; done; done_with_these
 }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
