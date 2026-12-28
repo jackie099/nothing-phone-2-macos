@@ -1,5 +1,5 @@
 """buildhost: the track merge8p from the loop workspace merge8src (a finished build of merge7p with everything our images have) and the storage
-files beside this script. Run by build.py. The track that was there before stays until the new chain has passed: see generations()."""
+files beside this script (names.json has the three names, others for another UniXNU). Run by build.py. The track that was there before stays until the new chain has passed: see generations()."""
 import fcntl
 import hashlib
 import json
@@ -18,7 +18,8 @@ import checks  # noqa: E402
 import fastkernel  # noqa: E402
 
 BASE = Path.home() / 'pong-uefi-work'
-OLD, NEW, SRC = 'merge7p', 'merge8p', 'merge8src'
+NAMES = HERE / 'names.json'
+OLD, NEW, SRC = json.loads(NAMES.read_text()) if NAMES.exists() else ('merge7p', 'merge8p', 'merge8src')
 WS = BASE / 'loop/ws' / SRC / 'pong-uefi-work'
 REL = 'pong/macos-27.3-26C5035r/pong_macos'
 OUTPUT = f'out-{OLD}/{REL}'
@@ -98,6 +99,9 @@ def verify_base():
     assert not [n for n in result['changed'] if n.startswith('package/Ufs/')]
     wrong = unlike(WS / f'track-{OLD}/board-pmos', json.loads((HERE / 'board.json').read_text()))
     assert not wrong, f'the base was built with other files than image/ has: {wrong}'
+    # A whole kernel file in image/xnu undoes whatever a newer UniXNU changes in that file. So each is tied to the file that it was made from.
+    wrong = unlike(BASE / OUTPUT / 'tree/.cache/xnu-work', rows(HERE / 'xnu.sha256'))
+    assert not wrong, f'UniXNU or our patches changed kernel files that image/xnu replaces as a whole; make those again from the new ones: {wrong}'
     say(f'base {folder.name}: {result["checks"]} checks, {len(result["changed"])} changes')
     return result, folder
 
@@ -165,7 +169,7 @@ def texts():
     """Names, then the scripts that say something new (checks.py)."""
     for path in sorted(p for p in SCRIPTS.iterdir() if p.suffix in ('.py', '.sh')):
         path.write_text(path.read_text().replace(OLD, NEW))
-    for name, edit in (('check-pmos.py', checks.pmos), ('check-dev5.py', checks.dev5), ('compare.py', lambda s: checks.compare(s, PRODUCTS))):
+    for name, edit in (('check-pmos.py', checks.pmos), ('check-dev5.py', checks.dev5), ('compare.py', lambda s: checks.compare(s, PRODUCTS, OLD))):
         (SCRIPTS / name).write_text(edit((SCRIPTS / name).read_text()))
     layouts = [json.loads((BASE / f'track-{t}/layout.json').read_text()) for t in (OLD, NEW)]
     (TRACK / 'test-boot.py').write_text(checks.boot((TRACK / 'test-boot.py').read_text(), *layouts))

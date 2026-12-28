@@ -98,10 +98,35 @@ def same_board(folder):
     expect('an older and a missing file', unlike(folder, wanted), ['package/Gpu/PongCameraPart.h', 'package/PongMode.h'])
 
 
-def fitting():
+def upstreams(folder):
+    """Every UniXNU that build.py knows: what is in build/COMMIT still fits image/, and a file that it drops may not have changed unseen."""
+    tool = runpy.run_path(str(PORT / 'build.py'))
+    names, whole = tool['main'].__globals__, lambda image: {f.relative_to(image / 'xnu').as_posix() for f in (image / 'xnu').rglob('*') if f.is_file() and f.name != '.DS_Store'}
+    for commit, base in tool['BASES'].items():
+        here, image = PORT / base['folder'], PORT / 'image'
+        if (here / 'image.patch').exists():
+            image = folder / commit
+            tool['assemble'](here, image)
+            expect(f'{commit}: dropped files', [n for n in tool['listed'](here / 'removed') if (image / n).exists()], [])
+            fitting(image)
+        names.update(IMAGE=image, BASE=base)
+        expect(f'{commit}: the series of patches, which the kit refuses', 'patches/xnu-12377/series' in tool['sources'](), False)
+        expect(f'{commit}: whole kernel files, tied to what they were made from', set(tool['listed'](here / 'xnu.sha256')), whole(image))
+        if image != PORT / 'image':
+            old = folder / 'image'
+            shutil.copytree(PORT / 'image', old)
+            dropped = old / [*tool['listed'](here / 'removed')][0]
+            dropped.write_text(dropped.read_text() + '\n')
+            names.update(IMAGE=old)
+            refused(f'{commit}: a dropped file that has changed', tool['assemble'], here, folder / 'no')
+            shutil.rmtree(old)
+            names.update(IMAGE=PORT / 'image')
+
+
+def fitting(image=PORT / 'image'):
     """The gate as image/ has it still takes the changes for the plain kernel section; another firmware than the tested one is refused."""
     fast = runpy.run_path(str(PORT / 'build/fastkernel.py'), run_name='fastkernel')
-    gate = (PORT / 'image/scripts/verify-pong-root-image.py').read_text()
+    gate = (image / 'scripts/verify-pong-root-image.py').read_text()
     own = {k: '1' for k in fast['SWITCHES']}
     text = fast['gate'](gate, 'f' * 64, own)
     compile(text, 'gate', 'exec')
@@ -125,7 +150,7 @@ def last_base(folder):
     class Answer:
         returncode = 1  # no other build is running
     tool.update(HERE=folder, sources=lambda: {'package/x': folder / 'x'}, build_base=lambda loop, items: built.append(items) or 'merge8src-1',
-                build_track=lambda ssh, base: built.append(base) or 0, runpy=type('', (), dict(run_path=staticmethod(lambda *a, **k: dict(SSH=['no', 'host'], KIT='kit')))),
+                build_track=lambda ssh, base: built.append(base) or 0, pong_loop=lambda: dict(SSH=['no', 'host'], KIT='kit'),
                 subprocess=type('', (), dict(run=staticmethod(lambda *a, **k: Answer), DEVNULL=None)))
 
     def run(*words):
@@ -154,6 +179,8 @@ with tempfile.TemporaryDirectory() as t:
     last_base(Path(t))
 with tempfile.TemporaryDirectory() as t:
     same_board(Path(t) / 'board')
+with tempfile.TemporaryDirectory() as t:
+    upstreams(Path(t))
 request()
 lines()
 meaning()

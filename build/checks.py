@@ -1,4 +1,5 @@
 """What merge8p's own scripts say differently from merge7p's. Texts in, texts out; every replacement must fit exactly once."""
+import re
 
 
 def swap(text, *pairs):
@@ -162,16 +163,27 @@ print('PASS linked query, queryOK and its no, three denials, two validators, ord
 '''
 
 
-def compare(text, products):
-    """compare.py against the finished merge7p run. `products`: linked archives that may and must differ from it."""
-    return swap(text,
-                ("rows(t/'parent'/f.name,'dpu5')", "rows(t/'parent'/f.name,'merge7p')"),
-                (text[text.index('KERNEL={'):text.index('}', text.index('KERNEL={')) + 1], 'KERNEL={' + ','.join(map(repr, products)) + '}'),
-                ("# dpu5's own HID build, copied when this track was made: main keeps working in track-dpu5.", "# merge7p's own HID build, copied when this track was made."),
-                ("for base,rep in [('dpu5',a)", "for base,rep in [('merge7p',a)"),
-                ("if base=='dpu5' else", "if base=='merge7p' else"),
-                ("(old/'pong-hid'/obj).read_bytes()!=(new/'pong-hid'/obj).read_bytes()", "(old/'pong-hid'/obj).read_bytes()==(new/'pong-hid'/obj).read_bytes()"),
-                ('both button objects differ from dpu5 (display sleep chord)', 'both button objects identical to merge7p'))
+def compare(text, products, old='merge7p'):
+    """compare.py against the finished run of `old`. `products`: linked archives that may and must differ from it."""
+    before, = re.findall(r"rows\(t/'parent'/f\.name,'(\w+)'\)", text)  # what `old` itself was compared with
+    kernel = text[text.index('KERNEL={'):text.index('}', text.index('KERNEL={')) + 1]
+    buttons = "(old/'pong-hid'/obj).read_bytes()%s(new/'pong-hid'/obj).read_bytes()"
+    note, = re.findall(r"# .* own HID build, copied when this track was made.*", text)
+    said, = re.findall(r"both button objects [^']*", text)
+    text = swap(text,
+                (f"rows(t/'parent'/f.name,'{before}')", f"rows(t/'parent'/f.name,'{old}')"),
+                (kernel, 'KERNEL={' + ','.join(map(repr, products)) + '}'),
+                (note, f"# {old}'s own HID build, copied when this track was made."),
+                (f"for base,rep in [('{before}',a)", f"for base,rep in [('{old}',a)"),
+                (f"if base=='{before}' else", f"if base=='{old}' else"),
+                (said, f'both button objects identical to {old}'))
+    if text.count(buttons % '!='):
+        text = swap(text, (buttons % '!=', buttons % '=='))
+    if 'a.keys()-b.keys()==' in text:  # the start of another UniXNU: one patch less, and no other start-up programs
+        line, = re.findall(r'^    assert a\.keys\(\)-b\.keys\(\)==.*$', text, re.M)
+        text = swap(text, (line, '    assert a.keys()<=b.keys()'), ("list(diff)==['owner-trust.bundle']", "list(diff)==['boot-shims.bin','owner-trust.bundle']"))
+    assert buttons % '==' in text and "list(diff)==['boot-shims.bin','owner-trust.bundle']" in text and 'assert a.keys()<=b.keys()\n' in text
+    return text
 
 
 def addon_size(layout):

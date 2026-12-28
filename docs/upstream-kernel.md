@@ -4,7 +4,7 @@ State of 2026-12-29. Read in the code, not in descriptions. Nothing in the colum
 
 | Short name | Repository | Commit |
 |---|---|---|
-| base | UniXNU/UniXNU, what this kernel is built from (cannot be changed from `image/`) | 185d7ba, 2026-12-19 |
+| base | UniXNU/UniXNU, what this kernel is built from; 45d3308 is ready beside it, see "The next base" | 185d7ba, 2026-12-19 |
 | U | UniXNU/UniXNU | 45d3308, 2026-12-28 |
 | A | UniXNU/Adreno740 | 9bf9160 |
 | CPU | UniXNU/ArmCpu | eac4e92 (we build 1e2da726) |
@@ -80,12 +80,45 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | `PongCoreOff.c`, `package/Smp` | CPU #14, #15, #18: PSCI idle, 64 interrupt slots, defaults | keep: CPU #14 needs kernel hooks of S. #16 is with uni-display |
 | Power key, panel sleep | C `macos-physical-buttons-start`, `PongPower` | keep, compared in outline only |
 
-## The next base
+## The next base: 45d3308
 
-Moving the base from 185d7ba to 45d3308 is the largest "take theirs" that is left. It has to be done on the build host. It removes
-`ubc_subr.c`, the change in `GearImage.h`, pong-dyld-flags-commpage and the three fixes in pong-root.patch, and brings `jetsam-thread-wake-guard`,
-`prelinked-corecrypto-start`, `shared-region-size`, `macos-addon-sbin`, `macos-materialize-library-apple` and the prelink roots of 11f8d60.
-Whole files in `image/xnu` silently undo what a newer UniXNU changes in them: look at each of the 14 again then.
+`./build.py --upstream 45d3308` builds the same image on UniXNU of 28 December, beside the present one: names of its own on the build host (base45d, src45d,
+desk45d) in the folder `~/pong-uefi-work/unibase-home/pong-uefi-work`. Nothing of merge7p and merge8p is written there. The default stays 185d7ba until the phone has
+run the new one.
+
+| In `build/45d3308` | |
+|---|---|
+| `image.patch`, `removed` | what is different in `image/`. Both must fit exactly, else build.py and `tests/run.sh system` refuse |
+| `unixnu.patch` | our changes to UniXNU's own scripts for the Linux build host |
+| `start.py`, `start.patch` | make the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain` |
+| `base.sha256` | the files of base45d (its `scripts/board-pmos.sha256`), as `build/base.sha256` for merge7p. `pong-nmetal.patch` has the digest of ours, so that it is not sent: the kit writes the driver's sizes into its own |
+| `xnu.sha256` (also `build/xnu.sha256`) | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
+
+To switch: apply `image.patch` to `image/`, delete the files in `removed`, drop both, make 45d3308 the default in build.py and give check.py the new names.
+Host tests on the assembled image: `build.py --upstream 45d3308 --image DIR/image`, with a copy of `tests/` in DIR.
+
+### What UniXNU did in these nine days
+
+| Commits | For us |
+|---|---|
+| a722990 time base in corrected pages | replaces our `ubc_subr.c`: byte for byte the same after our patches |
+| 2f32611, c0748a3, efe5ea3 `__NATIVE_RODATA` | replaces our `GearImage.h`: read-only data that does not fit the hole of the kernel collection gets a segment of its own, not writable |
+| ffab0a3 swapped pages first | replaces our copy in pong-root.patch |
+| 4a9aab7 eight kernel patches | the root vnode replaces ours; new: jetsam wakes a thread only when it is there, corecrypto starts from the collection, memory statistics for the host, wired memory. `kqueue-wl-discover-only` replaces ours but for one condition (below) |
+| e1a0c0b | the page that cannot be decrypted replaces ours; new: size of the shared region. **Not taken:** `csops-entitlements-teamid`, it loosens a protection |
+| 6ee8c56 | new: `/Library/Apple` becomes a real folder on Data, once, before launchd (boot argument `materialize-library-apple=0` leaves it) |
+| 44ed3bf | new: System and Data are one volume group with file numbers that do not collide. Its PowerLog job is not in our image |
+| 11f8d60 | new: Apple's smbfs, Compression and triggers are in the kernel, so SMB shares can be mounted |
+| 2521bdf Touch ID | only the folder `/usr/libexec` in `macos-addon-sbin`; the daemon is not in our image |
+| 8ae7372 ArmCpu 3c8744f | #16 (an interrupt that never ends) replaces ours; #15 off here: interrupts between cores through SPIs 1004 and up, `armcpu-spi-ipi=1` turns it on |
+| 24d4779 ArmDTPlatform, 6a8a363, 0531d41 | come along: power of USB hosts, device hooks, nodes of a board. Our device tree is the same byte for byte |
+| 0c125dc, 05f072f, afbbc2c, 45d3308 GopFramebuffer | **not taken**, stays at 8bb92fc: 4000 lines for several layers that our PongVsync, PongScale and PongSnap patches do not fit |
+| NativeMetal, Adreno740, AppleKeyStoreState | ours are repositories of their own, NativeMetal 19d7e70 and Adreno740 9bf9160 are in already |
+| 3f02e34, 68ce043, f56bff4, 484b8a6, 07ff703, fd2836f | jobs of macOS itself, not in our image; see "Open decisions" |
+| 378599e Ath12k, 1c3b641, 5533147, 5bb9d48 music, 988d8af, d87c345, deffe51, ccd2dc1, 191a210, f897a13, ef97191, fed8ee0, "device records" | nothing for this phone |
+
+What stays ours in `kern_event.c`, one condition: UniXNU makes the thread that `dispatch_sync` names the tentative owner of the work loop. It holds an inner
+queue and not the loop, and an owner stops the workers; `tests/system/workloop.c` shows calls that then wait for ever. We accept the question and note no owner.
 
 ## Open decisions
 

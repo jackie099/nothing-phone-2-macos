@@ -41,8 +41,8 @@ def run(command, **kwargs):
 
 
 class Desktop:
-    def __init__(self, host, root, container_root):
-        self.host, self.root, self.container_root = host, root.rstrip('/'), container_root.rstrip('/')
+    def __init__(self, host, root, container_root, track):
+        self.host, self.root, self.container_root, self.track = host, root.rstrip('/'), container_root.rstrip('/'), track
         self.ssh = ['perl', '-e', 'alarm 240; exec @ARGV', 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host]
 
     def sh(self, script):
@@ -106,15 +106,16 @@ def mirror_inputs(desktop, mirror, request, skip, image):
     inner = '{ ' + '; '.join(finds) + "; } | sed 's|^/||' | sort -u | tr '\\n' '\\0' | tar --null -C / -chf - -T -"
     # Mount only the touch CLI, output and board. Paths in the request are container paths.
     assert all(os.path.normpath(p).startswith('/work/UniXNU/out-root/') for p in header_dirs)
-    script = (f'cd {desktop.root} && timeout 180 docker run --pull=never --rm --network none --name unixnu-pong-merge8p -u 1000:1000 '
-              '-v "$PWD/UniXNU-merge8p:/work/UniXNU:ro" -v "$PWD/out-merge8p:/work/UniXNU/out-root:ro" '
-              '-v "$PWD/track-merge8p/board-pmos:/work/UniXNU-pong-root:ro" '
-              f'{image} sh -c {shlex.quote(inner)} >out-merge8p/merge8p-headers.tar')
+    headers = f'out-{desktop.track}/{desktop.track}-headers.tar'
+    script = (f'cd {desktop.root} && timeout 180 docker run --pull=never --rm --network none --name unixnu-pong-{desktop.track} -u 1000:1000 '
+              f'-v "$PWD/UniXNU-{desktop.track}:/work/UniXNU:ro" -v "$PWD/out-{desktop.track}:/work/UniXNU/out-root:ro" '
+              f'-v "$PWD/track-{desktop.track}/board-pmos:/work/UniXNU-pong-root:ro" '
+              f'{image} sh -c {shlex.quote(inner)} >{headers}')
     mirror.mkdir(parents=True, exist_ok=True)
     header_tar = Path(__file__).parent/'headers.tar'
     with header_tar.open('wb') as out:
-        subprocess.run(desktop.ssh + [script+' && cat out-merge8p/merge8p-headers.tar'], stdout=out,check=True)
-    digest=desktop.sh(f'cd {desktop.root} && md5sum out-merge8p/merge8p-headers.tar').split()[0]
+        subprocess.run(desktop.ssh + [script+f' && cat {headers}'], stdout=out,check=True)
+    digest=desktop.sh(f'cd {desktop.root} && md5sum {headers}').split()[0]
     assert digest==hashlib.md5(header_tar.read_bytes()).hexdigest()
     print('Header tar md5',digest)
     subprocess.run(['tar','xf',str(header_tar),'-C',str(mirror)],check=True)
@@ -125,15 +126,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--host', default='buildhost')
     parser.add_argument('--host-root', default='/home/you/pong-uefi-work', help='the desktop directory mounted at /work')
+    parser.add_argument('--track', default='merge8p')
     parser.add_argument('--container-root', default='/work')
     parser.add_argument('--image', default='unixnu-xnu-toolchain:5', help='toolchain image on the desktop (for /work paths)')
     parser.add_argument('--mirror', type=Path, default=Path(__file__).resolve().parent / 'mirror')
     parser.add_argument('--only', action='append', help='source stem(s) to relay (default: every request)')
     parser.add_argument('--list', action='store_true', help='only list the pending requests')
     args = parser.parse_args()
-    desktop = Desktop(args.host, args.host_root, args.container_root)
+    desktop = Desktop(args.host, args.host_root, args.container_root, args.track)
     mirror = args.mirror.resolve()
-    found = desktop.sh(f"find {shlex.quote(args.host_root)}/out-merge8p/pong/macos-27.3-26C5035r/pong_macos/tree/build/sdk-relay/requests -name 'Pong*-*.json' 2>/dev/null || true").split()
+    found = desktop.sh(f"find {shlex.quote(args.host_root)}/out-{args.track}/pong/macos-27.3-26C5035r/pong_macos/tree/build/sdk-relay/requests -name 'Pong*-*.json' 2>/dev/null || true").split()
     if args.only:
         found = [path for path in found if Path(path).stem.rsplit('-', 1)[0] in args.only]
     if not found:

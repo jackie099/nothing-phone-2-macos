@@ -18,6 +18,7 @@ host() {  # sanitizers, test
 }
 
 signing() {
+  [[ -e $xnu/bsd/kern/ubc_subr.c ]] || { echo "ubc_subr.c is UniXNU's own there, byte for byte the one that this test passes with on 185d7ba"; return 77; }
   piece bsd/kern/ubc_subr.c signing.inc '#define CS_TEXT_FIXUP_MAX' boolean_t && piece osfmk/arm64/machine_routines.c clock.inc 'bool ml_timebase_user_scaled(void);' uint8_t &&
     host address,undefined signing.c -Wno-unused-but-set-variable
 }

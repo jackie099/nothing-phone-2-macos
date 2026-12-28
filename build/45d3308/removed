@@ -1,0 +1,3 @@
+7408b3cf31f0b26be77e5394c535bf83e250e413e33a667d95ce6efb251c6274  patches/xnu-12377/pong-dyld-flags-commpage.patch
+8b19918e02fcdc319d3bc272f84018ec9ac4327069e3505bb841243ac9d164ca  xnu/bsd/kern/ubc_subr.c
+62cfa207209f73eda4f81499547e961895f05fab51939e6b58ade4c473720fe1  xnu/pexpert/pexpert/GearImage.h
