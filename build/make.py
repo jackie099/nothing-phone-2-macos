@@ -25,7 +25,8 @@ OUTPUT = f'out-{OLD}/{REL}'
 TRACK, SCRIPTS, BOARD = BASE / f'track-{NEW}', BASE / f'track-{NEW}/scripts', BASE / f'track-{NEW}/board-pmos'
 PARTS = [f'track-{NEW}', f'out-{NEW}', f'UniXNU-{NEW}', f'pong-volatile-{NEW}', f'pong-root-chain-{NEW}.sh']
 # These differ from merge7p (GPU, USB, Ethernet, Wi-Fi and display sources); HID, config, policies and fixtures must not.
-PRODUCTS = ['kernel.macho', 'libPongGpu.a', 'libPongUsb.a', 'libPongEthernet.a', 'libPongWifi.a', 'libNativeLegacyDisplay.late.a', 'build-report.json']
+PRODUCTS = ['kernel.macho', 'libPongGpu.a', 'libPongUsb.a', 'libPongEthernet.a', 'libPongWifi.a', 'libNativeLegacyDisplay.late.a', 'build-report.json',
+            'checked.json']  # only the digest of PongDigitizer.cpp, two comments differ: compare.py proves the rest, and libPongHid.a must stay the same
 T0 = time.monotonic()
 
 
