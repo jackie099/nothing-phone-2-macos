@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Included by PongIrisCore.c. Streams for programs, up to four at a time, on a firmware that stays up between them. PongVtHost.c is
+// Included by PongIrisCore.c. Streams for programs, up to four at a time, on a firmware that stays up between them. PongVtHost.cpp is
 // the user, PongIrisCheck.h the test without it. Everything runs on one thread. What goes wrong in a stream ends that stream; what
 // goes wrong in the block, its firmware or its route sets c->bad and ends all of them.
 // Two differences from operation 9: pictures leave in the order in which they were fed (a program may wait for each one before it
@@ -289,9 +289,9 @@ static void stream_buffers(struct iris_state *c,struct stream *s)
 
 // ---- The end of what was fed. In the order of decoding nothing is held back, so programs' streams do without it (PongVtHost.cpp) ----
 // After a drain Linux tells both sides to RESUME. This firmware then begins without the references that it had, but keeps the buffers
-// that they are in (DPB): with six of them and three references the next round stands still at its fourth picture (op 10 on the phone,
-// 2026-12-22). They all come back when both sides are stopped, first the units' one; so that is done, and new ones go in. It is
-// what a flush does on Linux, where this phone lost them in the same way (notes/pmos-setup.md, FFmpeg patch 5).
+// that they are in (DPB): with six of them and three references the next round stands still at its fourth picture (seen on the
+// phone). They all come back when both sides are stopped, first the units' one; so that is done, and new ones go in. It is what a
+// flush does on Linux, where this phone lost them in the same way.
 static bool stream_again(struct stream *s)
 {
     struct qcom_iris_session *q=&s->session;

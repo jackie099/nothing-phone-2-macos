@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Between two threads. Only the ADSP worker (Adsp.cpp) may use the link to the DSP. The microphone's thread leaves one request at a
 // time here and the worker sends it, brings the answer back, and keeps the empty sound buffers going out. Plain C, no kernel calls,
-// tested in test/ against a model of the DSP.
+// tested in tests/media/mic against a model of the DSP.
 #pragma once
 #include "ShengGpr.h"
 #include "ShengAudioReach.h"

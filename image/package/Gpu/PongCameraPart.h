@@ -134,7 +134,7 @@ static uint32_t pin_reg(const struct cam_state *c,unsigned i)
 }
 
 // ---- Rails. Exact stock setpoints, and the same in Linux. ----
-// ldoi3 has to be 2904: under Linux a vote of 2912 mV reset this phone (notes/pmos-setup.md, "r31 reset the phone").
+// ldoi3 has to be 2904: under Linux a vote of 2912 mV reset this phone.
 // ldoi5: 1780 and not the regulator's own first value of 1856, see the table above.
 enum {RailCore, RailAnalog, RailIo, RailCustom, RailFocus};
 static unsigned rails(const struct cam_state *c) {return is_main(c) ? RailCount : RailIo+1;}      // the last two are the main camera's alone

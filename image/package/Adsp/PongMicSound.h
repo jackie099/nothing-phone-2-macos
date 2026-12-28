@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // What happens to 10 ms of microphone sound once the DSP has returned it: it is measured, or it goes to Core Audio, or it is dropped.
-// Plain C, no kernel calls, so that test/ runs exactly this file. Only the thread of the ADSP link calls mic_sound_put().
+// Plain C, no kernel calls, so that tests/media/mic runs exactly this file. Only the thread of the ADSP link calls mic_sound_put().
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

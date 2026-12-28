@@ -125,7 +125,7 @@ static bool versions(struct cam_state *c)
     p->csid_version=rd(c,CamCsid,CsidVersion);
     p->ife_version=rd(c,CamIfe,IfeVersion);
     if (c->bad) return false;
-    // The lite receiver counts for itself: 3.0.0 on this chip (measured 2026-12-22). No source names it; 6.8.0 is the full receiver.
+    // The lite receiver counts for itself: 3.0.0 on this chip (measured). No source names it; 6.8.0 is the full receiver.
     if (p->csid_version!=0x30000000) return stop(c,"not the receiver we know",CamCsid,CsidVersion,p->csid_version,0x30000000);
     if (!p->ife_version || p->ife_version==~0u) return stop(c,"write engine does not answer",CamIfe,IfeVersion,p->ife_version,0);
     return true;

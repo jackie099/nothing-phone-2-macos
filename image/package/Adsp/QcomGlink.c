@@ -238,8 +238,6 @@ static int handle_data(QcomGlink *g, uint16_t cmd, uint32_t rcid, uint32_t liid,
     return 1;
 }
 
-/* One message at the FIFO tail: 1 handled, 0 incomplete (wait for more), negative on a broken stream. */
-
 /* Adds name to the list of opens nobody serves unless it is there already or does not fit. */
 static void note_unknown(QcomGlink *g, const char *name)
 {
@@ -261,6 +259,8 @@ static void note_unknown(QcomGlink *g, const char *name)
     for (unsigned b = 0; b < n; ++b) list[used++] = name[b];
     list[used] = 0;
 }
+
+/* One message at the FIFO tail: 1 handled, 0 incomplete (wait for more), negative on a broken stream. */
 static int receive_one(QcomGlink *g)
 {
     const uint32_t avail = qcom_glink_rx_avail(&g->rx);
@@ -342,7 +342,7 @@ static int receive_one(QcomGlink *g)
             unsigned slot = QCOM_GLINK_MAX_REMOTE_INTENTS;
             for (unsigned k = 0; k < QCOM_GLINK_MAX_REMOTE_INTENTS; ++k)
                 if (!c->remote[k].valid) {slot = k; break;}
-            /* UniXNU-sheng 552b674: the first APM queries fit the small
+            /* The first APM queries fit the small
              * intents, but graph commands request a larger one. Retain that
              * reply even when the table is full of idle small intents. */
             if (slot == QCOM_GLINK_MAX_REMOTE_INTENTS)

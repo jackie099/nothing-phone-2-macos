@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The USB controller's event interrupt. Before this file the USB worker read the event counter, and the network worker its queue, every
-// 2 ms, all day long.
+// The USB controller's event interrupt. Without it the USB worker reads the event counter, and the network worker its queue, every 2 ms.
 //
 // The controller (DWC3, usb_1) raises SPI 133 while its event buffer holds something and bit 31 of GEVNTSIZ is 0, as in Linux'
 // drivers/usb/dwc3/gadget.c: the interrupt handler only sets the bit and wakes the worker, the worker takes the events and clears the
@@ -8,11 +7,11 @@
 //
 // The worker also wakes up for a line in the RAM log (the console), for a frame to send, and every 50 ms for its own deadlines.
 //
-//   kern.pong_usbirq         1 sleep (default), 0 look every 2 ms as before. Root, at any time. The boot argument pong-usbirq=0 starts
+//   kern.pong_usbirq         1 sleep (default), 0 look every 2 ms. Root, at any time. The boot argument pong-usbirq=0 starts
 //                            with 0, and then the interrupt is not touched before somebody writes 1.
 //   kern.pong_usbirq_status  the interrupt, and the sleeps of both workers
 //
-// The USB console is our only window into a crash. So the worker starts as before, polling. The interrupt is opened 20 s later, and the
+// The USB console is our only window into a crash. So the worker starts polling. The interrupt is opened 20 s later, and the
 // worker relies on it only after it has announced eight events in a row (PongBell.h). An event it does not announce is found within
 // 50 ms, and sends the worker back to polling.
 #include <sys/param.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The microphone sequence itself: plain C, no kernel calls, so that test/ runs exactly this file against a model of the hardware.
-// Order and values are those of Linux 7.3 (file and line in README.md), where all three microphones work on this phone.
+// The microphone sequence itself: plain C, no kernel calls, so that tests/media/mic runs exactly this file against a model of the hardware.
+// Order and values are those of Linux 7.3, where all three microphones work on this phone.
 #include "PongMic.h"
 #include <stdarg.h>
 #ifdef KERNEL

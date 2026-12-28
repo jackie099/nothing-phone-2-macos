@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Clocks, power and votes of the video decoder, and the ladder of operations: plain C, no kernel calls, so that test/ runs exactly
-// this file against a register model. PongIrisRoute.h has the SMMU and the memory, PongIrisVideo.h the firmware and the decoding.
+// Clocks, power and votes of the video decoder, and the ladder of operations: plain C, no kernel calls, so that
+// tests/media/iris runs exactly this file against a register model. PongIrisRoute.h has the SMMU and the memory, PongIrisVideo.h the firmware and the decoding.
 #include "PongIris.h"
 #include <stdarg.h>
 #ifdef KERNEL
@@ -349,8 +349,8 @@ static bool stand(struct iris_state *c,unsigned first,unsigned end)
         for (unsigned t=0;t<200 && !c->bad && !runs(rd(c,window,standing[i].reg));t+=2) iris_hw_us(2);
         const uint32_t now=rd(c,window,standing[i].reg);
         keep(c,item,false,0,now);
-        // Linux writes the three inside VIDEOCC once and never looks. On this phone the first one, 0x80e4, reads 0 before and after
-        // (2026-12-22), so they only count as sent. That writes arrive in VIDEOCC is shown by the first words of PLL0, which are read back.
+        // Linux writes the three inside VIDEOCC once and never looks. On this phone the first one, 0x80e4, reads 0 before and after,
+        // so they only count as sent. That writes arrive in VIDEOCC is shown by the first words of PLL0, which are read back.
         if (!c->bad && window==IrisGcc && !runs(now)) stop(c,"bus clock did not start",window,standing[i].reg,now,1);
     }
     return !c->bad;
@@ -621,7 +621,6 @@ static void controller_off(struct iris_state *c)
     if (undone(c,IrisItemCtl)) lower_step(c,IrisItemCtl,power_off(c,IrisItemCtl,CtlGdsc));
 }
 
-// What outlives an operation: something that is not back, voting slots that are lost.
 #include "PongIrisRoute.h"
 #include "PongIrisVideo.h"
 #include "PongIrisServe.h"

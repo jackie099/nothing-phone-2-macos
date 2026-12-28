@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Pong camera. Steps 0 and 1 (notes/camera1): look at what the camera needs, read the ultrawide sensor's chip ID once and
-// put everything back. Steps 2 to 4 (notes/camera2): the receiver, one RAW10 frame in memory, then a stream.
-// notes/camera4: the same steps for a second sensor, the IMX615 in the display. notes/camera5: and for a third, the IMX890, the main
+// Pong camera, step by step: look at what a camera needs, read its sensor's chip ID once and put everything back; then the receiver,
+// one RAW10 frame in memory, and a stream. Three sensors: the ultrawide S5KJN1, the IMX615 in the display and the IMX890, the main
 // camera on the back. Only one of them has power at a time.
 // Register facts come from the stock Cape device tree, from Linux 7.3 (camcc-sm8450.c, gdsc.c, clk-rcg2.c,
 // clk-alpha-pll.c, i2c-qcom-cci.c, pinctrl-sm8450.c, rpmh-rsc.c, camss-csiphy-3ph-1-0.c, camss-csid-680.c,
@@ -200,7 +199,7 @@ const char *cam_who(unsigned sensor);       // "", "FRONT " or "MAIN ", the firs
 size_t cam_summary(const struct cam_state *c,char *text,size_t size);
 size_t cam_detail(const struct cam_state *c,char *text,size_t size);
 
-// What the core needs from its surroundings: PongCamera.cpp on the phone, test/model.c on the Mac.
+// What the core needs from its surroundings: PongCamera.cpp on the phone, tests/media/camera/model.c on the Mac.
 int cam_hw_read(unsigned window,uint32_t offset,uint32_t *value);   // nonzero: the access faulted
 int cam_hw_write(unsigned window,uint32_t offset,uint32_t value);
 void cam_hw_us(unsigned us);

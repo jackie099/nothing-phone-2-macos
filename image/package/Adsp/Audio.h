@@ -61,7 +61,7 @@ static void receive(void *,QcomGlinkChannel *,const uint8_t *p,uint32_t n){
         progress=now;
         lastDonePeak=slotPeak[slot%MappedPeriods];
         // The amplifier reports switching only near the 1/512 test tone or
-        // above. Glass at 1/24000 played without it (2026-12-22).
+        // above. A quiet sound (1/24000) plays without it.
         loudDone=lastDonePeak>=Peak/2?loudDone+1:0;
         if(lastDonePeak)save(completed,load(completed)+1);
         save(done,slot+1);
@@ -358,7 +358,7 @@ static void dispatch(){
         PCM::tail=load(Endpoint::origin);
         PCM::consume(0);
     }
-    // Same gate as dbg1 and the one-shot sysctl. Never wait for a
+    // Same gate as kern.pong_dbg and the one-shot sysctl. Never wait for a
     // possibly blocked debug caller, nor hold its gate across playback.
     if(pong_pcm_take()){
         bool run=load(state)==s && !load(cancel) && environment() && PCM::pending();
