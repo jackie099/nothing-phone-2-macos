@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh [signing|console|spawn|edge|tools ...]: host tests of our kernel changes and of the build tools, on the Mac (arm64). The kernel parts are cut out of
+# run.sh [signing|console|spawn|edge|workloop|tools ...]: host tests of our kernel changes and of the build tools, on the Mac (arm64). The kernel parts are cut out of
 # image/xnu as they are and run against a made-up kernel (cut.py; a mark that no longer fits is an error). No phone, no network. Without a name: everything.
 # V=1: with the whole output.
 set -uo pipefail
@@ -32,12 +32,21 @@ edge() {
     piece osfmk/kern/sched_clutch.c switches.inc '/* Rewrites the edges between' 'static bool' && host address,undefined edge.c -Wno-sign-compare
 }
 
-for part in "${@:-signing console spawn edge tools}"; do for p in $part; do
+workloop() {
+  local f=bsd/kern/kern_event.c
+  piece $f wlupdate.inc '#define EPREEMPTDISABLED (-1)' 'filt_wlupdate_sync_ipc(struct' && piece $f wlattach.inc 'filt_wlattach(struct knote' 'static void __dead2' &&
+    piece $f wltouch.inc 'filt_wlvalidate_kev_flags(struct' 'SECURITY_READ_ONLY_EARLY(static struct filterops) workloop_filtops' &&
+    piece $f wlrequest.inc 'kqworkloop_update_threads_qos(struct kqworkloop *kqwl, int op, kq_index_t qos)' 'static void' &&
+    piece $f wlend.inc 'kqworkloop_end_processing(struct kqworkloop *kqwl, int flags' '/*' && host address,undefined workloop.c -Wno-macro-redefined
+}
+
+for part in "${@:-signing console spawn edge workloop tools}"; do for p in $part; do
   case $p in
     signing) check "code signing, corrected pages" signing;;
     console) for s in address,undefined thread; do check "console in RAM ($s)" console $s; done;;
     spawn) check "posix_spawn attributes against this Mac's macOS" spawn;;
     edge) check "scheduler policy" edge;;
+    workloop) check "dispatch_sync on nested queues" workloop;;
     tools) check "build tools, comparison of compiled files" "$python" -I "$here/objects.py"; check "build tools, what is sent" "$python" -I "$here/tools.py";;
     *) echo "no such part: $p"; exit 2;;
   esac

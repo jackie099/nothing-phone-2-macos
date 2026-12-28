@@ -2057,7 +2057,7 @@ filt_wlupdate_inheritor(struct kqworkloop *kqwl, struct turnstile *ts,
  * holds that inner queue and may not have reached the workloop yet, so that waiters can push on it. It is a priority
  * hint. The named thread is NOT the next owner of the workloop, and may itself be parked with NOTE_WL_SYNC_WAIT: taking
  * the update for a plain wake lets it run as a second owner. Such updates are treated as stale, which their sender
- * always allows, and which leaves the behavior of the earlier libdispatch that did not send them.
+ * always allows. UniXNU records the thread as a tentative owner instead, which can hang: see tests/system/workloop.c.
  */
 #define NOTE_WL_INNER_OWNER_HINT 0x00000200
 
