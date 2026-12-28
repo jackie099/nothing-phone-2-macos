@@ -38,11 +38,6 @@ static uint32_t deviceUserControl, deviceUserControl1, deviceUserControl3, devic
 static bool hostUserControlInstalled;
 
 // ---- PongUsbCdc.cpp ----------------------------------------------------------------------------------------
-static uint32_t pongHostQuirksMask() {
- uint32_t q=0x0eu;
- PE_parse_boot_argn("pong_usb_host_quirks",&q,sizeof(q));
- return q;
-}
 static bool prepareHostDma() {
  struct Range {pmap_paddr_t start,end;};
  Range ranges[256];
@@ -93,7 +88,7 @@ static bool setCoreRole(unsigned role) {
   core.w(DWC3_GCTL,core.r(DWC3_GCTL)&~DWC3_GCTL_CORESOFTRESET);
  }
  if(role==DWC3_GCTL_PRTCAP_HOST) {
-  const uint32_t q=pongHostQuirksMask();
+  const uint32_t q=pong_usb_host_quirks();
   deviceUserControl=core.r(DWC3_GUCTL);
   deviceUserControl1=core.r(DWC3_GUCTL1);
   deviceUserControl3=core.r(DWC3_GUCTL3);
@@ -107,7 +102,7 @@ static bool setCoreRole(unsigned role) {
    hostControl1|=DWC3_GUCTL1_HOST_L1_SUSPEND_THRESHOLD|DWC3_GUCTL1_PARKMODE_DISABLE_SS|DWC3_GUCTL1_PARKMODE_DISABLE_HS;
    if(usb31 && revision>=DWC31_REVISION_170A) {
     hostControl1=(hostControl1&~DWC3_GUCTL1_INTER_PACKET_GAP_MASK)|DWC3_GUCTL1_INTER_PACKET_GAP_1;
-    hostControl3&=~DWC3_GUCTL3_USB20_RETRY_DISABLE;
+    hostControl3&=~DWC3_GUCTL3_USB20_RETRY_DISABLE; // bit 4 sets it, and is on by default
    }
   }
   if(q&(1u<<3))hostControl|=DWC3_GUCTL_SPRSCTRLTRANSEN;

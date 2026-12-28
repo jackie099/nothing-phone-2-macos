@@ -8,6 +8,8 @@
 //   kern.pong_usb_host         0 the port stays a device, or becomes one again (default). 1 it follows the connector: a host as long as a
 //                              device is plugged in. 2 to 3600: the same for so many seconds. Root. Setting it again also allows
 //                              another attempt after one that has failed.
+//   kern.pong_usb_host_quirks  controller settings, see setCoreRole(). They count from the next time the port becomes a host. Default 0x1e, or
+//                              the boot argument of the same name
 //   kern.pong_usb_host_status  what the charger firmware says about the connector, and what the port does
 //
 // Ways back to device mode without a cable: unplug, kern.pong_usb_host=0 (over Wi-Fi, or in Terminal), the time limit, a restart.
@@ -49,6 +51,18 @@ static bool given(const char *argument)
 bool pong_usb_host_armed(void)
 {
     return given("pong_usb_host") && given("pong-active");
+}
+static uint32_t quirk_bits;
+static bool quirks_set;                                 // by the sysctl
+uint32_t pong_usb_host_quirks(void)
+{
+    // 0x0e as at UniXNU, and 0x10 as in Nothing's kernel for this controller (dwc3-msm-core.c, STAR 9001346572): an endpoint that answers
+    // NAK all the time, as the status endpoint of a hub does, otherwise keeps new endpoints out of the controller's cache. The first
+    // requests to the devices behind the hub then fail.
+    uint32_t bits=0x1e;
+    if (__atomic_load_n(&quirks_set,__ATOMIC_ACQUIRE)) return __atomic_load_n(&quirk_bits,__ATOMIC_RELAXED);
+    PE_parse_boot_argn("pong_usb_host_quirks",&bits,sizeof bits);
+    return bits;
 }
 bool pong_usb_host_wanted(unsigned *count)
 {
@@ -96,6 +110,18 @@ static int role_control SYSCTL_HANDLER_ARGS
     lck_mtx_unlock(&role_lock);
     return 0;
 }
+static int role_quirks SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value=(int)pong_usb_host_quirks();
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value & ~0x3ffff) return EINVAL;
+    __atomic_store_n(&quirk_bits,(uint32_t)value,__ATOMIC_RELAXED);
+    __atomic_store_n(&quirks_set,true,__ATOMIC_RELEASE);
+    return 0;
+}
 static int role_status SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1,arg2)
@@ -115,4 +141,6 @@ static int role_status SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,role_control,"I",
     "Pong USB port: 0 device 1 host while a device is plugged in, 2-3600 for so many seconds");
+SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host_quirks,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,role_quirks,"I",
+    "Pong USB host: controller settings from the next switch to host on");
 SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,role_status,"A","Pong USB connector and role");

@@ -88,6 +88,15 @@ Unplug; `sysctl kern.pong_usb_host=0` over Wi-Fi or in Terminal; the time limit;
 5. `sysctl kern.pong_usb_host=60`. Within some seconds `port=host opmode=...`, `portsc` not 0, `fsr=0x0`; `ioreg -p IOUSB -l` lists the stick.
 6. After 60 seconds, or `=0`: `port=device`. Mac cable in: console and internet must be back. Only then `=1`, a keyboard, a hub.
 
+### After the first test (2026-12-29, a hub with its own power)
+
+Host mode, the hub, a second hub in it and one device came up; two ports never did, and most first requests to devices behind the hub ended in
+"transaction error" (0xe00002ed). UniXNU lists the same as open. Found by comparing with `dwc3-msm-core.c` of Nothing's kernel: from core 1.70a on it
+sets `GUCTL3.USB20_RETRY_DISABLE` together with the packet gap (STAR 9001346572: an endpoint that answers NAK all the time, as a hub's status endpoint
+does, keeps new endpoints out of the controller's cache). C clears that bit, UniXNU leaves it off. Ours is on now: **not tried with a hub yet**.
+`kern.pong_usb_host_quirks` changes the settings from the next switch to host on, so one session can compare: 14 (as before), 30 (new default),
+1054 (30 and no line check between packets), 94 (30 and the frame length for 19.2 MHz). PHY start sequence and tuning are the same as the stock kernel's.
+
 Stop if the phone gets warm at the port, `fsr` is not 0 or the console does not come back; a restart brings device mode in every case.
 
 ## Closed points of the earlier comparison

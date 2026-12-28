@@ -23,6 +23,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
 extern "C" bool pong_usb_host_dma_mapped(uint64_t address);
+extern "C" uint32_t pong_usb_host_quirks(void); // Adsp/PongUsbRole.c
 extern "C" void pong_usb_host_static_init() __asm__("__GLOBAL__sub_I_PongUsbHost.cpp");
 
 namespace {
@@ -665,9 +666,7 @@ bool pong_usb_host_start(bool vbusSource)
     uint32_t maxIntrs1 = 0;
     PE_parse_boot_argn("pong_usb_max_intrs1", &maxIntrs1, sizeof(maxIntrs1));
     gUsbMaxIntrs1 = maxIntrs1 != 0;
-    uint32_t quirks = 0x0eu;
-    PE_parse_boot_argn("pong_usb_host_quirks", &quirks, sizeof(quirks));
-    gPortU3Guard = (quirks & (1u << 17)) == 0u;
+    gPortU3Guard = (pong_usb_host_quirks() & (1u << 17)) == 0u;
     PongUsbHostProvider::resetInterruptCount();
     __atomic_store_n(&gSecPolls, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&gSecProgress, 0u, __ATOMIC_RELAXED);
