@@ -364,11 +364,12 @@ static bool connect() {
 // step at a time, including while WRITE_DONE drives the stream.
 static unsigned seq,field;
 static uint64_t nextBattery,batteryLimit;
+static Round batteryRound;
 static bool batteryTick(){
     if(!pmic->up || stop())return false;
     if(ms()<nextBattery)return true;
     if(!batteryLimit){
-        if(!field)sample={};
+        if(!field)batteryRound.begin(sample);
         query.prepare(field);batteryLimit=ms()+1500;
     }
     if(!query.answered && ms()<batteryLimit){
@@ -381,7 +382,9 @@ static bool batteryTick(){
     }
     batteryLimit=0;
     if(!query.answered && field<Temperature)return false;
-    if(++field<Count)return true;
+    if(field==Usb)batteryRound.known(sample);
+    do ++field; while(field<All && !batteryRound.asks(field));
+    if(field<All)return true;
     field=0;
     if (!sample.complete() || !smp() || stop() || !publishBattery(sample)) return false;
     char line[220],temp[20]="unavailable",input[48]="";

@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|quiet ...]: host tests of
+# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|battery|quiet ...]: host tests of
 # sound, camera, video decoder, sensors and the doorbells that let workers sleep, on the Mac (arm64). They compile the files of image/
 # as they are against made-up hardware. No phone, no network. Tests in real time (camera-device, usb, quiet) can fail on a busy Mac.
 # Without a name: everything but camera-mistakes and video-all, which take several minutes and are for a change of the driver or of a test:
@@ -258,6 +258,9 @@ ucsi() {
   check "USB role, switch ignored" role_wrong switch 's/else if \(!wanted\)/else if (false)/'; check "USB role, no settling" role_wrong settle 's/kSettleMs = 120/kSettleMs = 0/'
   check "USB role, device too early" role_wrong early 's/if \(!returnToDevice\(state\)\)/if (!returnToDevice(state) \&\& false)/'; done_with_these
 }
+# What the battery is asked, and what macOS is told (package/Adsp/Battery.h).
+battery_one() { clang++ -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$adsp" "$here/battery/battery-test.cpp" -o "$work/battery" && limit 60 "$work/battery"; }
+battery() { check "battery" battery_one; done_with_these; }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
   local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"
@@ -280,9 +283,9 @@ quiet() {
 }
 
 if [[ ${1:-} == camera-mistakes ]]; then shift; exec "$here/camera/mistakes.sh" "$@"; fi
-for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi quiet}"; do for p in $part; do
+for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi battery quiet}"; do for p in $part; do
   case $p in
-    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
+    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|battery|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
     *) echo "no such part: $p"; exit 2;;
   esac
 done; done

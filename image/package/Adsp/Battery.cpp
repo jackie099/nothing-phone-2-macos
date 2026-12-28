@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSBoolean.h>
@@ -22,6 +24,23 @@ class PongBattery : public IOPMPowerSource {
         extra(key,n);
         OSSafeReleaseNULL(n);
     }
+    void adapter(const Sample &s) {
+        OSDictionary *d=OSDictionary::withCapacity(4);
+        if (!d) return;
+        const auto put=[d](const char *key,uint32_t value) {
+            OSNumber *n=OSNumber::withNumber(value,32);
+            if (n) d->setObject(key,n);
+            OSSafeReleaseNULL(n);
+        };
+        put(kIOPMPSAdapterDetailsFamilyKey,s.value[Usb] ? s.family() : 0);
+        if (s.value[Usb] && s.adapterMv() && s.adapterMa()) {
+            put(kIOPMPSAdapterDetailsWattsKey,uint32_t((int64_t(s.adapterMv())*s.adapterMa()+500000)/1000000));
+            put(kIOPMPSAdapterDetailsVoltage,uint32_t(s.adapterMv()));
+            put(kIOPMPSAdapterDetailsAmperageKey,uint32_t(s.adapterMa()));
+        }
+        extra(kIOPMPSAdapterDetailsKey,d);
+        d->release();
+    }
 public:
     void apply(const Sample &s) {
         setBatteryInstalled(true);
@@ -32,7 +51,16 @@ public:
         setMaxCapacity(100);
         setVoltage(s.mv());
         setAmperage(s.ma());
-        setTimeRemaining(s.value[Status]==4 ? 0 : 0xffff);
+        const int minutes=s.minutes();
+        setTimeRemaining(minutes<0 ? 0xffff : unsigned(minutes));
+        if (s.cycles()) setCycleCount(unsigned(s.cycles()));
+        if (s.mah(Charge)) number("AppleRawCurrentCapacity",s.mah(Charge));
+        if (s.mah(ChargeFull)) {
+            number("AppleRawMaxCapacity",s.mah(ChargeFull));
+            number("NominalChargeCapacity",s.mah(ChargeFull));
+        }
+        if (s.mah(ChargeDesign)) number("DesignCapacity",s.mah(ChargeDesign));
+        adapter(s);
         number("InstantAmperage",s.ma());
         extra("FullyCharged",s.value[Status]==4 ? kOSBooleanTrue : kOSBooleanFalse);
         extra("USBOnline",s.value[Usb] ? kOSBooleanTrue : kOSBooleanFalse);
