@@ -95,7 +95,8 @@ run the new one.
 | `xnu.sha256` (also `build/xnu.sha256`) | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
 
 To switch: apply `image.patch` to `image/`, delete the files in `removed`, drop both, make 45d3308 the default in build.py and give check.py the new names.
-Host tests on the assembled image: `build.py --upstream 45d3308 --image DIR/image`, with a copy of `tests/` in DIR.
+Host tests on the assembled image: `build.py --upstream 45d3308 --image DIR/image`, with a copy of `tests/` in DIR. Outside the project folder `power` needs
+`PONG_WIFI_REF=.../notes/astra-wifi2/ref`, and `system tools` only works in the checkout itself.
 
 ### What UniXNU did in these nine days
 

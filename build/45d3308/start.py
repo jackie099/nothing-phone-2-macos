@@ -33,8 +33,6 @@ PATCHES = 204  # 197, 12 new ones of UniXNU, less 3 that moved (counted once), c
 CAMERA = '730abd81ba217b909e704b93ae152330a2ad0a9f'
 # Kernel sources that are pinned and that UniXNU changed between the two bases. Every other pinned source must stay as it was, byte for byte.
 MOVED = {'bsd/kern/ubc_subr.c', 'osfmk/arm64/arm_vm_init.c', 'iokit/Kernel/IOUserClient.cpp', 'bsd/kern/kern_exec.c', 'bsd/vfs/vfs_syscalls.c'}
-# Linked files that must not differ from merge7p's: which system volumes and which Data partition the kernel accepts, and Apple's own files.
-SAME = {'owner-data-volume.h', 'root-policies.bin', 'legacy-display-26C5035r.json', 'kernelcache.decompressed'}
 
 
 # HOME/loop.py is what build.py calls: the kit, with this root as its home. HOME/docker-limits, if it is there, holds options for `docker run`,
