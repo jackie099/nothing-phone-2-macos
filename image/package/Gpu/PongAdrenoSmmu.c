@@ -62,14 +62,6 @@ ArmSmmu4KStatus PongAdrenoSmmuStart(const ArmSmmu4KIo *io,uint64_t physical,
     }
     s->ready=1;r->phase=6;return ArmSmmu4KSuccess;
 }
-ArmSmmu4KStatus PongAdrenoSmmuObserve(const ArmSmmu4KIo *io,uint64_t physical,
-    const PongAdrenoSmmuSession *s,PongAdrenoSmmuResult *r)
-{
-    if (!r) return ArmSmmu4KArgument;
-    initialize(r);
-    if (!mapped(io,physical) || !s || !s->ready || s->poisoned) return ArmSmmu4KArgument;
-    r->phase=7;return observe(io,s,r);
-}
 ArmSmmu4KStatus PongAdrenoSmmuStop(const ArmSmmu4KIo *io,uint64_t physical,
     unsigned budget,PongAdrenoSmmuSession *s,PongAdrenoSmmuResult *r)
 {

@@ -665,7 +665,6 @@ void NativeAdrenoPoolView::free()
 class PongOffscreenUserClient : public IOUserClient {
     OSDeclareDefaultStructors(PongOffscreenUserClient)
     bool live_=false;
-    bool handoffOnly_=false;
     bool kernel_=false;
     bool guest_=false;   /* admitted by kern.pong_gpu_guest */
     bool glSurfaceOnly_=false;
@@ -696,7 +695,6 @@ class PongOffscreenUserClient : public IOUserClient {
     IOReturn run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size);
     IOReturn runTimed(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size,uint64_t *lockWait);
 public:
-    void setHandoffOnly() {handoffOnly_=true;}
     void setGuest() {guest_=true;}
     void setGlSurfaceOnly(task_t task) {glSurfaceOnly_=true;owningTask_=task;}
     void releaseGlSurfaceState();

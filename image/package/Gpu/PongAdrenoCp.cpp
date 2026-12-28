@@ -1032,8 +1032,7 @@ extern "C" IOReturn pong_gpu_publish_ib(NativeAdrenoVm *vm,const NativeAdrenoSub
         if(gpu->ring.idle(&gpu->clock,100000) || vm->invalidateTlb())return ibFailure("FAIL IB CB0 sync");
         if(sampleIb(buffers[0],1))return kIOReturnIOError;
     }
-    NativeAdrenoVm::PongPublishStats stats{};
-    if(vm->pongPublishSystem(buffers[0].handle,stats))return ibFailure("FAIL IB publish");
+    if(vm->pongPublishSystem())return ibFailure("FAIL IB publish");
     if(cpu && fence==3 && sampleIb(buffers[0],2))return kIOReturnIOError;
     return kIOReturnSuccess;
 }

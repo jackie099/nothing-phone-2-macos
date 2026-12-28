@@ -1957,7 +1957,7 @@ IOReturn NativeAdrenoVm::retireJobAfterCompletion(uint64_t handle)
 // Before a submission, under g.lock. The GPU's leaves of these BOs are Normal-NC, outer-shareable.
 // A WC request on the CPU descriptor is not proof that every alias is NC.
 // Cover secondary IBs, constants and output BOs absent from the IB list.
-IOReturn NativeAdrenoVm::pongPublishSystem(uint64_t ib_handle,PongPublishStats &stats)
+IOReturn NativeAdrenoVm::pongPublishSystem()
 {
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     for(size_t i=0;i<high_;++i) {
@@ -1973,14 +1973,9 @@ IOReturn NativeAdrenoVm::pongPublishSystem(uint64_t ib_handle,PongPublishStats &
             for(uint64_t off=0;off<span.bytes;off+=4096)
                 if(!kernelDram(span.physical+off))return kIOReturnUnsupported;
         }
-        const bool cached=!NativeAdrenoPagesUncached(mem->spans(),mem->spanCount());
-        if(m.handle==ib_handle)stats.ib_cached=cached;
-        if(cached)++stats.cached;
         const bool writable=(m.permissions&ArmSmmu4KWrite)!=0;
         const auto s=mem->publishForDevice(0,mem->bytes(),writable,true,NativeAdrenoPhaseSubmit);
         if(s)return s;
-        ++stats.objects;
-        stats.bytes+=mem->bytes();
     }
     __asm__ volatile("dsb sy":::"memory");
     return kIOReturnSuccess;
@@ -2005,196 +2000,4 @@ IOReturn NativeAdrenoVm::pongAcquireSystem(uint64_t next)
     }
     __asm__ volatile("dsb sy":::"memory");
     return kIOReturnSuccess;
-}
-
-// gpu8 (main session): where does the IB IOVA land in the process table, and
-// what do the BO's pages hold? Read-only. Logs only; never changes the outcome.
-#include <IOKit/IOMemoryDescriptor.h>
-#include <IOKit/IOBufferMemoryDescriptor.h>
-extern "C" vm_offset_t phystokv(uint64_t pa);
-static void pongWords(const volatile uint32_t *p,size_t room,uint32_t out[4])
-{
-    for(unsigned i=0;i<4;++i)out[i]=4*i+4<=room?p[i]:0xdeadbeefu;
-}
-// Uncached view of DRAM through a fresh kernel mapping of the physical page.
-static bool pongReadPhysNc(uint64_t pa,uint32_t out[4])
-{
-    for(unsigned i=0;i<4;++i)out[i]=0xdeadbeefu;
-    const uint64_t cpu=NativeAdrenoCpuPageBytes(),page=pa&~(cpu-1);
-    if(!pa || (pa&3))return false;
-    IOMemoryDescriptor *run=IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress)page,(IOByteCount)cpu,kIODirectionIn);
-    if(!run)return false;
-    IOMemoryMap *map=run->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapInhibitCache|kIOMapReadOnly);
-    run->release();
-    if(!map)return false;
-    const uint64_t va=map->getVirtualAddress();
-    const bool ok=va && map->getLength()>=cpu;
-    if(ok)pongWords(reinterpret_cast<const volatile uint32_t *>(va+(pa-page)),size_t(cpu-(pa-page)),out);
-    map->release();
-    return ok;
-}
-// The BO's own VM object, mapped like a client view maps it (system BOs).
-static bool pongReadDescriptor(IOMemoryDescriptor *d,size_t offset,uint32_t out[4])
-{
-    for(unsigned i=0;i<4;++i)out[i]=0xdeadbeefu;
-    const size_t cpu=NativeAdrenoCpuPageBytes(),first=offset&~(cpu-1);
-    if(!d || first+cpu>d->getLength())return false;
-    IOMemoryMap *map=d->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapReadOnly,first,cpu);
-    if(!map)return false;
-    const uint64_t va=map->getVirtualAddress();
-    const bool ok=va && map->getLength()>=cpu;
-    if(ok)pongWords(reinterpret_cast<const volatile uint32_t *>(va+(offset-first)),cpu-(offset-first),out);
-    map->release();
-    return ok;
-}
-void NativeAdrenoVm::pongIbProbe(uint64_t handle,uint64_t iova,unsigned pass) const
-{
-    if(!attached_ || poisoned_) {IOLog("pong-gpu-walk: pass=%u vm not ready\n",pass);return;}
-    // Forward walk of TTBR0 (4 KiB granule, 48-bit input, start level 0).
-    uint64_t d[4]={},leaf=0;unsigned reached=0,why=0;
-    uint64_t table=ttbr0()&UINT64_C(0x0000fffffffff000);
-    for(unsigned level=0;level<4 && table;++level) {
-        const volatile uint64_t *w=nullptr;
-        for(const auto &r:regions_) {
-            if(!r.tables || w)continue;
-            for(size_t p=0;p<r.tables->pageCount();++p)
-                if(r.tables->pagePhysical(p)==table) {w=r.tables->pageMapping(p);break;}
-        }
-        if(!w) {why=0x100|level;break;}
-        d[level]=w[(iova>>(39-9*level))&511];reached=level;
-        if(!(d[level]&1)) {why=0x200|level;break;}
-        const uint64_t oa=d[level]&UINT64_C(0x0000fffffffff000);
-        if(level<3 && (d[level]&3)==3) {table=oa;continue;}
-        if(level==3 && (d[level]&3)!=3) {why=0x300|level;break;}
-        const uint64_t size=UINT64_C(1)<<(39-9*level);
-        leaf=(oa&~(size-1))|(iova&(size-1));why=0x400|level;break;
-    }
-    IOLog("pong-gpu-walk: pass=%u iova=0x%llx ttbr0=0x%llx L0=%016llx L1=%016llx L2=%016llx L3=%016llx pa=0x%llx why=0x%x lvl=%u\n",
-          pass,(unsigned long long)iova,(unsigned long long)ttbr0(),(unsigned long long)d[0],(unsigned long long)d[1],
-          (unsigned long long)d[2],(unsigned long long)d[3],(unsigned long long)leaf,why,reached);
-    const Mapping *m=find(handle);
-    if(!m || !m->memory || iova<m->iova || iova-m->iova>=m->memory->bytes()) {
-        IOLog("pong-gpu-walk: pass=%u handle=%llu not found or iova outside\n",pass,(unsigned long long)handle);
-        return;
-    }
-    const NativeAdrenoMemory *mem=m->memory;
-    const size_t off=size_t(iova-m->iova);
-    uint64_t bo=0;size_t sj=SIZE_MAX;
-    for(size_t j=0;j<mem->spanCount();++j) {
-        const auto &s=mem->spans()[j];
-        if(off>=s.offset && off-s.offset<s.bytes) {bo=s.physical+(off-s.offset);sj=j;break;}
-    }
-    const unsigned flags=(mem->system()?1u:0u)|(mem->descriptor()?2u:0u)|(mem->poolGrant()?4u:0u)|
-        (mem->writeCombined()?8u:0u)|(mem->mapping()?16u:0u)|(mem->imported()?32u:0u)|(kernelDram(bo)?64u:0u);
-    IOLog("pong-gpu-walk: pass=%u handle=%llu base=0x%llx bytes=0x%zx off=0x%zx bo_pa=0x%llx span=%zu/%zu mapped=%zu/%zu flags=0x%x wb=%u sh=%u perm=%u up=%u match=%u\n",
-          pass,(unsigned long long)handle,(unsigned long long)m->iova,mem->bytes(),off,(unsigned long long)bo,sj,mem->spanCount(),
-          m->mapped_spans,m->spans,flags,m->writeback,m->shareability,m->permissions,m->upper,unsigned(bo && bo==leaf));
-    uint32_t a[4],b[4],c[4],e[4];
-    const bool ra=pongReadPhysNc(bo,a);
-    const bool rb=leaf && leaf!=bo && pongReadPhysNc(leaf,b);
-    if(!rb)for(unsigned i=0;i<4;++i)b[i]=0xdeadbeefu;
-    const bool rc=pongReadDescriptor(mem->descriptor(),off,c);
-    bool re=false;
-    for(unsigned i=0;i<4;++i)e[i]=0xdeadbeefu;
-    if(bo && kernelDram(bo)) {pongWords(reinterpret_cast<const volatile uint32_t *>(phystokv(bo)),4096-size_t(bo&4095),e);re=true;}
-    IOLog("pong-gpu-walk: pass=%u bo-nc(%u)=%08x %08x %08x %08x walk-nc(%u)=%08x %08x %08x %08x\n",
-          pass,unsigned(ra),a[0],a[1],a[2],a[3],unsigned(rb),b[0],b[1],b[2],b[3]);
-    IOLog("pong-gpu-walk: pass=%u desc(%u)=%08x %08x %08x %08x cached(%u)=%08x %08x %08x %08x\n",
-          pass,unsigned(rc),c[0],c[1],c[2],c[3],unsigned(re),e[0],e[1],e[2],e[3]);
-    if(pass!=1)return;
-    unsigned shown=0;
-    for(size_t i=0;i<high_ && shown<24;++i) {
-        const Mapping &x=mappings_[i];
-        if(!x.memory)continue;
-        ++shown;
-        const NativeAdrenoMemory *y=x.memory;
-        IOLog("pong-gpu-walk: map handle=%llu iova=0x%llx bytes=0x%zx spans=%zu pa0=0x%llx sys=%u desc=%u pool=%u wc=%u wb=%u up=%u\n",
-              (unsigned long long)x.handle,(unsigned long long)x.iova,y->bytes(),y->spanCount(),
-              (unsigned long long)(y->spanCount()?y->spans()[0].physical:0),unsigned(y->system()),unsigned(y->descriptor()!=nullptr),
-              unsigned(y->poolGrant()!=nullptr),unsigned(y->writeCombined()),x.writeback,x.upper);
-    }
-}
-
-// gpu9 (main session): the client's own view of the BO. Find this task's
-// mapping of the BO descriptor, read the words through it (copyin) and ask
-// the task's pmap which physical page backs that address. Read-only.
-#include <libkern/c++/OSSet.h>
-#include <libkern/c++/OSCollectionIterator.h>
-extern "C" task_t current_task(void);
-extern "C" pmap_t get_task_pmap(task_t);
-extern "C" ppnum_t pmap_find_phys(pmap_t,addr64_t);
-struct PongMdPeek : public IOMemoryDescriptor {
-    static OSSet *maps(IOMemoryDescriptor *d) {auto &p=static_cast<PongMdPeek *>(d)->_mappings;return p?&*p:nullptr;}
-};
-static bool pongUserMap(IOMemoryDescriptor *d,uint64_t *va,uint64_t *len,unsigned *count)
-{
-    *va=0;*len=0;*count=0;
-    OSSet *set=d?PongMdPeek::maps(d):nullptr;
-    if(!set)return false;
-    OSCollectionIterator *it=OSCollectionIterator::withCollection(set);
-    if(!it)return false;
-    const task_t me=current_task();
-    while(OSObject *o=it->getNextObject()) {
-        IOMemoryMap *m=OSDynamicCast(IOMemoryMap,o);
-        if(!m)continue;
-        ++*count;
-        if(m->getAddressTask()==me && !*va) {*va=m->getAddress();*len=m->getLength();}
-    }
-    it->release();
-    return *va!=0;
-}
-static void pongUserView(const NativeAdrenoMemory *mem,size_t off,uint64_t bo_pa,unsigned pass,const char *tag,bool scan)
-{
-    uint64_t va=0,len=0;unsigned maps=0;
-    if(!mem || !mem->descriptor() || !pongUserMap(mem->descriptor(),&va,&len,&maps) || off+16>len) {
-        IOLog("pong-gpu-user: pass=%u %s no user view (maps=%u va=0x%llx len=0x%llx)\n",pass,tag,maps,(unsigned long long)va,(unsigned long long)len);
-        return;
-    }
-    const uint64_t cpu=NativeAdrenoCpuPageBytes(),at=va+off;
-    const ppnum_t ppn=pmap_find_phys(get_task_pmap(current_task()),at);
-    const uint64_t upa=ppn?((uint64_t)ppn<<__builtin_ctzll(cpu))|(at&(cpu-1)):0;
-    uint32_t u[8];
-    for(unsigned i=0;i<8;++i)u[i]=0xdeadbeefu;
-    const int rc=copyin(at,u,sizeof u);
-    IOLog("pong-gpu-user: pass=%u %s maps=%u va=0x%llx len=0x%llx off=0x%zx upa=0x%llx bo_pa=0x%llx same=%u copyin=%d words=%08x %08x %08x %08x %08x %08x %08x %08x\n",
-          pass,tag,maps,(unsigned long long)va,(unsigned long long)len,off,(unsigned long long)upa,(unsigned long long)bo_pa,
-          unsigned(upa==bo_pa),rc,u[0],u[1],u[2],u[3],u[4],u[5],u[6],u[7]);
-    if(!scan)return;
-    // Whole BO through both views: nonzero words and the first one.
-    const size_t bytes=mem->bytes()<len?mem->bytes():size_t(len);
-    uint32_t nz_user=0,nz_desc=0,first_user=UINT32_MAX,first_desc=UINT32_MAX,v_user=0,v_desc=0,diff=0;
-    IOMemoryMap *km=mem->descriptor()->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapReadOnly,0,bytes);
-    const volatile uint32_t *k=km?reinterpret_cast<const volatile uint32_t *>(km->getVirtualAddress()):nullptr;
-    for(size_t o=0;o<bytes;o+=256) {
-        uint32_t b[64];
-        if(copyin(va+o,b,sizeof b))break;
-        for(unsigned i=0;i<64;++i) {
-            const uint32_t w=b[i],kw=k?k[o/4+i]:0;
-            if(w) {if(first_user==UINT32_MAX) {first_user=uint32_t(o+4*i);v_user=w;}++nz_user;}
-            if(kw) {if(first_desc==UINT32_MAX) {first_desc=uint32_t(o+4*i);v_desc=kw;}++nz_desc;}
-            if(k && w!=kw)++diff;
-        }
-    }
-    if(km)km->release();
-    IOLog("pong-gpu-user: pass=%u %s scan bytes=0x%zx user nz=%u first=0x%x:%08x desc(%u) nz=%u first=0x%x:%08x differ=%u\n",
-          pass,tag,bytes,nz_user,first_user,v_user,unsigned(k!=nullptr),nz_desc,first_desc,v_desc,diff);
-}
-void NativeAdrenoVm::pongUserProbe(uint64_t handle,uint64_t iova,unsigned pass) const
-{
-    if(!attached_ || poisoned_)return;
-    for(size_t i=0;i<high_;++i) {
-        const Mapping &x=mappings_[i];
-        if(!x.memory || !x.memory->system())continue;
-        const bool ib=x.handle==handle;
-        if(!ib && pass!=1)continue;
-        const size_t off=ib?size_t(iova-x.iova):0;
-        uint64_t pa=0;
-        for(size_t j=0;j<x.memory->spanCount();++j) {
-            const auto &s=x.memory->spans()[j];
-            if(off>=s.offset && off-s.offset<s.bytes) {pa=s.physical+(off-s.offset);break;}
-        }
-        char tag[24];
-        snprintf(tag,sizeof tag,"%s%llu",ib?"ib=":"bo=",(unsigned long long)x.handle);
-        pongUserView(x.memory,off,pa,pass,tag,true);
-    }
 }
