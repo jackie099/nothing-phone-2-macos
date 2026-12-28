@@ -67,6 +67,24 @@ export UNIXNU_UNIQUE_CHIP_ID="$(cat <private seed file>)" UNIXNU_DTB=<uefi-pong>
 python3 ../UniXNU-pong/scripts/verify-pong-image.py   # paths inside assume the /work mount; exits 1 on any failure
 ```
 
+## USB port as a host (2026-12-29, not tried on the phone yet)
+
+`package/Usb/Host` is Chengdong-Yu/UniXNU-pong's host mode (93c2abb, `drivers/PongUsb`) beside our device mode. It is off twice: without the boot
+arguments `pong_usb_host=1` and `pong-active=1` nothing of it runs, and with them only `sysctl kern.pong_usb_host` (`package/Adsp/PongUsbRole.c`) turns it on. What it
+touches, who switches the 5 V and the first test: `docs/upstream-parts.md`.
+
+`PongUsbHost.cpp` (only its log lines mended), `PongUsbUcsi.*`, `QcomUcsi.h`, `PongUsbIdentityDma.h`, `GeniI2c.*` and
+`scripts/usb-xhci-26C5035r.json` are theirs unchanged, `PongHostPhy.h` and `PongHostRole.h` theirs with the changes named at the top of each,
+`scripts/build-pong-usb-host.py` comes from their two build scripts.
+
+## Licences to watch
+
+GPL-2.0-only is fine for this private image but limits what of it may be given to others:
+
+- `package/Usb/Host/PongHostPhy.h` and `PongHostRole.h` (since 2026-12-29), compiled into `PongUsb.o`. Everything else in `package/Usb` is
+  BSD-2-Clause-Patent.
+- The files of `package/Gpu` that say so in their first lines: the video decoder's (`Iris`) and `PongAdrenoCpProfile.h`.
+
 ## Guides
 
 - [Port a device](https://unixnu.com/porting/steps), [macOS profile](https://unixnu.com/porting/macos)

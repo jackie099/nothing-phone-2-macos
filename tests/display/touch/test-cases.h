@@ -167,6 +167,19 @@ static void dmaTests(const std::string &part){
     planned();physical=addr;issue(201);stopped();assert(!swrites&&!gWrites&&!pinned);
   }
   puts("PASS exact SID routing, aliases, bank 72 excluded even with corrupt USB handoff, geometry and buffer limits");
+  // Once the port has been a host, USB's bank has a map and no bypass (Usb/UsbBank.h).
+  const PongUsb::UsbBank bypass={0x10000,0},host={0x1f300,0x27};
+  const auto hosted=[&]{eligible();S(0x1124)=host.bar;S(0xc9000)=host.control;};
+  hosted();issue(194);stopped();assert(!swrites&&!gWrites);
+  PongUsb::usbBank=host;
+  eligible();issue(194);stopped();assert(!swrites&&!gWrites);
+  hosted();issue(194);assert(!halted&&stage==Planned);issue(201);assert(!halted&&!rejected&&!pinned&&swrites==4&&posted==1&&freed);
+  PongUsb::usbBank=bypass;PongUsb::usbBankMoving=1;
+  hosted();onSleep=[]{PongUsb::usbBank={0x1f300,0x27};PongUsb::usbBankMoving=0;};issue(194);onSleep=nullptr;
+  assert(!halted&&stage==Planned&&!PongUsb::usbBankMoving);
+  PongUsb::usbBankMoving=1;hosted();issue(194);stopped();assert(!swrites&&!gWrites);
+  PongUsb::usbBankMoving=0;PongUsb::usbBank=bypass;
+  puts("PASS USB's bank: a bypass or the host's map, whichever it has now, and nothing while it changes");
   for(auto f:{BadDefault,IgnoreEv,InvalidEE,InvalidId,BadFields,NoLatch,
               RxStartFailure,BankFault,GlobalFault,MidReleaseFault}){
     planned();inject=f;issue(201);stopped();

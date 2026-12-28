@@ -197,6 +197,10 @@ static const char *failureReason,*decision;
 static bool faultsClear(unsigned) {return true;}
 static void replayDump(unsigned) {}
 static void warmReset() {PongTouch::beforeReset();}
+// The host role is off, as it is without its boot argument. usb-host/role-test.cpp has its logic.
+static bool hostArmed;
+static void armHost() {}
+static bool hostRole(uint64_t) {return hostArmed;}
 #include "usb-worker.inc"
 }
 

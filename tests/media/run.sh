@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|quiet ...]: host tests of
+# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|quiet ...]: host tests of
 # sound, camera, video decoder, sensors and the doorbells that let workers sleep, on the Mac (arm64). They compile the files of image/
 # as they are against made-up hardware. No phone, no network. Tests in real time (camera-device, usb, quiet) can fail on a busy Mac.
 # Without a name: everything but camera-mistakes and video-all, which take several minutes and are for a change of the driver or of a test:
@@ -241,6 +241,23 @@ usb() {
   check "USB, log asked for after the look" usb_wrong log log 's/  if \(pong_usbirq_sleeps\(\)\) pong_ramlog_want\(\);\n//; s/if \(first == ringWritten\) return;/if (first == ringWritten) { IODelay(20); if (pong_usbirq_sleeps()) pong_ramlog_want(); return; }/'
   for s in dead dies flaky stuck hollow toggle off halt; do check "USB, $s" limit 60 "$work/usb-real/usb" $s 6; done; done_with_these
 }
+# The USB port as a host (package/Usb/Host): UCSI against a made-up charger firmware, and when the port changes its role.
+ucsi_one() { clang++ -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$package/Usb/Host" "$here/usb-host/$1.cpp" -o "$work/$1" && limit 60 "$work/$1"; }
+role_build() {          # name, change for perl
+  local d=$work/$1; mkdir "$d"; part_of "$package/Usb/Host/PongHostRole.h" '// One round of the role logic.' 'never' >"$d/role.inc"
+  [[ -z ${2:-} ]] || { cp "$d/role.inc" "$d/before"; perl -0pi -e "$2" "$d/role.inc"; ! cmp -s "$d/before" "$d/role.inc" || { echo "the mistake does not apply"; return 2; }; }
+  clang++ -std=c++20 -g -Wall -Werror -fsanitize=address,undefined -I"$d" -I"$package/Usb/Host" "$here/usb-host/role-test.cpp" -o "$d/role" || return 2
+}
+role() { role_build role && limit 60 "$work/role/role"; }
+role_wrong() {          # name, mistake
+  role_build "role-$1" "$2" || return 1; if limit 60 "$work/role-$1/role" >"$work/role-$1/log" 2>&1; then echo "not noticed"; return 1; fi; echo "noticed: $(grep -m1 WRONG "$work/role-$1/log")"
+}
+ucsi() {
+  check "UCSI, connector" ucsi_one ucsi_host; check "UCSI, computer stays the host" ucsi_one usb_host_guard_host; check "USB role, when it changes" role
+  check "USB role, tries for ever" role_wrong again 's/attempted = true;/attempted = false;/'; check "USB role, empty port for ever" role_wrong empty 's/kEmptyMs = 30000/kEmptyMs = 3000000/'
+  check "USB role, switch ignored" role_wrong switch 's/else if \(!wanted\)/else if (false)/'; check "USB role, no settling" role_wrong settle 's/kSettleMs = 120/kSettleMs = 0/'
+  check "USB role, device too early" role_wrong early 's/if \(!returnToDevice\(state\)\)/if (!returnToDevice(state) \&\& false)/'; done_with_these
+}
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
   local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"
@@ -263,9 +280,9 @@ quiet() {
 }
 
 if [[ ${1:-} == camera-mistakes ]]; then shift; exec "$here/camera/mistakes.sh" "$@"; fi
-for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb quiet}"; do for p in $part; do
+for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi quiet}"; do for p in $part; do
   case $p in
-    mic|speaker|camera|video|sensors|sharing|bell|usb|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
+    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
     *) echo "no such part: $p"; exit 2;;
   esac
 done; done

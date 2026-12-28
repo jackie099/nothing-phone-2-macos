@@ -36,6 +36,13 @@
 #include "PongNet.h"
 #include "Ncm16.h"
 #include "../Adsp/PongUsbIrq.h"
+#include "../Adsp/PongUsbRole.h"
+#include <IOKit/IOWorkLoop.h>
+#include <arm/machine_routines.h>
+#include <arm/pmap_public.h>
+#include <mach/vm_param.h>
+#include "Host/GeniI2c.h"
+#include "Host/PongUsbUcsi.h"
 
 namespace PongTouch {
 static void bootWorker();
@@ -670,6 +677,7 @@ static bool sessionValid() {
   return hs != ~0u && ss != ~0u && (hs & kHsSession) == kHsSession && (ss & kSsSession) == kSsSession;
 }
 #include "TouchRecord.h"
+#include "UsbBank.h"
 static_assert(sizeof TouchRecord::record < kTxMax);
 static uint64_t touchFastUntil;
 static void uncertainTx() {
@@ -1206,14 +1214,7 @@ static bool startDevice() {
   dumpCore("running");
   return true;
 }
-static bool takeover() {
-  if (!takeoverAllowed()) return false;
-  if (!ringWait()) { ringStats(); return refuse("RAM log unmapped or header unstable"); }
-  if (!dmaBuffer || !takeSmmu(true)) return false;
-  writeDctl(DWC3_DCTL_CSFTRST);
-  if (!wait(DWC3_DCTL, DWC3_DCTL_CSFTRST, 0, 250)) return fail("device soft reset timeout");
-  IOSleep(50); // Also covers DWC31 through 1.80a. No PHY access until here.
-  if (!takeoverAllowed()) return false;
+static bool setEvents() {
   clearSuspend();
   core.w(DWC3_DCFG, core.r(DWC3_DCFG) & ~0x41f3ffu); // HS, address 0, event buffer 0, no LPM
   uint64_t eventsAddr = physical + kEvents;
@@ -1221,8 +1222,16 @@ static bool takeover() {
   core.w(DWC3_GEVNTADRHI(0), uint32_t(eventsAddr >> 32));
   uint32_t lo = core.r(DWC3_GEVNTADRLO(0)), hi = core.r(DWC3_GEVNTADRHI(0));
   IOLog("PongUSB: event DMA readback=%x:%08x\n", hi, lo);
-  if (((uint64_t(hi) << 32) | lo) != eventsAddr)
-    return fail("event DMA address readback");
+  return ((uint64_t(hi) << 32) | lo) == eventsAddr || fail("event DMA address readback");
+}
+static bool takeover() {
+  if (!takeoverAllowed()) return false;
+  if (!ringWait()) { ringStats(); return refuse("RAM log unmapped or header unstable"); }
+  if (!dmaBuffer || !takeSmmu(true)) return false;
+  writeDctl(DWC3_DCTL_CSFTRST);
+  if (!wait(DWC3_DCTL, DWC3_DCTL_CSFTRST, 0, 250)) return fail("device soft reset timeout");
+  IOSleep(50); // Also covers DWC31 through 1.80a. No PHY access until here.
+  if (!takeoverAllowed() || !setEvents()) return false;
   if (startDevice()) return true;
   halt();
   return false;
@@ -1286,6 +1295,7 @@ static bool setRebootReason(unsigned mode) {
   return ok;
 }
 } // namespace PongSpmi
+#include "Host/PongHostRole.h"
 #define PONG_RTC_EPOCH 0ull // not measured: "pong-rtc: network time" prints it anew each boot
 #include "Rtc.h"
 // PSCI SYSTEM_RESET2 (warm, DRAM kept), then SYSTEM_RESET, as pong-ramlog.patch's pong_warm_reset.
@@ -1344,10 +1354,20 @@ static void pollDevice() {
   IOLog("PongUSB: CDC console up: waiting for the host (VID ffff PID 0128, 'Pong XNU console')\n");
   uint64_t checkAt = 0;
   bool opened = false;
+  armHost();
   while (!failed) {
     const unsigned seen = pong_usbirq_seen(); // Before looking at anything: see PongBell.h.
     uint64_t now = nowMs();
-    if (!opened && now - dumpStart >= kInterruptAfterMs) {
+    if (hostRole(now)) { // Only with the boot argument pong_usb_host=1, see Adsp/PongUsbRole.c: the port serves a keyboard or a stick.
+      if (now >= checkAt) {
+        PongTouch::checkDeadline(now);
+        checkAt = now + 100;
+      }
+      IOSleep(5);
+      continue;
+    }
+    if (failed) break;
+    if (!opened && !hostArmed && now - dumpStart >= kInterruptAfterMs) {
       opened = true;
       pong_usbirq_open(core.p + DWC3_GEVNTSIZ(0) / 4, kEventBytes);
     }
@@ -1472,6 +1492,9 @@ static void worker(void *, wait_result_t) {
   thread_terminate(current_thread());
 }
 } // namespace PongUsb
+
+extern "C" bool pong_usb_host_dma_mapped(uint64_t address);
+extern "C" bool pong_usb_host_dma_mapped(uint64_t address) { return PongUsb::identity.mapsAddress(address); }
 
 extern "C" void pong_usb_probe(void) {
   // Called once from IOKitBSDInit: the root is not mounted and no process runs yet.

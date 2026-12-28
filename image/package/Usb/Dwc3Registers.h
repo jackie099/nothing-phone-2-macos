@@ -30,6 +30,27 @@
 #define DWC3_VER_NUMBER           0xC1A0
 #define DWC3_VER_TYPE             0xC1A4
 
+// --- host role (Host/PongHostRole.h) --------------------------------------
+#define DWC3_GUCTL1              0xC11C
+#define DWC3_GUCTL3              0xC60C
+#define DWC3_GFLADJ              0xC630
+#define DWC3_LLUCTL              0xD024
+#define DWC3_LLUCTL_FORCE_GEN1   (1u << 10)
+#define DWC3_GUSB3PIPECTL_SUSPENDENABLE (1u << 17)
+#define DWC3_GUSB3PIPECTL_UX_EXIT_PX    (1u << 27)
+#define DWC3_GUCTL_SPRSCTRLTRANSEN            (1u << 17)
+#define DWC3_GUCTL1_HOST_L1_SUSPEND_THRESHOLD (1u << 8)
+#define DWC3_GUCTL1_RESUME_OPMODE_HS_HOST     (1u << 10)
+#define DWC3_GUCTL1_PARKMODE_DISABLE_SS       (1u << 16)
+#define DWC3_GUCTL1_PARKMODE_DISABLE_HS       (1u << 17)
+#define DWC3_GUCTL1_INTER_PACKET_GAP_MASK     (7u << 21)
+#define DWC3_GUCTL1_INTER_PACKET_GAP_1        (1u << 21)
+#define DWC3_GUCTL1_TX_IPGAP_LINECHECK_DIS    (1u << 28)
+#define DWC3_GUCTL3_USB20_RETRY_DISABLE       (1u << 16)
+#define DWC3_GCTL_U2RSTECN                    (1u << 16)
+#define DWC31_REVISION_170A      0x3137302au
+#define DWC31_REVISION_190A      0x3139302au
+
 #define DWC3_GUSB2PHYCFG(n)      (0xC200 + ((n) * 0x04))
 #define DWC3_GUSB3PIPECTL(n)     (0xC2C0 + ((n) * 0x04))
 #define DWC3_GTXFIFOSIZ(n)       (0xC300 + ((n) * 0x04))
