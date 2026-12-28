@@ -34,6 +34,11 @@ memvote() {
 cpu() {
   local s t
   for s in address undefined; do for t in host heat driver; do check "cpu, $t ($s)" host $s cpu/$t.c; done; done
+  mkdir "$work/irq"; check "cpu, interrupt that never ends" irq
+}
+irq() {
+  python3 -I "$here/cpu/irq.py" "$image/package" "$work/irq" &&
+    clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I "$work/irq" "$here/cpu/irq.cpp" -o "$work/irq/t" && "$work/irq/t"
 }
 llcc() {
   check "llcc, words against Linux" host address,undefined llcc/table.c -Wno-unused-parameter -Wno-sign-compare

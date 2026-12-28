@@ -114,9 +114,12 @@ static void report(void *, wait_result_t) {
                              __atomic_load_n(&samples[i].idle, __ATOMIC_RELAXED));
         }
         if (used > 0 && (size_t)used < sizeof(line) - 1) {
-            used += snprintf(line + used, sizeof(line) - used, " ipiSent=%llu drainMax=%u longDrains=%u drops=%u",
+            used += snprintf(line + used, sizeof(line) - used, " ipiSent=%llu drainMax=%u longDrains=%u storm=%llu(%u) drops=%u",
                              __atomic_load_n(&armcpu_ipi_sent, __ATOMIC_RELAXED),
-                             (unsigned)armcpu_irq_drain_most, (unsigned)armcpu_irq_long_drains, pong_ramlog_drops());
+                             (unsigned)armcpu_irq_drain_most, (unsigned)armcpu_irq_long_drains,
+                             // Interrupts switched off because they never ended, and the last one's number.
+                             __atomic_load_n(&armcpu_spi_storm_count, __ATOMIC_ACQUIRE),
+                             __atomic_load_n(&armcpu_spi_storm_id, __ATOMIC_RELAXED), pong_ramlog_drops());
         }
         if (used > 0 && (size_t)used < sizeof(line) - 1) {
             line[used] = '\n';
