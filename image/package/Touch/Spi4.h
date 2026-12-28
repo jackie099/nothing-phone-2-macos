@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included inside PongTouch. Pong stock DT spi@990000, gcc-sm8450.c,
-// geni-se.h and live-dev4rp-0600. Only the AP SE4 register window.
+// geni-se.h and values read on the phone. Only the AP SE4 register window.
 // No firmware aperture or TLMM pad inspection. GPI has its own windows.
 namespace Spi4 {
 enum Reg : unsigned {

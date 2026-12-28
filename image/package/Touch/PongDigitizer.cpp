@@ -114,7 +114,7 @@ public:
     OSSafeReleaseNULL(display);
     IOLog("pong-touch: HID displayUUID=%u scopedMatch=%u\n", unsigned(paired), unsigned(matched));
     if (!matched) return false;
-    // rotate1. Static diagnostic only, never dispatched to the input system.
+    // Static diagnostic only, never dispatched to the input system.
     // Display UUID + native axes let WS apply its own orientation exactly once.
     uint8_t corners[62] = {};
     pong_touch_corner_fixture(corners);
@@ -201,7 +201,7 @@ bool PongKeys::send(const uint8_t (&bytes)[8]) {
 
 extern "C" bool pong_hid_start() {
   // Single touch worker, single attempt. The successful service and
-  // reference live until the watchdog resets this RAM boot.
+  // reference live until the next boot.
   OSReturn rc = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
   const OSSymbol *name = OSSymbol::withCStringNoCopy("IOHIDDevice");
   const OSMetaClass *meta = name ? OSMetaClass::copyMetaClassWithName(name) : nullptr;

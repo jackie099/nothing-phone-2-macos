@@ -154,7 +154,7 @@ static bool survey(bool capture) {
 
 // Only write software fields. Compare the entire echo, including reserved
 // bits, EE=1, correct EVCHID/CHID, ERIDX=0 and the expected hardware state.
-// touch7's 10100010 is an ALLOCATE default, before any CONFIG store.
+// 10100010 is an ALLOCATE default, before any CONFIG store.
 enum Phase { Allocated, Programmed, Started, Stopping, Stopped, ResetDone, Cleared, Released };
 static bool echo(Channel ch, Phase phase) {
   unsigned v;

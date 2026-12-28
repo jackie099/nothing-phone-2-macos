@@ -13,8 +13,7 @@ extern "C" void pong_cpufreq_touch(void); // PongCpuFreq.c, never waits
 static bool pong_panel_blank();
 static void pong_panel_dark_contact();
 // WindowServer spends about 7 ms of its main thread on every direct-touch
-// report (sampled 2026-12-22), so 120 Hz moves starve drawing. Pace repeated
-// moves only. kern.pong_touch_hz, 30 to 120. Polling stays at 120 Hz.
+// report, so 120 Hz moves starve drawing. Pace repeated moves only. kern.pong_touch_hz, 30 to 120. Polling stays at 120 Hz.
 // 1000 to 1085: report once per panel refresh, that many tenths of a
 // millisecond after it. A move then never misses or doubles up in a frame.
 // Reading the sensor takes 2 to 4 ms, so a round with a finger starts that
@@ -166,7 +165,7 @@ struct Sender {
 };
 } // namespace PongTouch
 
-// rotate1. Synthetic panel TL, TR, BR, BL in that order, with IDs 1..4.
+// Synthetic panel TL, TR, BR, BL in that order, with IDs 1..4.
 // The caller supplies a zeroed report. Never sample the user's contacts.
 extern "C" void pong_touch_corner_fixture(uint8_t (&report)[62]) {
   constexpr unsigned right = Berlin::Width-1, bottom = Berlin::Height-1;
