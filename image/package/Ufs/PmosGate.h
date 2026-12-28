@@ -44,7 +44,7 @@ inline __attribute__((noinline)) bool batchWriteOK(const uint8_t *u,unsigned tag
 }
 // Preflight before copying CDB. "online" is set only after a matching capacity reply.
 // The one non-LUN0 command: START STOP UNIT, POWER CONDITION = ACTIVE, to the UFS Device W-LUN (UPIU LUN 0xD0), no
-// data, before the capacity check. ABL leaves the device in UFS-PowerDown (bCurrentPowerMode 0x33, r20); Linux and
+// data, before the capacity check. ABL leaves the device in UFS-PowerDown (bCurrentPowerMode 0x33); Linux and
 // the original pong transport send exactly this CDB. It changes the power state only, never medium contents.
 constexpr uint8_t deviceWlun = 0xd0;
 inline bool wakeCdb(const uint8_t *c) {

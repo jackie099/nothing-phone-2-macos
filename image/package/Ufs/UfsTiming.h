@@ -13,7 +13,7 @@ static struct {
   uint64_t wait[3], polls[3], cache[3], prep[3];
   unsigned samples;
 } survey;
-static unsigned readDepth; // 0 = merge1, 1 = large PRDT, 8 / 32 = batched reads
+static unsigned readDepth; // 0 = one sector at a time, 1 = large PRDT, 8 / 32 = batched reads
 static bool surveyReady;
 
 // SM8475 gcc-sm8450.c parent map 3, 5-bit HID and 8-bit AXI M/N.

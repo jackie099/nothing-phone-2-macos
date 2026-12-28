@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * The SM8475 temperature sensors (Qualcomm TSENS v2), reading and naming only.
  * Bases and zones: stock-cape.dts and Linux 7.3 sm8450.dtsi agree. Registers and the read rule: Linux tsens-v2.c, tsens.c.
- * No kernel calls here, so that tests/host.c can run it on the Mac. */
+ * No kernel calls here, so that tests/power can run it on the Mac. */
 #ifndef PONG_TEMPS_H
 #define PONG_TEMPS_H
 #include <stdbool.h>

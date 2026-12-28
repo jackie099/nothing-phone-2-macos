@@ -16,7 +16,7 @@ unsigned dispatches,late,peakUs;
 unsigned counter(const unsigned *p);
 #include "Idle.h"
 Idle naps;
-unsigned idleAllowed,idleAgain;
+unsigned idleAgain;
 namespace Air {extern bool background;}
 extern "C" unsigned nw_wifi_waiting(void),nw_wifi_next_due(unsigned);
 unsigned oldRhythm(){return now()<hotUntil?2:10;}

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// How long the radio thread may rest while the link is up. It used to look at all rings every 2 ms because an interrupt might have got
-// lost. Whether that happens can be seen: the rings lie in memory, so a ring that keeps an entry for longer than the radio holds back its
+// How long the radio thread may rest while the link is up, instead of looking at all rings every 2 ms in case an interrupt got lost.
+// Whether that happens can be seen: the rings lie in memory, so a ring that keeps an entry for longer than the radio holds back its
 // interrupts (at most 0.26 ms, HAL_SRNG_INT_TIMER_THRESHOLD_*) without its vector having come has lost one. As long as that does not
 // happen, the thread sleeps until an interrupt, a frame to send, or the next timer of the Linux driver. If it does, the old rhythm is back.
 //
-//   kern.pong_wifi_irq         1 like that (default), 0 look every 2 ms as before. Root, at any time. Boot argument pong-wifi-irq=0.
+//   kern.pong_wifi_irq         1 like that (default), 0 look every 2 ms. Root, at any time. Boot argument pong-wifi-irq=0.
 //   kern.pong_wifi_irq_status  sleeps or polls, how often a ring had an entry before its interrupt, and how often that never came
 struct Idle {
  enum {Proof=8,GraceMs=4,Rest=100,TooLate=16,PauseMs=10000,ForgiveMs=600000};

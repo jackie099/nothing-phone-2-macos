@@ -42,7 +42,7 @@ static void ba_request(const u8 *b){
   ba_counts[BaAsked]++;
   const unsigned last[]={tid,asked,!!(capab&IEEE80211_ADDBA_PARAM_POLICY_MASK),capab&IEEE80211_ADDBA_PARAM_AMSDU_MASK,timeout,ssn,limit?0:~0u};
   memcpy(ba_last,last,sizeof last);
-  if(!limit)return;   /* as before: the access point gets no answer */
+  if(!limit)return;   /* switched off: the access point gets no answer */
   if(tid<ARRAY_SIZE(C.ba)&&C.sta->deflink.ht_cap.ht_supported){
     if(!(capab&IEEE80211_ADDBA_PARAM_POLICY_MASK))status=WLAN_STATUS_INVALID_QOS_PARAM;
     else if(C.ba[tid].on&&C.ba[tid].token==b[2]){

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * How much clock a temperature leaves (kern.pong_heat). Numbers only, no hardware and no kernel calls here, so that
- * tests/heat.c can run all of it on the Mac against a made-up phone that warms up.
+ * tests/power can run all of it on the Mac against a made-up phone that warms up.
  *
  * One line for all: up to 85 C everything, from there 5 percent of the top clock less per degree, so half of it at 95 C.
  * Where the numbers come from:

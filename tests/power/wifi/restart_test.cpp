@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The dispatcher, its restart, the part for macOS and Bluetooth's thread as built, on a clock of our own: with a made-up chip, a made-up
+// Linux part whose variables lie in the same section as the real ones, and a made-up airportd. restart_test NAME. V=1: with the log.
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nw_abi.h"
+extern "C" [[noreturn]] void _exit(int);
+static int checks; static uint64_t ms=1000;
+#define CHECK(c,...) do{checks++;if(!(c)){printf("FAIL %d at %llu ms: ",__LINE__,(unsigned long long)ms);printf(__VA_ARGS__);printf("\n");fflush(stdout);_exit(1);}}while(0)
+// ---- threads: one runs at a time, a sleep hands over to the one that is due first
+struct Thread{pthread_t p;pthread_cond_t c;uint64_t due;bool gone;void (*fn)(void *,int);void *arg;};
+static Thread th[32];static unsigned threads=1,self;static pthread_mutex_t big=PTHREAD_MUTEX_INITIALIZER;static __thread unsigned me;
+static void hand(bool gone){
+ unsigned best=~0u;for(unsigned i=1;i<=threads;i++){unsigned k=(me+i)%threads;if(!th[k].gone&&(best==~0u||th[k].due<th[best].due))best=k;}
+ if(th[best].due>ms)ms=th[best].due;
+ self=best;if(best==me)return;
+ pthread_cond_signal(&th[best].c);
+ while(!gone&&self!=me)pthread_cond_wait(&th[me].c,&big);
+}
+extern "C" void IOSleep(unsigned n){th[me].due=ms+n;hand(false);}
+extern "C" void IODelay(unsigned){}
+static void *body(void *a){me=unsigned(uintptr_t(a));pthread_mutex_lock(&big);while(self!=me)pthread_cond_wait(&th[me].c,&big);th[me].fn(th[me].arg,0);CHECK(false,"a thread returned");return nullptr;}
+typedef int kern_return_t,wait_result_t;typedef Thread *thread_t;enum{KERN_SUCCESS=0,THREAD_AWAKENED=0};static int noThread;
+static kern_return_t kernel_thread_start(void (*fn)(void *,wait_result_t),void *arg,thread_t *t){
+ if(noThread)return 5;
+ Thread &n=th[threads];n.c=PTHREAD_COND_INITIALIZER;n.due=ms;n.fn=fn;n.arg=arg;*t=&n;pthread_create(&n.p,nullptr,body,reinterpret_cast<void *>(uintptr_t(threads++)));return 0;}
+static void thread_deallocate(thread_t){}
+static thread_t current_thread(){return th+me;}
+[[noreturn]] static void thread_terminate(thread_t t){CHECK(t==th+me,"only itself");t->gone=true;hand(true);pthread_mutex_unlock(&big);pthread_exit(nullptr);}
+#define THREAD_CONTINUE_NULL 0
+static void thread_block(int){}
+// ---- the kernel
+static char logged[1<<20];
+static void IOLog(const char *f,...){char b[600];va_list a;va_start(a,f);vsnprintf(b,sizeof b,f,a);va_end(a);strlcat(logged,b,sizeof logged);if(getenv("V"))printf("[%7llu] %s",(unsigned long long)ms,b);}
+static void *IOMallocData(size_t n){return malloc(n);}
+static void IOFreeData(void *p,size_t){free(p);}
+struct IOLock{bool held;};static IOLock *IOLockAlloc(){return new IOLock{};}
+static void IOLockLock(IOLock *l){while(l->held)IOSleep(1);l->held=true;}static void IOLockUnlock(IOLock *l){l->held=false;}
+static int PE_parse_boot_argn(const char *n,void *v,size_t){if(strcmp(n,"pong-wifi"))return 0;*static_cast<unsigned *>(v)=1;return 1;}
+static uint64_t mach_continuous_time(){return ms*1000000;}static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n){*n=t;}
+static unsigned gpu=5,touch=208;static int shutting;
+extern "C" int get_system_inshutdown(void){return shutting;}extern "C" void bt_ring(void){}
+// ---- the board
+namespace {
+unsigned phase,stopRequested,rescan;bool quietBoot;uint64_t initDeadline;
+static unsigned trace[256],traced;
+void traceState(unsigned value){if(quietBoot)IOLog("PongWifi: state=%u\n",value);}
+void bell();
+void state(unsigned value){__atomic_store_n(&phase,value,__ATOMIC_RELEASE);trace[traced++]=value;bell();traceState(value);}
+bool desktopReady(){return gpu==5&&touch==208;}
+enum class AutoGate{Desktop,Adsp,OptIn};
+AutoGate autoGate(){return desktopReady()?AutoGate::OptIn:AutoGate::Desktop;}
+bool cancel(){return __atomic_load_n(&stopRequested,__ATOMIC_ACQUIRE)||get_system_inshutdown();}
+uint64_t now(){return ms;}
+void log(int level,const char *s){if(level<(quietBoot?5:7))IOLog("PongWifi[%d]: %s\n",level,s);}
+}
+// The chip: levels of the pins 80 to 207, what it was told, and that it writes into memory whenever it can.
+static bool level[208],stuck[208];static bool liveRoute,armed;static unsigned lifeOfArena,lives;static int failLink,failRoute,failWithdraw,failStart,starts;
+static bool alive(){return level[80]||level[81];}
+static bool canWrite(){return level[80]&&level[94]&&liveRoute;}
+struct Regs{bool v;unsigned r(unsigned o)const{unsigned p=80+o/4096;CHECK(p<208&&(o&4095)==4,"pin register %x",o);return level[p]?3:0;}void w(unsigned,unsigned){}};
+struct Parf{unsigned r(unsigned){return 6;}void w(unsigned,unsigned){}};
+static Regs tlmm;static Parf parf,cfg;static bool hostMmioReady=true;static struct{volatile uint8_t *v;}bar;static unsigned msiCap;
+static void pin(unsigned p,unsigned,int v){if(v>=0&&!stuck[p])level[p]=v;}
+constexpr size_t ArenaBytes=1<<20;static struct{unsigned at,bytes;bool used;}blocks[4];static unsigned blockCount;static bool dmaOwned;
+static unsigned msiArrivals,dispatches,late,peakUs,pendingVectors;static uint64_t irqAt,nextCheck,hotUntil;static unsigned idleAgain;
+static void reportMsi(){}
+namespace {
+#include "Idle.h"
+Idle naps;
+unsigned counter(const unsigned *p){return __atomic_load_n(p,__ATOMIC_RELAXED);}
+// LinkRest.h: only that somebody asks. kern.pong_wifi_rest is 0 here, so the link must never be told to rest.
+bool linkRests;unsigned linkAwake,linkAsleep;bool linkRest(bool on){CHECK(false,"link rests %d",on);return false;}void linkLook(){}
+}
+static unsigned idleMs(){return 10;}
+static int dispatcher=-1;static bool woken;
+static void signalWorker(){woken=true;if(dispatcher>=0&&th[dispatcher].due>ms)th[dispatcher].due=ms;}
+static void waitWorker(unsigned n){if(woken){woken=false;return;}dispatcher=me;IOSleep(n);dispatcher=-1;woken=false;}
+static bool isolation();static bool withdraw();
+static int busy;extern "C" bool pong_audio_route_lock(void){if(busy)return false;busy=1;return true;}extern "C" void pong_audio_route_unlock(void){busy=0;}
+static bool isolation(){CHECK(!liveRoute,"routed twice");if(failRoute){failRoute--;return false;}if(!desktopReady())return false;dmaOwned=liveRoute=true;return true;}
+static bool withdraw(){if(!liveRoute)return true;if(!desktopReady())return false;if(failWithdraw){failWithdraw--;return false;}CHECK((!level[80]||stuck[80])&&!level[94],"the chip is off before its route goes");liveRoute=false;return true;}
+static bool coldLink();static bool survey(bool,bool){return true;}static bool image(bool){return true;}static int cfgRead(int,int,uint32_t *){return 0;}static int cfgWrite(int,int,uint32_t){return 0;}
+static int msiTarget(uint32_t *,uint32_t *,uint32_t *){return 0;}static void *mapPhys(uint64_t,size_t){return nullptr;}
+static bool armMsi(){CHECK(!armed,"interrupts twice");armed=true;return true;}static void disarmMsi(){armed=false;}
+namespace {
+size_t heapBytes;
+void *alloc(size_t n){heapBytes+=n;return malloc(n);}void freeHeap(void *p){free(p);}
+void *dmaAlloc(size_t,uint64_t *){return nullptr;}void dmaFree(size_t,void *,uint64_t){}uint64_t dmaMap(void *,size_t,int){return 0;}void dmaSync(uint64_t,size_t,int){}int fwGet(const char *,const uint8_t **,size_t *){return -1;}
+[[noreturn]] void finish(bool);
+}
+extern "C" int nw_wifi_firmware_error(void);
+static void halt(){finish(true);}
+static void poll(){if(cancel())finish(false);if(nw_wifi_firmware_error()){log(3,"firmware failed");halt();}if(initDeadline&&now()>initDeadline){log(3,"firmware/scan deadline");halt();}}
+static void sleep(unsigned n){while(n){poll();unsigned part=n>100?100:n;IOSleep(part);n-=part;}poll();}
+// ---- the made-up Linux part. All its variables lie where the real ones lie.
+#define LINUX __attribute__((section("__DATA,__pong11")))
+extern "C" {
+LINUX int nw_wifi_scan_aborted=0;LINUX unsigned nw_wifi_rekey=0,nw_wifi_rekey_test=0,nw_wifi_agg=1,nw_wifi_count_again=0,nw_wifi_fix=31,nw_wifi_break=0,nw_wifi_band=0,nw_wifi_ghost=0,nw_wifi_rest=0;LINUX struct nw_wifi_stats nw_wifi_stats={};
+LINUX unsigned nw_wifi_reused=0,nw_wifi_allocated=0,nw_wifi_peak_rx=0,nw_wifi_step_busy=0,nw_wifi_step_idle=0,nw_wifi_refilled=0,nw_wifi_short=0,nw_wifi_rx_path[4]={},nw_wifi_tx_path[4]={};
+}
+LINUX static int running=0,firmwareError=0,secret=0;LINUX static unsigned sta=0,scanning=0;LINUX static uint64_t due=0;LINUX static const nw_wifi_events *ev=nullptr;LINUX static void *ring=nullptr;LINUX static int lockHeld=0;
+static unsigned connects,scansAsked;static uint8_t lastSwitches[4];
+extern "C" {
+int nw_wifi_firmware_error(void){return firmwareError;}
+int nw_wifi_rekey_text(char *t,unsigned n){return snprintf(t,n,"rekey");}int nw_wifi_agg_text(char *t,unsigned n){return snprintf(t,n,"agg");}int nw_wifi_link_text(unsigned,char *,unsigned){return 0;}int nw_wifi_join_text(char *t,unsigned n){return snprintf(t,n,"join");}
+unsigned nw_wifi_queue_drops(void){return 0;}int nw_wifi_dump_ready(void){return 1;}void nw_wifi_dump_words(void){}void nw_wifi_scrub(void){secret=0;}
+void nw_wifi_set_events(const nw_wifi_events *e){ev=e;}
+int nw_wifi_start(const lx_platform *p,const nw_board *){
+ CHECK(!running&&!firmwareError&&!secret&&!sta&&!scanning&&!ring&&!lockHeld&&!nw_wifi_stats.stage&&!nw_wifi_break,"Linux starts as after a boot");
+ CHECK(liveRoute&&level[80]&&level[94]&&blockCount==1&&!blocks[0].used&&blocks[0].bytes==ArenaBytes,"after the power, with the whole memory free");
+ starts++;lifeOfArena=++lives;running=1;ring=p->alloc(100000);nw_wifi_stats.stage=1;p->sleep_ms(1500);if(failStart){failStart--;nw_wifi_stats.last_err=-5;return -5;}nw_wifi_stats.stage=2;return 0;}
+int nw_wifi_scan(const uint8_t *,size_t){if(!running||scanning)return -1;scanning=1;scansAsked++;due=ms+3000;nw_wifi_stats.scans++;return 0;}
+int nw_wifi_bss_count(void){return running?1:0;}
+int nw_wifi_bss_get(int i,struct nw_bss_info *b){if(i)return -1;memset(b,0,sizeof *b);b->ssid_len=4;memcpy(b->ssid,"test",4);b->freq_mhz=5765;b->bssid[0]=2;return 0;}
+static int connect(){if(!running||firmwareError)return -1;connects++;secret=1;sta=NW_STA_AUTH;due=ms+400;return 0;}
+int nw_wifi_connect(const uint8_t *,size_t,const uint8_t *,const char *,size_t){return connect();}
+int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *){return connect();}
+void nw_wifi_disconnect(void){sta=NW_STA_IDLE;}
+void nw_wifi_status_get(struct nw_wifi_status *s){memset(s,0,sizeof *s);s->state=sta;s->channels=running&&nw_wifi_stats.stage>=4?38:0;s->bssid[0]=2;}
+unsigned nw_wifi_channels(uint16_t *c,unsigned){c[0]=5765;return 1;}
+void nw_wifi_current(struct nw_bss_info *b){nw_wifi_bss_get(0,b);}
+// 0 goes on, 1 stops outside, 2 stops deep inside a wait with a lock held
+static int stopNow;
+int nw_wifi_step(void){
+ CHECK(running,"step");if(canWrite())CHECK(lifeOfArena==lives,"memory of its own life");
+ if(firmwareError)return firmwareError;
+ if(nw_wifi_break||stopNow==1){stopNow=0;nw_wifi_break=0;firmwareError=-5;nw_wifi_stats.last_err=-5;return -5;}
+ if(stopNow==2){stopNow=0;lockHeld=1;firmwareError=-5;nw_wifi_stats.last_err=-5;sleep(100);CHECK(false,"came back");}
+ if(nw_wifi_stats.stage==2){nw_wifi_stats.stage=4;sta=NW_STA_IDLE;scanning=1;due=ms+3000;return 1;}
+ if(scanning&&ms>=due){scanning=0;if(sta==NW_STA_OFF)sta=NW_STA_IDLE;ev->scan_done();return 1;}
+ if(sta==NW_STA_AUTH&&ms>=due){sta=NW_STA_UP;ev->connect_done(0);return 1;}
+ return 0;}
+int pong_wifi_flag(int){return 1;}int pong_wifi_join(void){return connect();}int wifi_crypto_ready(void){return 1;}
+static bool carrier;void pong_wifi_rx(const uint8_t *,size_t){}bool pong_wifi_drain(void){return false;}void pong_wifi_net_stats(void){}int pong_wifi_en1(const uint8_t *){return 0;}
+int pong_wifi_link(bool on){carrier=on;return 0;}
+void read_random(void *p,size_t n){memset(p,4,n);}bool pong_usb_active(void){return true;}
+extern unsigned pong_wifi_restart,pong_wifi_rest;unsigned pong_wifi_restart=3,pong_wifi_rest=0;unsigned nw_wifi_resting(void){return 0;}bool pong_panel_dark(void){return touch!=208;}
+unsigned pong_air_counts[7];
+unsigned pong_wifi_state(void);
+}
+// ---- airportd: hears the events
+static struct{unsigned available,scanDone,assoc,down,up,power,failed;}heard;static bool native=true;static uint64_t joinAt;
+extern "C" int pong_air_event(unsigned e,void *p,unsigned){
+ if(e==55){heard.available++;if(native)joinAt=ms+500;}if(e==10)heard.scanDone++;if(e==1)heard.power++;if(e==3){if(static_cast<uint32_t *>(p)[6]==3)heard.up++;else heard.down++;}if(e==9){heard.assoc++;if(p&&static_cast<uint32_t *>(p)[133]!=1)heard.failed++;}return 0;}
+#include "WcnLease.h"
+#include "Worker_test.inc"
+extern "C" {unsigned pong_air_boot_counts[AirMetricCount];}
+// ---- Bluetooth
+static unsigned btSessions,btDelay=150,btFault,btPark;static bool btHangs;
+namespace {void bell(){}}
+static int bt_offlineSeen;static bool mending;static void bt_offline(int e){CHECK(e,"an error for the client");bt_offlineSeen=e;mending=false;}
+static void bt_mending(bool on){CHECK(!on||!mending,"told twice");mending=on;}static bool bt_rearm(){return true;}static bool bt_needed(){return true;}static bool pong_bt_flag(){return true;}
+namespace bt {
+#include "BtStop_test.inc"
+static void record(int,int){}enum{Result,Faults,Overlay};static void bump(int){}static unsigned romOnly,native;static bool unclean;
+static int cycle(bool,bool,bool &attempted){
+ attempted=true;
+ CHECK(!mending,"BlueTool still waits for a radio that starts");
+ {WcnLease lease;if(!lease.held||stopped())return EBUSY;if(!desktopReady()||pong_wifi_state()!=15)return EAGAIN;
+  CHECK(level[80],"Bluetooth needs the rails and the clock");level[204]=true;level[81]=true;IOSleep(5);level[204]=false;
+  for(int i=0;i<30;i++){IOSleep(100);if(stopped()){IOSleep(btDelay);level[81]=btHangs;return ECANCELED;}}}
+ btSessions++;publish(13);
+ int rc=0;for(;;){if(stopped()){rc=ECANCELED;break;}if(btFault){btFault=0;rc=EIO;break;}if(btPark){btPark=0;break;}IOSleep(200);}
+ IOSleep(btDelay);level[81]=btHangs;return rc;}
+#include "BtWorker_test.inc"
+}
+static bool coldLink(){
+ CHECK(!level[80]&&!level[81]&&!level[94]&&!level[204]&&!liveRoute&&!armed,"cold: 80=%d 81=%d 94=%d 204=%d route=%d",level[80],level[81],level[94],level[204],liveRoute);
+ CHECK(desktopReady(),"votes need the desktop");CHECK(phase==1,"state 1");CHECK(!running&&!firmwareError,"Linux as before the first start");
+ tlmm.v=true;IOSleep(400);if(failLink){failLink--;return false;}level[80]=level[94]=true;IOSleep(800);return !cancel();}
+// ---- the test
+static bool until(unsigned want,unsigned most){for(uint64_t end=ms+most;ms<end;){if(phase==want)return true;IOSleep(20);}return phase==want;}
+static int air(bool set,int type,unsigned n,uint8_t *d){static unsigned cur;int32_t v=0;uint32_t len=n;return pong_air_dispatch(set,type,&v,&len,d,&cur);}
+static uint8_t big_[0x3c00];
+static int associate(){memset(big_,0,sizeof big_);uint32_t w=1;memcpy(big_,&w,4);auto t=reinterpret_cast<Air::Target *>(big_+16);t->length=4;memcpy(t->name,"test",4);t->cipher=6;t->bytes=32;return air(true,Air::Associate,656,big_);}
+static int scan(){memset(big_,0,sizeof big_);return air(true,Air::Scan,0x38,big_);}
+static int power(unsigned on){memset(big_,0,sizeof big_);memcpy(big_+8,&on,4);return air(true,Air::Power,12,big_);}
+static bool powerIs(){memset(big_,0,sizeof big_);CHECK(!air(false,Air::Power,24,big_),"power");uint32_t v;memcpy(&v,big_+8,4);return v;}
+static void airportd(void *,int){for(;;){IOSleep(100);if(pong_wifi_state()>=6){uint8_t p[24];(void)air(false,Air::Power,24,p);}if(joinAt&&ms>=joinAt&&pong_wifi_state()==6){joinAt=0;(void)associate();}}}
+static void bluetooth(){IOSleep(5000);thread_t t;bt::publish(1);kernel_thread_start(bt::workerBT,&bt::native,&t);}
+static void up(){thread_t t;kernel_thread_start(airportd,nullptr,&t);CHECK(!requestWifi(1,true),"start");CHECK(until(15,60000),"first link, state %u",phase);CHECK(connects==1&&heard.up==1&&carrier&&ms<15000,"joined by macOS");}
+static bool has(const char *s){return strstr(logged,s);}
+static uint64_t stopAt;static void stopIt(int how){stopAt=ms;stopNow=how;for(int i=0;i<300&&stopNow;i++)IOSleep(20);CHECK(!stopNow,"stopped");IOSleep(400);}
+static void backAgain(unsigned pause,unsigned nth){
+ const unsigned before=connects;const auto was=heard;
+ CHECK(phase==Restarting&&!carrier,"state %u",phase);IOSleep(1000);CHECK(!level[80]&&!level[81]&&!level[94]&&!liveRoute&&!armed,"all off");
+ CHECK(until(1,pause*1000+3000)&&ms-stopAt>=pause*1000&&ms-stopAt<pause*1000+4000,"pause of %u s, was %llu ms",pause,(unsigned long long)(ms-stopAt));
+ CHECK(until(15,60000),"back, state %u",phase);CHECK(connects>before&&heard.up==was.up+1&&heard.available>was.available&&carrier,"by macOS's own join");CHECK(restarts==nth,"count");}
+static void stops(){
+ up();bluetooth();IOSleep(10000);CHECK(btSessions==1&&level[81],"Bluetooth runs");
+ nw_wifi_fix=29;nw_wifi_agg=8;nw_wifi_rekey=3;nw_wifi_band=5;nw_wifi_ghost=0;naps.allow(false);
+ unsigned down=heard.down;stopIt(2);CHECK(heard.down==down+1,"macOS hears that the link is lost");CHECK(associate()==EBUSY&&scan()==EBUSY,"nothing is accepted meanwhile");CHECK(powerIs(),"power stays on");
+ for(unsigned c=1;c<=12;c++)if(c!=10)CHECK(requestWifi(c,false)==EBUSY,"request %u",c);
+ backAgain(5,1);CHECK(nw_wifi_fix==29&&nw_wifi_agg==8&&nw_wifi_rekey==3&&nw_wifi_band==5&&!naps.allowed,"switches stay");CHECK(heapLeft>=100000&&heapLeft<200000,"heap %zu",heapLeft);
+ IOSleep(40000);CHECK(btSessions==2&&level[81],"Bluetooth is back");
+ stopIt(1);backAgain(30,2);IOSleep(40000);CHECK(btSessions==3,"Bluetooth again");CHECK(!requestWifi(11,false),"by request");stopAt=ms;IOSleep(400);backAgain(120,3);IOSleep(40000);CHECK(btSessions==4,"and again");
+ stopIt(1);IOSleep(2000);CHECK(phase==11&&!level[80]&&!level[81]&&!liveRoute&&!carrier,"the fourth stays off: state %u",phase);IOSleep(400000);CHECK(phase==11&&starts==4&&bt::phaseBT==11,"for good, Bluetooth %u",bt::phaseBT);CHECK(associate()==ENXIO,"macOS is told so");}
+static void off(){up();bluetooth();IOSleep(10000);pong_wifi_restart=0;stopIt(2);IOSleep(1000);CHECK(phase==11&&trace[traced-2]==9&&!liveRoute&&!level[80],"as before");IOSleep(400000);CHECK(starts==1&&phase==11&&bt::phaseBT==11&&associate()==ENXIO,"for good");}
+static void dark_(){up();touch=100;stopIt(1);CHECK(phase==Restarting&&liveRoute&&!level[80],"the route waits for the touch panel");IOSleep(3600000);CHECK(phase==Restarting&&liveRoute&&starts==1,"for as long as the screen is off");touch=208;CHECK(until(15,30000)&&starts==2,"then it goes on, state %u",phase);}
+static void cancelled(){up();stopIt(1);CHECK(phase==Restarting,"waits");CHECK(!requestWifi(0,false),"off by request");IOSleep(1500);CHECK(phase==10&&associate()==ENXIO&&starts==1,"state %u",phase);IOSleep(100000);CHECK(phase==10,"stays");}
+static void shutdown_(){up();stopIt(1);shutting=1;IOSleep(1500);CHECK(phase==10&&starts==1,"shutdown, state %u",phase);}
+static void firstStart(){failLink=1;failStart=1;thread_t t;kernel_thread_start(airportd,nullptr,&t);CHECK(!requestWifi(1,true),"start");CHECK(until(Restarting,10000)&&associate()==ENXIO,"no link, and macOS has not met the radio yet");CHECK(until(15,90000)&&restarts==2&&starts==2,"third time lucky: state %u restarts %u",phase,restarts);}
+static void route(){up();stopIt(1);failRoute=1;CHECK(until(11,30000),"state %u",phase);CHECK(starts==1&&restarts==1&&!level[80]&&!level[94],"no second try with the route");}
+static void routeStays(){up();failWithdraw=5;stopIt(1);CHECK(until(11,30000)&&liveRoute&&starts==1&&has("route uncertain"),"state %u",phase);}
+static void routeLater(){up();failWithdraw=1;stopIt(1);CHECK(until(15,30000)&&starts==2,"one refusal is asked again, state %u",phase);}
+static void pinStays(){up();stuck[80]=true;stopIt(1);CHECK(phase==11&&starts==1&&has("reset output mismatch"),"state %u",phase);}
+static void btStays(){up();btHangs=true;bluetooth();IOSleep(10000);stopIt(1);CHECK(phase==Restarting,"waits");CHECK(until(11,30000)&&starts==1&&has("still has power"),"state %u",phase);}
+static void btStarts(){up();thread_t t;bt::publish(1);kernel_thread_start(bt::workerBT,&bt::native,&t);IOSleep(1000);CHECK(counter(&wcnBusy),"in the middle of its start");btDelay=6000;stopIt(1);CHECK(until(15,60000)&&starts==2,"waits for it, state %u",phase);IOSleep(60000);CHECK(btSessions==1&&level[81],"then Bluetooth");}
+static void btParked(){up();bluetooth();IOSleep(10000);btPark=1;IOSleep(1500);btFault=0;stopIt(1);CHECK(until(15,60000),"state %u",phase);IOSleep(60000);CHECK(btSessions>=2&&level[81]&&bt::phaseBT==13,"phase %u",bt::phaseBT);}
+static void btOwnFault(){up();bluetooth();IOSleep(10000);btFault=1;IOSleep(30000);CHECK(btSessions==2,"its own fault as before");CHECK(phase==15&&starts==1,"Wi-Fi does not care");bt::stopBT=1;IOSleep(1000);CHECK(bt::phaseBT==11&&!level[81],"ends");}
+static void powerOff(){up();stopIt(1);CHECK(!power(0),"off in the pause");CHECK(until(6,60000),"starts all the same, state %u",phase);IOSleep(120000);CHECK(!powerIs()&&phase==6&&connects==1&&heard.power,"but does not join");CHECK(!power(1),"on");IOSleep(500);CHECK(!associate(),"macOS joins");CHECK(until(15,10000),"state %u",phase);}
+static void powerTwice(){up();stopIt(1);CHECK(!power(0)&&!power(1),"off and on in the pause");CHECK(until(15,60000)&&powerIs(),"state %u",phase);}
+static void askedBefore(){up();IOSleep(30000);CHECK(!associate(),"another join");CHECK(until(12,5000)||true,"");const unsigned failed=heard.failed;stopIt(1);CHECK(heard.failed==failed+1,"it gets its answer");CHECK(until(15,60000),"state %u",phase);
+ IOSleep(30000);const unsigned scans=heard.scanDone;CHECK(!scan(),"scan");IOSleep(200);stopIt(1);CHECK(heard.scanDone==scans+1,"a scan under way is answered");}
+static void profile(){native=false;thread_t t;(void)t;CHECK(!requestWifi(1,true),"start");CHECK(until(15,90000)&&connects==1,"by the profile");stopIt(1);CHECK(until(15,120000)&&connects==2&&starts==2,"again by the profile, state %u",phase);}
+static void noneLeft(){up();noThread=1;stopIt(1);CHECK(phase==11&&associate()==ENXIO,"no thread: state %u",phase);}
+int main(int,char **argv){
+ setvbuf(stdout,nullptr,_IOLBF,0);th[0].c=PTHREAD_COND_INITIALIZER;pthread_mutex_lock(&big);level[95]=level[96]=true;
+ static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
+ if(!argv[1]){for(auto &a:all)puts(a.name);return 0;}
+ for(auto &a:all)if(!strcmp(a.name,argv[1])){a.f();printf("PASS %s %d checks, %llu s\n",a.name,checks,(unsigned long long)(ms/1000));fflush(stdout);_exit(0);}
+ return 2;}

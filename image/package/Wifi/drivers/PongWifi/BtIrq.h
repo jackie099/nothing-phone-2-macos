@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The radio thread sleeps until the UART has bytes, the client has written, or its own next deadline. It used to look every millisecond.
+// The radio thread sleeps until the UART has bytes, the client has written, or its own next deadline.
 // stock-cape.dts, qup_uart@894000 (QUP 2, serial engine 5): interrupts <0 0x24b 4>, so SPI 587, level.
 //
-//   kern.pong_bt_irq         1 sleep like that (default), 0 look every millisecond as before. Root, at any time. Boot argument pong-bt-irq=0.
+//   kern.pong_bt_irq         1 sleep like that (default), 0 look every millisecond. Root, at any time. Boot argument pong-bt-irq=0.
 //   kern.pong_bt_irq_status  is the interrupt attached and trusted, how often did it come, sleeps with and without trust
 //
 // The handler only masks the line and wakes the thread. It touches no register of the serial engine, whose clock can be off. The thread

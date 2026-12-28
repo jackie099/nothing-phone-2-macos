@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Switch and counters for powering off idle cores (notes/idlepower). The work is done in ArmCpu.cpp (psciIdleEnter) and osfmk/arm64/cpu.c.
+// Switch and counters for powering off idle cores. The work is done in ArmCpu.cpp (psciIdleEnter) and osfmk/arm64/cpu.c.
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/kauth.h>
