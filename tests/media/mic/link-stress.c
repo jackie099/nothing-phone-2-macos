@@ -10,7 +10,7 @@
 static struct mic_link l;
 static PongMicPCM ring;
 static int16_t memory[MIC_MEMORY/2];
-static unsigned stop,answers,given,periods;
+static unsigned stop,answers,given,periods,rounds;
 void mic_hw_fresh(const void *p,size_t n) {(void)p;(void)n;}
 static void nap(unsigned us) {nanosleep(&(struct timespec){.tv_nsec=us*1000L},NULL);}
 static unsigned dice(unsigned *s) {return *s=*s*1103515245u+12345u,*s>>16&0x7fff;}
@@ -50,6 +50,7 @@ static void *worker(void *unused)
                 if (!mic_link_receive(&l,out,k,now)) abort();   // twice does no harm
             }
         }
+        __atomic_fetch_add(&rounds,1,__ATOMIC_RELEASE);
         nap(20);
     }
     return NULL;
@@ -102,7 +103,7 @@ int main(void)
             if (r==MicUnsent) break;
             // On the phone this is the end until a reboot. Here the worker's answer is awaited and the link starts anew.
             if (mic_link_begin(&l)) {puts("FAILED: a lost answer was forgotten");return 1;}
-            nap(3000);
+            for (unsigned was=MIC_GET(rounds);MIC_GET(rounds)-was<2;) nap(20);      // one that began after the loss is over
             MIC_SET(l.state,MicIdle);
             break;
         }
