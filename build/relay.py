@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Compile, on this Mac, the kernel sources a Linux UniXNU build could not: those that need Xcode's SDK.
 
-pong macOS port. The Linux build (buildhost, Docker image unixnu-xnu-toolchain:5, UniXNU branch
-pong-linux-arm64e) leaves a request per failed compile in <tree>/build/sdk-relay/requests/: the image's
-clang-24 wrapper and sdk-relay-cc.py record the exact command, its directory, and the SDK slot (the -idirafter
-Kernel.framework headers, Xcode's macOS SDK on a Mac build). For each request this script:
+The Linux build (buildhost, Docker image unixnu-xnu-toolchain:5) leaves a request per failed
+compile in <tree>/build/sdk-relay/requests/: the image's clang-24 wrapper and sdk-relay-cc.py record the
+exact command, its directory, and the SDK slot (the -idirafter Kernel.framework headers, Xcode's macOS
+SDK on a Mac build). For each request this script:
 
   1. copies the headers the command searches (its -I/-idirafter directories, the compile directory,
-     the source's own directory) from the desktop into uefi/sdk-relay/mirror/work/..., one tar stream;
+     the source's own directory) from the build host into mirror/work/... beside this script, one tar stream;
   2. compiles with Xcode's clang: same arguments, minus the Linux wrapper's flags that only emulate
      Apple clang defaults (the request's CROSS_EXTRA_FLAGS), the SDK slot pointed at this Mac's macOS
      SDK Kernel.framework, paths mapped so debug info and __FILE__ read /work/... as on Linux;
@@ -44,15 +44,6 @@ class Desktop:
     def __init__(self, host, root, container_root):
         self.host, self.root, self.container_root = host, root.rstrip('/'), container_root.rstrip('/')
         self.ssh = ['perl', '-e', 'alarm 240; exec @ARGV', 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host]
-
-    def host_path(self, container_path):
-        """/work/x -> /home/you/pong-uefi-work/x."""
-        if not container_path.startswith(self.container_root + '/'):
-            raise SystemExit(f'not under {self.container_root}: {container_path}')
-        return self.root + container_path[len(self.container_root):]
-
-    def container_path(self, host_path):
-        return self.container_root + host_path[len(self.root):]
 
     def sh(self, script):
         return run(self.ssh + [script])
