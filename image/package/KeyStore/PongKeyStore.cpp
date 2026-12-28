@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The board's half of the software key store (NativeKeyStoreEvents.cpp): the switch, the identity, one log line per call that
 // is new or changes its answer, and the start. After UniXNU-sheng's KeyStoreProbe.cpp and the Xiaomi Pad 8 Pro port.
-//   pong-aks=0   no key store, as before 2026-12-22.
+//   pong-aks=0   no key store.
 // The wrapping key comes from /chosen unique-chip-id. That number is private and is never printed, but it is not a secret in
 // the cryptographic sense: this is NOT hardware data protection. It must stay the same, or saved items cannot be opened.
 #include <IOKit/IOLib.h>
