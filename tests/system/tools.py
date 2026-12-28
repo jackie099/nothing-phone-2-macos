@@ -28,23 +28,37 @@ def refused(what, function, *arguments):
     expect(what, 'accepted', 'refused')
 
 
-def request(folder):
-    """check.py: kernel sources live in the track inside pong-reset.patch, so one edited patch needs all of them beside it."""
+def request():
+    """check.py: what goes to the build, and that an edited pong-reset.patch does not take back the kernel sources that the track carries in it."""
     tool = runpy.run_path(str(PORT / 'check.py'))
-    for name in ('xnu/bsd/kern/a.c', 'xnu/osfmk/b.h', RESET, NMETAL, 'patches/xnu-12377/pong-smp.patch', 'package/Gpu/x.c', 'package/Ufs/y.c'):
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text('x')
-    ask = lambda *rows: tool['request']([tuple(r.split()) for r in rows], folder)  # noqa: E731
-    path = lambda *names: [f'{n.replace("xnu/", "xnu:", 1) if n.startswith("xnu/") else n}={folder / n}' for n in names]  # noqa: E731
-    both = path('xnu/bsd/kern/a.c', 'xnu/osfmk/b.h')
-    expect('a board file', ask('M package/Gpu/x.c'), (path('package/Gpu/x.c'), []))
-    expect('a deleted board file', ask('D package/Gpu/old.c'), (['package/Gpu/old.c=-'], []))
-    expect('a kernel source', ask('M xnu/osfmk/b.h'), (both[1:], []))
-    expect('a patch', ask('M patches/xnu-12377/pong-smp.patch'), (path('patches/xnu-12377/pong-smp.patch', RESET) + both, []))
-    expect('the patch that carries them', ask(f'M {RESET}', 'M xnu/osfmk/b.h'), (path(RESET) + both, []))
-    expect('a kernel source back to the original', ask('D xnu/bsd/kern/gone.c'), (path(RESET) + both, []))
-    expect('storage', ask('M package/Ufs/y.c', 'M package/Gpu/x.c'), (path('package/Gpu/x.c'), ['package/Ufs/y.c']))
-    expect('what the build renews', ask(f'M {NMETAL}'), ([], [NMETAL]))
+    ask = lambda *rows: tool['request']([tuple(r.split()) for r in rows], Path('/i'))  # noqa: E731
+    expect('a board file', ask('M package/Gpu/x.c', 'A package/Gpu/new.c'), (['package/Gpu/x.c=/i/package/Gpu/x.c', 'package/Gpu/new.c=/i/package/Gpu/new.c'], False, []))
+    expect('a deleted board file', ask('D package/Gpu/old.c'), (['package/Gpu/old.c=-'], False, []))
+    expect('a kernel source', ask('M xnu/osfmk/b.h'), (['xnu:osfmk/b.h=/i/xnu/osfmk/b.h'], False, []))
+    expect('a patch', ask('M patches/xnu-12377/pong-smp.patch'), (['patches/xnu-12377/pong-smp.patch=/i/patches/xnu-12377/pong-smp.patch'], False, []))
+    expect('the patch that carries kernel sources', ask(f'M {RESET}'), ([], True, []))
+    expect('a kernel source back to the original', ask('D xnu/bsd/kern/gone.c'), ([], True, []))
+    expect('storage', ask('M package/Ufs/y.c', 'M package/Gpu/x.c'), (['package/Gpu/x.c=/i/package/Gpu/x.c'], False, ['package/Ufs/y.c']))
+    expect('what the build renews', ask(f'M {NMETAL}'), ([], False, [NMETAL]))
+    part = lambda name, text: f'--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,2 @@\n x\n+{text}\n'  # noqa: E731
+    track = 'old head\n' + part('a.c', 'old') + part('k.c', 'folded source') + part('gone.c', 'folded source')
+    new = 'head\n' + part('a.c', 'new') + part('k.c', 'base') + part('b.c', 'new') + part('gone.c', 'base')
+    expect('both together', tool['carrier'](track, new, {'k.c'}), 'head\n' + part('a.c', 'new') + part('b.c', 'new') + part('gone.c', 'base') + part('k.c', 'folded source'))
+
+
+def lines():
+    """check.py --lines: what stays keeps its line number."""
+    pad = runpy.run_path(str(PORT / 'check.py'))['same_lines']
+    old = 'a\n/* one\n * two */\nb\n#define M \\\n\tx \\\n\ty \\\n\tz\nc\n'
+    new = 'a\n/* one */\nb\n#define M \\\n\tx \\\n\tz\nc\n'
+    got = pad(old, new)
+    expect('lines', [(line, n) for n, line in enumerate(got.splitlines()) if line in 'abc' and line], [(line, n) for n, line in enumerate(old.splitlines()) if line in 'abc'])
+    expect('text', [line for line in got.splitlines() if line.strip('\\')], new.splitlines())
+    expect('a macro stays whole', got.count('\\\n'), old.count('\\\n'))
+    expect('moved text', pad('m\nm\na\nb\nc\n', 'a\nm\nm\nb\nc\n').splitlines()[-2:], ['b', 'c'])
+    patch = '--- a/f\n+++ b/f\n@@ -1,2 +1,5 @@\n x\n+one\n+two\n+three\n y\n@@ -9,1 +12,2 @@\n z\n+gone\n'
+    clean = '--- a/f\n+++ b/f\n@@ -1,2 +1,4 @@\n x\n+1\n+three\n y\n'
+    expect('a patch', pad(patch, clean, True), patch.replace('+one\n+two', '+1\n+').replace('+gone', '+'))
 
 
 def meaning():
@@ -123,9 +137,9 @@ def last_base(folder):
 
 
 with tempfile.TemporaryDirectory() as t:
-    for number, part in enumerate((request, last_base)):
-        (Path(t) / str(number)).mkdir()
-        part(Path(t) / str(number))
+    last_base(Path(t))
+request()
+lines()
 meaning()
 sources()
 fitting()
