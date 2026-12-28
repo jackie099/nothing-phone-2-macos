@@ -345,7 +345,6 @@ static int scm4(uint32_t fn, uint32_t info, uint64_t p0, uint64_t p1, uint64_t p
     const uint64_t begin = now(nullptr);
     int rc = 1;
     for (unsigned busy = 0; busy < 200 && now(nullptr) - begin < 10000000ULL; ++busy) {
-
         uint64_t first = fn, a6 = 0;
         int64_t out_x0 = -1;
         int64_t out_x1 = 0;
@@ -374,7 +373,6 @@ static int scm4(uint32_t fn, uint32_t info, uint64_t p0, uint64_t p1, uint64_t p
             }
             break;
         }
-
         if (out_x0 == -12) {
             IOSleep(30);
             continue;
@@ -431,9 +429,7 @@ static bool authorize()
     };
     PongZapOps ops = {nullptr, 64, zap_ready, zap_publish, scm};
     PongZapResult r = {};
-
     const auto status = PongAdrenoStartZap(&ops, &c, &gpu->zap, &r);
-
     note("PAS13 ZAP auth", status, (uint64_t(r.phase) << 32) | uint32_t(r.transport), uint64_t(r.secure_result));
     return status == PongZapSuccess;
 }
@@ -813,7 +809,7 @@ bool PongAdrenoCpStopContext()
     return true;
 }
 
-// M2 only. Service resources, power, IRQ and both banks stay live until reset.
+// Service resources, power, IRQ and both banks stay live until reset.
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *,NativeAdrenoSubmit *,NativeAdrenoRing *,
     const NativeAdrenoRingClock *,const NativeAdrenoTimer *,const NativeAdrenoAbiDeviceInfo *,uint32_t,uint32_t);
 extern "C" volatile uint32_t native_adreno_wc_enabled;
@@ -853,13 +849,13 @@ extern "C" const char *pong_cp_may_sleep()
     return "the CP does not leave its read pointer in memory";
 }
 
-// Main session gpufault (2026-12-21): a terminated user page fault is logged and cleared; the GPU goes on (Linux msm behaviour).
 static uint32_t pong_user_faults;
 extern "C" unsigned pong_gpu_fault_count(void)
 {
     return __atomic_load_n(&pong_user_faults,__ATOMIC_RELAXED);
 }
-// No limit on their number (2026-12-22): with one, the 65th harmless fault of a boot was never cleared and stopped the GPU for every app.
+// A terminated page fault of an app is logged and cleared, and the GPU goes on, as in Linux's msm. No limit on their number: a harmless
+// fault that is not cleared stops the GPU for every app.
 static bool pong_clear_user_fault()
 {
     if (!gpu || gpu->poisoned) return false;
@@ -1036,23 +1032,22 @@ extern "C" IOReturn pong_gpu_publish_ib(NativeAdrenoVm *vm,const NativeAdrenoSub
         if(gpu->ring.idle(&gpu->clock,100000) || vm->invalidateTlb())return ibFailure("FAIL IB CB0 sync");
         if(sampleIb(buffers[0],1))return kIOReturnIOError;
     }
-    NativeAdrenoVm::PongPublishStats stats{};
-    if(vm->pongPublishSystem(buffers[0].handle,stats))return ibFailure("FAIL IB publish");
+    if(vm->pongPublishSystem())return ibFailure("FAIL IB publish");
     if(cpu && fence==3 && sampleIb(buffers[0],2))return kIOReturnIOError;
     return kIOReturnSuccess;
 }
 
-// gpu10mt3 (main session): IO-coherence probe for pong, ported from the sheng/SM8550 board's coherenceProbe()
-// (kits/sheng/GpuPowerProbe.cpp; walk probe left out, so every table page stays cleaned). Linux's a6xx_catalog marks the
+// IO-coherence probe, from the sheng/SM8550 board's coherenceProbe() (kits/sheng/GpuPowerProbe.cpp) without its probe of the
+// table walks, so every table page stays cleaned. Linux's a6xx_catalog marks the
 // A730 ADRENO_QUIRK_HAS_CACHED_COHERENT and maps cached BOs with IOMMU_CACHE (write-back, inner shareable). Four kernel pages
 // are imported and mapped write-back inner-shareable in the kernel VM, and both directions are proved against DRAM:
 //   read:  the CPU stores new words over lines DRAM still holds old (seen through an uncached io mapping), the GPU copies the
 //          page, and the copy in DRAM must hold the new words, which only the CPU's caches had;
 //   write: the CPU holds clean lines of a page, the GPU copies other words over it, and plain cached loads (no invalidate)
 //          must return the GPU's words.
-// Only both proofs set native_adreno_io_coherent, and then native_adreno_owned_coherent too (gpu-owned-coherent): Turnip gets
-// the cached-coherent memory type the Metal runtime needs for Shared storage (gpu10mt2: "no bundled Vulkan device meets the
-// runtime contract"). pong-coherent=0 skips the probe. Runs once, in the worker, before the service is published.
+// Only both proofs set native_adreno_io_coherent, and then native_adreno_owned_coherent too: Turnip gets the cached-coherent
+// memory type without which the Metal runtime refuses the device. pong-coherent=0 skips the probe. Runs once, in the worker,
+// before the service is published.
 extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern "C" void ml_io_unmap(vm_offset_t addr, vm_size_t size);
 extern "C" volatile uint32_t native_adreno_io_coherent,native_adreno_owned_coherent;
@@ -1147,7 +1142,7 @@ static void pongCoherenceProbe(NativeAdrenoVm *vm)
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
-// gpu-ws (main session): publish the Adreno accelerator for the original macOS Metal discovery (IOServiceMatching("IOAccelerator")
+// Publish the Adreno accelerator for the original macOS Metal discovery (IOServiceMatching("IOAccelerator")
 // -> MetalPluginName -> /Library/GPUBundles/NativeAdrenoMetal.bundle), as the sheng board's publishMetal() does on macOS
 // (kits/sheng/GpuPowerProbe.cpp). The AGXAccelerator class derives from IOGraphicsFamily's IOAccelerator; its static
 // initializer was taken out of __mod_init_func at build time and runs here, after that kext is loaded.
@@ -1235,8 +1230,6 @@ static void pongPublishMetal()
     note("metal accelerator",status?1:0,m[0],m[1]);
 }
 
-// gpu-ws: boot-time bring-up (on by default; boot-arg pong-gpu-auto=0 disables it), the same two steps as sysctl kern.pong_gpu=1 then =3, started from the
-// board's after-IOKitBSDInit probe so the accelerator is registered before WindowServer's Metal wait (30 s) runs out.
 extern "C" unsigned pong_gpu_state(void);
 extern "C" int pong_gpu_request(unsigned);
 // Leave the existing accelerator registered and live clients alone. This
@@ -1265,6 +1258,8 @@ extern "C" int pong_nmetal_select(unsigned mode) {
     return 0;
 }
 
+// Bring-up at boot (boot-arg pong-gpu-auto=0 leaves it out), the same two steps as sysctl kern.pong_gpu=1 then =3, started from the
+// board's after-IOKitBSDInit probe so the accelerator is registered before WindowServer's Metal wait (30 s) runs out.
 static unsigned pongGpuWaitWhile(unsigned busy,unsigned seconds)
 {
     for(unsigned i=0;i<seconds*10 && pong_gpu_state()==busy;++i)IOSleep(100);

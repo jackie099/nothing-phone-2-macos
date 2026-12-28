@@ -231,14 +231,8 @@ public:
      * while trusted, imports their owner maps non-cacheable), and the driver's own synchronized buffers, whose
      * writers cleaned what they stored. Only the mappings with such work are visited. */
     IOReturn publishMapped();
-    struct PongPublishStats {
-        uint64_t bytes=0;
-        uint32_t objects=0,cached=0,ib_cached=2; // 2 if first IB is outside the WC path
-    };
-    IOReturn pongPublishSystem(uint64_t ib_handle,PongPublishStats &stats);
+    IOReturn pongPublishSystem();
     IOReturn pongAcquireSystem(uint64_t next);
-    void pongIbProbe(uint64_t handle,uint64_t iova,unsigned pass) const;
-    void pongUserProbe(uint64_t handle,uint64_t iova,unsigned pass) const;
     /* The submit path saw a CPU-cached word that DRAM did not hold yet in a client's BO: from now on write-combined BOs are maintained
      * like any other (sticky; the safe behaviour of int-070..097). */
     void distrustWriteCombined() {distrust_write_combined_=true;}

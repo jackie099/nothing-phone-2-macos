@@ -163,22 +163,6 @@ sysctl_pong_gpu_pin SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_pin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu_pin, "I", "Pong HFI level 1..13, -1 automatic, throttle overrides pin");
 
-extern unsigned pong_gpu_touch_level;
-static int
-sysctl_pong_gpu_touch_level SYSCTL_HANDLER_ARGS
-{
-#pragma unused(arg1, arg2)
-    int value=(int)pong_gpu_touch_level;
-    int error=sysctl_handle_int(oidp,&value,0,req);
-    if(error || !req->newptr)return error;
-    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
-    if(value<0 || value>13)return EINVAL;
-    __atomic_store_n(&pong_gpu_touch_level,(unsigned)value,__ATOMIC_RELAXED);
-    return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_touch_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_pong_gpu_touch_level, "I", "Lowest HFI level 1..13 while a finger is down, 0 off");
-
 extern int pong_gpu_ifpc(void);
 extern int pong_gpu_ifpc_set(int);
 extern int pong_gpu_ifpc_text(char *,size_t);

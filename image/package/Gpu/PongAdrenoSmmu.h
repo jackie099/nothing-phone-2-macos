@@ -57,8 +57,6 @@ ArmSmmu4KStatus PongAdrenoSmmuStart(const ArmSmmu4KIo *,uint64_t physical,
     PongAdrenoSmmuRole,unsigned bank,const unsigned slots[2],
     const ArmSmmu4KContextConfig *,const ArmSmmu4KAuditConfig *,unsigned budget,
     PongAdrenoSmmuSession *,PongAdrenoSmmuResult *);
-ArmSmmu4KStatus PongAdrenoSmmuObserve(const ArmSmmu4KIo *,uint64_t physical,
-    const PongAdrenoSmmuSession *,PongAdrenoSmmuResult *);
 /* Caller must first prove actual masters stopped. Fault both exact streams
  * before disabling their owned bank. Never releases DMA memory or a lease.
  */

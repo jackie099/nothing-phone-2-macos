@@ -16,7 +16,7 @@ typedef struct {
     uint64_t lastSampleValue;
 } PongFreqStatus;
 enum { PongFreqTable=1,PongFreqSetup=2,PongFreqProbe=3,PongFreqSample=4,
-       PongFreqVote=5,PongFreqStopped=6,PongFreqFault=7 };
+       PongFreqVote=5,PongFreqStopped=6 };
 int pong_gpu_pin(int);
 void pong_gpu_freq_snapshot(PongFreqStatus *);
 const PongPowerTables *pong_gpu_power_table(void);

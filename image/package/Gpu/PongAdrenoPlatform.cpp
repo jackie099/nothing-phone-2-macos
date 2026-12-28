@@ -35,6 +35,8 @@ struct Mapping {
     uint64_t pa = 0;
     size_t bytes = 0;
 };
+// Of a GMU register in windows[PongGpuGmu], which begins 0x68000 bytes into the GPU's registers.
+static constexpr size_t gmOffset(uint32_t reg) {return reg*4-0x68000;}
 struct Memory {
     IOBufferMemoryDescriptor *keep = nullptr;
     uint8_t *cpu = nullptr;
@@ -281,7 +283,7 @@ static bool cx_live(CxTrace *trace=nullptr)
 static bool gx_live()
 {
     return cx_live() && gmu.gpu_held &&
-        !(rd(windows[PongGpuGmu],0x1f8d0*4-0x68000)&3) && !failure();
+        !(rd(windows[PongGpuGmu],gmOffset(0x1f8d0))&3) && !failure();
 }
 
 static int smmu_read(void *, size_t at, uint32_t *v)
@@ -335,19 +337,18 @@ static bool start_smmu()
     const uint32_t gfsr = rd(m, 0x48);
     if (failure()) return failed("FAIL SMMU read IDs/GFSR");
     record("GPU SMMU actual IDs", gfsr, (uint64_t(id0) << 32) | id1, id2);
-    const unsigned hw_groups = id0 & 255, hw_banks = id1 & 255;
-    if ((id1 >> 31) || hw_groups < 2 || hw_banks < 2 || gfsr) {
-        record("FAIL SMMU IDs/GFSR", 1, gfsr, (uint64_t(hw_groups) << 32) | hw_banks);
+    const unsigned groups = id0 & 255, banks = id1 & 255;
+    if ((id1 >> 31) || groups < 2 || banks < 2 || gfsr) {
+        record("FAIL SMMU IDs/GFSR", 1, gfsr, (uint64_t(groups) << 32) | banks);
         return false;
     }
     const unsigned pages = 1u << (((id1 >> 28) & 7) + 1);
     const bool ex = (id0 >> 8) & 1;
     // Never inspect TTBRs, CBARs or control words in an unrelated bank.
     // Cold isolated GPU SMMU only, never a live or ambiguous route.
-    if (!PongAdrenoSmmuFits(pages,hw_banks,hw_groups) ||
+    if (!PongAdrenoSmmuFits(pages,banks,groups) ||
         (id2&15)<1 || ((id2>>4)&15)<1)
         return failed("FAIL SMMU geometry", pages, id2);
-    const unsigned groups = hw_groups;
     for(unsigned i=0;i<groups;i++) {
         const uint32_t smr=rd(m,0x800+4*i),sc=rd(m,0xc00+4*i);
         if (failure()) return failed("FAIL SMMU route scan",i);
@@ -599,7 +600,7 @@ static bool bringup()
     IOLog("pong-gpu-cx: count=%u parents=%u ready=%u failure=0x%llx live=%u cancel=%u\n",
           trace.count,parents_ready,clocks.ready,(unsigned long long)failure(),unsigned(live),unsigned(stop));
     if (!live || stop) return failed(!live ? "FAIL CX live" : "FAIL CX cancelled",trace.count,failure());
-    const uint32_t reset = rd(windows[PongGpuGmu], GEN7_GMU_CM3_SYSRESET * 4 - 0x68000);
+    const uint32_t reset = rd(windows[PongGpuGmu], gmOffset(GEN7_GMU_CM3_SYSRESET));
     if (failure()) return failed("FAIL CM3 reset read");
     if (reset != 1) {
         record("SKIP CM3 not in reset", 1, reset);
@@ -660,16 +661,16 @@ static bool shutdown()
     if (!PongAdrenoCpQuiesce()) return failed("FAIL shutdown CP quiesce");
     record("CP drained, IRQ closed",0);
     const Mapping &gm=windows[PongGpuGmu],&core=windows[PongGpuCore];
-    const size_t busy=0x23b0cu*4-0x68000;
+    const size_t busy=gmOffset(0x23b0c);
     if (!poll(gm,busy,1u<<23,0,100000)) return failed("FAIL shutdown GMU idle");
     for(unsigned mask=1;mask<=2;mask<<=1) {
         wr(core,0x3c45u*4,mask);
         if (!poll(core,0x3c46u*4,mask,mask,10000)) return failed("FAIL shutdown GBIF halt ACK",mask);
     }
     wr(core,0x3c45u*4,0);
-    wr(gm,GEN7_GMU_HOST2GMU_INTR_SET*4-0x68000,1u<<31);
+    wr(gm,gmOffset(GEN7_GMU_HOST2GMU_INTR_SET),1u<<31);
     gmu.gpu_held=0; // no more core accesses
-    wr(gm,0x1f840u*4-0x68000,0);
+    wr(gm,gmOffset(0x1f840),0);
     if (failure()) return failed("FAIL shutdown GBIF/OOB release");
     uint32_t msg[2]={0,0},response[16]={},error=0;
     size_t count=0;
@@ -677,13 +678,13 @@ static bool shutdown()
     record("HFI PREPARE_SLUMBER",ack,error,count);
     if (ack || error) return failed("FAIL shutdown HFI slumber",ack,error);
     if (!poll(gm,busy,1u<<23,0,10000)) return failed("FAIL shutdown slumber idle");
-    wr(gm,GEN7_GMU_GMU2HOST_INTR_MASK*4-0x68000,~0u);
-    wr(gm,GEN7_GMU_CM3_SYSRESET*4-0x68000,1);
-    if (!poll(gm,GEN7_GMU_CM3_SYSRESET*4-0x68000,1,1,1000)) return failed("FAIL shutdown CM3 reset");
-    wr(gm,0x23b07u*4-0x68000,1);
+    wr(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_MASK),~0u);
+    wr(gm,gmOffset(GEN7_GMU_CM3_SYSRESET),1);
+    if (!poll(gm,gmOffset(GEN7_GMU_CM3_SYSRESET),1,1,1000)) return failed("FAIL shutdown CM3 reset");
+    wr(gm,gmOffset(0x23b07),1);
     if (!poll(windows[PongGpuRscc],GEN7_GPU_RSCC_RSC_STATUS0_DRV0*4,1u<<16,1u<<16,10000))
         return failed("FAIL shutdown RSC sleep");
-    wr(gm,0x23b07u*4-0x68000,0);
+    wr(gm,gmOffset(0x23b07),0);
     if (!poll(windows[PongGpuClock],0x905c,1u<<31,0,10000)) return failed("FAIL shutdown GX off");
     record("CM3 reset, RSC sleep and GX off",0);
     PongAdrenoSmmuResult r={};
@@ -816,9 +817,9 @@ extern "C" bool pong_gpu_held_power()
     if(!live())return failed("FAIL held GX live",failure(),__atomic_load_n(&cx_missing,__ATOMIC_RELAXED));
     if(healthy(nullptr))return failed("FAIL held GMU translations",failure());
     const auto &gm=windows[PongGpuGmu];
-    const uint32_t hfi=rd(gm,GEN7_GMU_GMU2HOST_INTR_INFO*4-0x68000);
+    const uint32_t hfi=rd(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_INFO));
     const bool was=sleeps();
-    const uint32_t ao=rd(gm,0x23b05u*4-0x68000);
+    const uint32_t ao=rd(gm,gmOffset(0x23b05));
     if(failure())return failed("FAIL held GMU status read",failure());
     // CM3 fault, watchdog bite, AHB fence error or host AHB error. Never acknowledge from here. The fence error is a dropped doorbell
     // while GX may sleep, and ring() already gave it again: aoFault() clears that one.

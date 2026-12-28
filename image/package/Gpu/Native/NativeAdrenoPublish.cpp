@@ -9,7 +9,7 @@
  * or Turnip ABI; it carries NativeAdrenoABI.h unchanged.
  * BO CPU mappings are handed out as uncached physical-range mappings to match the GPU's non-cacheable PTEs; a system BO's view maps
  * its own descriptor, and a pool BO's view its physical runs, write-combined (NativeAdrenoPoolView).
- * This offscreen diagnostic uses a separate class and requires administrator privilege. */
+ * WindowServer has one place of its own; how many connections others get: kern.pong_gpu_guest. */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -43,7 +43,6 @@ static IOReturn diag(const char *step,IOReturn rc,uint32_t detail=0) {
 extern "C" IOService *pong_metal_accelerator;
 extern "C" void proc_selfname(char *, int);
 
-extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));
 /* Submission callers hold g.lock. Keep the first failures outside the rolling
  * trace so a later snapshot still identifies the rejected IB. */
 extern "C" {
@@ -104,12 +103,10 @@ volatile uint32_t native_adreno_view_owners[24][4];
 /* The open type the Adreno plugin passes to IOServiceOpen ('AG'); it lets the driver tell the plugin from the original IOGPU library
  * (type 1 plus an API value) and from any other client of the accelerator. */
 enum : UInt32 {NativeAdrenoPluginOpenType=0x4147,NativeAdrenoTunnelMagic=0x4e544e4c /* 'NTNL' */};
-/* The display hand-off (boot-arg fb-gpu=1, drivers/GopFramebuffer) reaches the plugin through this already admitted connection: the
- * original sandbox profiles admit this class but not the presenter's own service. Methods 0x7000 + the presenter's NGP_METHOD numbers (mode,
- * wait for a frame, complete it) are forwarded unchanged, without the GPU lock (a wait sleeps); memory type NativeAdrenoScanoutType is the
- * writable scanout. Nothing here touches the GPU. */
+/* What other boards offer on this connection and this one refuses: the display hand-off (methods 0x7000 and up, and the scanout's memory
+ * type) and the export of the pipeline caches to the board's log. */
 enum : UInt32 {NativeAdrenoHandoffBase=0x7000,NativeAdrenoHandoffLast=0x7003,NativeAdrenoScanoutType=0x5343,
-               NativeAdrenoHandoffOpenType=0x4148};
+               NativeAdrenoExportMethod=0x7100};
 /* OpenGL-over-Metal (AppleMetalOpenGLRenderer) surface broker. IOAccelCreateSurface opens the accelerator with type 0
  * or 0x20 ((flags >> 9) & 0x20) and issues IOAccelSurface selectors (2, 6, 7, 8, 9, 10, 16, 17). NativeAdrenoMetalV2
  * NMV2GLDrawable opens type 0 on the same process and atomically registers both backing IOSurfaceSendRight Mach ports
@@ -131,17 +128,7 @@ enum : UInt32 {
     NativeAdrenoGlSelBrokerUnreg=22,
     NativeAdrenoGlControlGetIOSurfacePort=0x14,
 };
-/* Open type 0x4148 is a connection that serves only the hand-off: it does not mount a GPU core, so it does not need (or take) a
- * GPU connection slot (the Vulkan driver holds one for as long as the Metal device lives). Same class, so the same sandbox admission. */
-extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize);
-/* Export (int-147): method NativeAdrenoExportMethod hands one in-order piece of a blob to the board's UFS log (kits/sheng/BootLog.c), which writes
- * the newest complete blob to its export area. The render server sends its pipeline caches this way, so a later image can be built with them.
- * Input: {generation, total, offset, bytes} then the bytes. No GPU state is touched; any connection of the render server may send it. */
-enum : UInt32 {NativeAdrenoExportMethod=0x7100,NativeAdrenoExportMaxPiece=3968};
-extern "C" int boot_log_export_put(uint32_t generation,uint32_t total,uint32_t offset,const void *data,uint32_t size) __attribute__((weak_import));
-extern "C" {volatile uint32_t native_adreno_export_stats[4];}   /* [0] pieces taken, [1] refused, [2] last generation, [3] its total bytes */
-extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void);
-
+extern "C" {volatile uint32_t native_adreno_export_stats[4];}   /* always 0 here */
 /* Mailbox: a last-resort command channel for a sandbox that admits no external-method selector at all. It is one shared page (memory
  * type NativeAdrenoMailboxType through IOConnectMapMemory64, which the selector filter does not cover) and a kernel poller that runs
  * whatever the live connection writes into it. Layout (little endian dwords): +0 magic, +4 request seq, +8 response seq, +12 method,
@@ -678,7 +665,6 @@ void NativeAdrenoPoolView::free()
 class PongOffscreenUserClient : public IOUserClient {
     OSDeclareDefaultStructors(PongOffscreenUserClient)
     bool live_=false;
-    bool handoffOnly_=false;
     bool kernel_=false;
     bool guest_=false;   /* admitted by kern.pong_gpu_guest */
     bool glSurfaceOnly_=false;
@@ -709,7 +695,6 @@ class PongOffscreenUserClient : public IOUserClient {
     IOReturn run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size);
     IOReturn runTimed(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size,uint64_t *lockWait);
 public:
-    void setHandoffOnly() {handoffOnly_=true;}
     void setGuest() {guest_=true;}
     void setGlSurfaceOnly(task_t task) {glSurfaceOnly_=true;owningTask_=task;}
     void releaseGlSurfaceState();
@@ -967,14 +952,7 @@ IOReturn PongOffscreenUserClient::clientMemoryForType(UInt32 type,IOOptionBits *
     if(!memory || !options)return kIOReturnBadArgument;
     if(glSurfaceOnly_)return kIOReturnUnsupported;
     IOReturn status=kIOReturnNotFound;
-    if(type==NativeAdrenoScanoutType) {
-        if(!live_ && !handoffOnly_)return kIOReturnNotReady;
-        IOMemoryDescriptor *scanout=nullptr;
-        if(!scanout)return kIOReturnNotReady;
-        *memory=scanout;                        /* already retained for the caller */
-        *options=kIOMapAnywhere|kIOMapInhibitCache;   /* firmware framebuffer: device memory, never cached by the CPU */
-        return kIOReturnSuccess;
-    }
+    if(type==NativeAdrenoScanoutType)return kIOReturnNotReady;
     if(type==NativeAdrenoStatusPageType) {
         if(!live_ || !gStatusPageEnabled || !gStatusPage)return kIOReturnNotReady;
         gStatusPage->retain();
@@ -1467,8 +1445,8 @@ static IOReturn runCore(PongOffscreenUserClient *connection,uint32_t method,cons
             static unsigned submits=0;
             ++submits;
             if(status || submits<=24 || !(submits&1023))
-            IOLog("pong-gpu: user pid=%d method=%u rc=%x fence=%u retired=%u asid=%u\n",
-                  proc_selfpid(),unsigned(method),unsigned(status),sent,retired,unsigned(ttbr>>48));
+                IOLog("pong-gpu: user pid=%d method=%u rc=%x fence=%u retired=%u asid=%u\n",
+                      proc_selfpid(),unsigned(method),unsigned(status),sent,retired,unsigned(ttbr>>48));
         }
         spans=native_adreno_bo_memory[1]-spans;
         dispatched=mach_absolute_time();
@@ -1544,9 +1522,7 @@ IOReturn PongOffscreenUserClient::runTimed(uint32_t method,const void *input,siz
 
     if(method>=NativeAdrenoHandoffBase && method<=NativeAdrenoHandoffLast)
         return kIOReturnUnsupported;
-    if(method==NativeAdrenoExportMethod) {
-        return kIOReturnUnsupported;
-    }
+    if(method==NativeAdrenoExportMethod)return kIOReturnUnsupported;
     if(method==NativeAdrenoMethodBoCpuUnmap && input && input_size==sizeof(NativeAdrenoAbiBoCpuUnmap)) {
         /* The view is shared by every CPU mapping of the BO, and dropViews removes all of them. A BO mapped twice (the view cache served 207
          * second requests in int-177) lost both mappings at the first unmap, and the other holder's next store hit an unmapped page: the
@@ -1953,7 +1929,7 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
     if(handler)*handler=nullptr;
     if(!handler || !__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || pong_gpu_state()!=5)
         return diag("open service state",kIOReturnNotReady);
-    // Root diagnostic only. Keep normal platform and MAC checks in IOKit.
+    // On top of the platform and MAC checks that IOKit makes: the opener opens for itself, on our service or the accelerator.
     char opener[20]={};
     proc_selfname(opener,sizeof opener);
     if(!owningTask || owningTask==kernel_task || owningTask!=current_task() || !provider ||
@@ -1994,8 +1970,11 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
     if(allowed) {if(guest)++g.guests;else ++admitted;}
     IOLockUnlock(g.lock);
     if(!allowed)return diag("open sequence",kIOReturnBusy,admitted);
-    /* A guest that does not get as far as a mounted client gives its place back. */
-    struct Place {bool held;~Place() {if(held) {IOLockLock(g.lock);if(g.guests)--g.guests;IOLockUnlock(g.lock);}}} place{guest};
+    /* Who does not get as far as a mounted client gives the place back. */
+    struct Place {
+        bool guest,held;
+        ~Place() {if(held) {IOLockLock(g.lock);if(!guest)--admitted;else if(g.guests)--g.guests;IOLockUnlock(g.lock);}}
+    } place{guest,true};
     shiftName(native_adreno_metal_diag.opener);
     PongOffscreenUserClient *connection=new PongOffscreenUserClient;
     if(!connection)return diag("client allocation",kIOReturnNoMemory);
@@ -2009,17 +1988,16 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
         connection->detach(provider);connection->release();return diag("client start",kIOReturnNotReady);
     }
     if(guest)connection->setGuest();
-    const bool kernel=false;
     /* limit (boot-arg gpu-metal-opens, default 0 = none) caps the connections granted to each process name. No cap by default: a
      * client that crashed and restarts (iconservicesagent, i-39b429634) must get the GPU again, or it is left without one for the boot. */
     const unsigned cap=limit;
     IOLockLock(g.lock);
-    NativeAdrenoClientRecord *record=kernel?nullptr:clientRecord(opener);
+    NativeAdrenoClientRecord *record=clientRecord(opener);
     const bool capped=cap && record && record->opens>=cap;
     IOLockUnlock(g.lock);
     IOReturn refusal=kIOReturnSuccess;
     if(capped)refusal=kIOReturnBusy;
-    else if(!connection->mount(kernel))refusal=kIOReturnBusy;   /* no address space or queue range */
+    else if(!connection->mount(false))refusal=kIOReturnBusy;   /* no address space or queue range */
     if(refusal) {
         connection->stop(provider);connection->detach(provider);connection->release();
         native_adreno_metal_diag.busy=native_adreno_metal_diag.busy+1;

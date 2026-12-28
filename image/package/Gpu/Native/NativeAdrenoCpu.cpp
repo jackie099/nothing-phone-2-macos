@@ -305,11 +305,9 @@ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,siz
         pages+=span.bytes/cpu;
     }
     const unsigned int attr=write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT;
-    {
-        for(size_t i=0;i<count;++i)
-            for(uint64_t offset=0;offset<spans[i].bytes;offset+=cpu)
-                pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)/cpu),attr);
-    }
+    for(size_t i=0;i<count;++i)
+        for(uint64_t offset=0;offset<spans[i].bytes;offset+=cpu)
+            pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)/cpu),attr);
     if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     return kIOReturnSuccess;

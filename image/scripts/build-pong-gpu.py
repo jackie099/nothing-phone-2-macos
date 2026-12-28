@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Pong GPU1. Use the selected dev5 kernel compile records. No firmware in source."""
+"""The GPU driver and what else is in package/ (libPongGpu.a), compiled with the options of two of the kernel's own files. No firmware in source."""
 from pathlib import Path
 import hashlib, json, os, subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -59,7 +59,7 @@ subprocess.run(['xcrun','clang','-target',TRIPLE,'-c',out/'Firmware.S','-o',out/
 objects.append(out/'Firmware.o')
 subprocess.run(['xcrun','clang','-target',TRIPLE,'-c',src/'PongGpuIO.S','-o',out/'PongGpuIO.o'],check=True)
 objects.append(out/'PongGpuIO.o')
-# gpu-ws (main session): the staged AGXAccelerator (UniXNU drivers/Adreno740/NativeAdrenoAccelerator.cpp) for the macOS Metal
+# The staged AGXAccelerator (UniXNU drivers/Adreno740/NativeAdrenoAccelerator.cpp) for the macOS Metal
 # discovery, built as UniXNU scripts/build-adreno740-accelerator.py builds it for a 26C5035r fileset: the static initializer is
 # taken out of __mod_init_func and exported (pongPublishMetal runs it once IOGraphicsFamily is loaded), and the three original
 # IOAccelerator imports are bound to the collection (constructor and destructor through owned BTI stubs, metaclass as data).

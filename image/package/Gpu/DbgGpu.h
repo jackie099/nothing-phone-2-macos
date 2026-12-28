@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Included inside the platform namespace. State 5 retains all five maps.
-// On merge2 there is no queue producer after the boot worker publishes 5.
-// With gpuclk the scaling loop services requests between ordinary votes.
+// Included inside the platform namespace. State 5 retains all five maps. HFI messages have one sender, the scaling loop: it takes these
+// requests between its own votes.
 // The caller reads GX through the bare pointer, so it takes the right to GX first (DbgExec.h) and keeps it until it is done.
 static unsigned dbgInside;
 extern "C" unsigned pong_dbg_gx_enter(){
@@ -39,7 +38,7 @@ static int exchangeDbg(const unsigned *p,unsigned words,unsigned *out,unsigned &
         if(hs==PongAdrenoHfiSuccess){
             count=(unsigned)n;
             // Retire MSGQ only (Nothing adreno_hfi.h, HFI_IRQ_MSGQ_MASK).
-            if(gmu.io.write32(gmu.io.cookie,PongGpuGmu,GEN7_GMU_GMU2HOST_INTR_CLR*4-0x68000,1) ||
+            if(gmu.io.write32(gmu.io.cookie,PongGpuGmu,gmOffset(GEN7_GMU_GMU2HOST_INTR_CLR),1) ||
                gmu.io.barrier(gmu.io.cookie) || gmu.hfi.skipped!=skipped)return EIO;
             if(p[0]==30){
                 if(out[2])return EIO;
@@ -53,7 +52,6 @@ static int exchangeDbg(const unsigned *p,unsigned words,unsigned *out,unsigned &
     // Leave the pending transaction owned by the transport. No blind retry.
     return ETIMEDOUT;
 }
-#if __has_include("PongGpuFreq.inc")
 #include "../Adsp/DbgJob.h"
 static DbgJob dbgGpu;
 static uint64_t dbgMillis(){return microseconds()/1000;}
@@ -62,12 +60,3 @@ extern "C" int pong_dbg_hfi(const unsigned *p,unsigned n,unsigned *v,unsigned *c
 }
 extern "C" unsigned pong_gpu_hfi_index(void);
 extern "C" unsigned pong_dbg_level(void){return pong_gpu_hfi_index();}
-#else
-static unsigned dbgIndex=2;
-extern "C" int pong_dbg_hfi(const unsigned *p,unsigned n,unsigned *v,unsigned *count){
-    int rc=exchangeDbg(p,n,v,*count,dbgIndex);
-    if(rc && p[0]==30)dbgIndex=0; // unknown until the next confirmed vote
-    return rc;
-}
-extern "C" unsigned pong_dbg_level(void){return dbgIndex;}
-#endif

@@ -11,10 +11,9 @@ static int64_t ifpcClock[2];                // the CP's clock minus the GMU's, a
 
 static bool sleeps() {return ifpc.free();}
 // The GMU's part is powered in state 5 and never turned off, so no look at its clocks each time: the doorbell comes through here.
-static constexpr size_t ifpcOffset(uint32_t reg) {return reg*4-0x68000;}
 static constexpr PongIfpcOps ifpcOps={nullptr,
-    [](void *,uint32_t reg,uint32_t *v) {*v=rd(windows[PongGpuGmu],ifpcOffset(reg));return failure()?1:0;},
-    [](void *,uint32_t reg,uint32_t v) {wr(windows[PongGpuGmu],ifpcOffset(reg),v);return failure()?1:0;},
+    [](void *,uint32_t reg,uint32_t *v) {*v=rd(windows[PongGpuGmu],gmOffset(reg));return failure()?1:0;},
+    [](void *,uint32_t reg,uint32_t v) {wr(windows[PongGpuGmu],gmOffset(reg),v);return failure()?1:0;},
     [](void *,uint32_t v) {wr(windows[PongGpuCore],0x807*4,v);return failure()?1:0;},
     [](void *) {(void)barrier(nullptr);},
     [](void *) {return microseconds();},
@@ -67,7 +66,7 @@ static int64_t ifpcClockGap()
         if(again!=hi) {hi=again;lo=rd(m,low);}
         return uint64_t(hi)<<32|lo;
     };
-    const uint64_t gmu1=wide(gm,ifpcOffset(0x1f888)),cp=wide(core,0x980*4),gmu2=wide(gm,ifpcOffset(0x1f888));
+    const uint64_t gmu1=wide(gm,gmOffset(0x1f888)),cp=wide(core,0x980*4),gmu2=wide(gm,gmOffset(0x1f888));
     return int64_t(cp)-int64_t(gmu1+(gmu2-gmu1)/2);
 }
 extern "C" const char *pong_cp_may_sleep(void);     // PongAdrenoCp.cpp

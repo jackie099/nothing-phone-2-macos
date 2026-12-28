@@ -11,7 +11,7 @@
  *   KEEPALIVE    a bit that stops the GMU from turning GX off. For the interrupt handler: GX was up when it raised the interrupt.
  *   the fence    a write to CP_RB_WPTR that comes too late is dropped, wakes GX and is flagged. For the doorbell: written again until taken.
  * Order and values as in Qualcomm's KGSL (gen7) and Linux (a6xx_gmu.c). No code of theirs. No hardware or kernel calls here: the
- * board passes them in (PongGpuIfpc.inc), and notes/gpusleep/tests runs the same file against a model that turns GX off at any moment. */
+ * board passes them in (PongGpuIfpc.inc), and tests/gpu/sleep runs the same file against a model that turns GX off at any moment. */
 
 enum {
     /* Dword offsets, all in the GMU's CX part: readable and writable while GX is off (gen7_reg.h). */

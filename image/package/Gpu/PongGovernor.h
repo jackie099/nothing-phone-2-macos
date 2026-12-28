@@ -16,7 +16,6 @@ struct PongGovernor {
     unsigned low,slow;
     unsigned fast;  // kern.pong_gpu_rule: how full the GPU may be, in percent, with the 8 ms rule below. 0: 32 ms samples, two or four levels at a time.
     uint64_t peakAt;// When the load last needed the present clock.
-    unsigned floor; // Lowest level while a finger is down. Throttling and a pin still win.
 
     // 19.2 MHz XOCLK0 measures busy time across frequency changes. With
     // a 1 s bound even the 900 MHz low counter wraps at most once.
@@ -67,7 +66,6 @@ struct PongGovernor {
             // Come down only when no window of the last 200 ms needed the present clock, then to what the newest ones need.
             unsigned to=13;
             if(r.busy<85) for(to=1;to<13 && PongAdrenoPowerLevels[13-to].hz/1000000*fast<mhz*r.busy;)to++;
-            if(to<floor)to=floor>13?13:floor;
             if(to>=r.level) {peakAt=s.us;below=0;return to;}
             if(to>below)below=to;
             if(s.us-peakAt<200000)return r.level;
@@ -76,16 +74,13 @@ struct PongGovernor {
         }
         if(r.busy>=30) {
             low=0;
-            unsigned to=r.level+(r.busy>=75?4:2);
-            if(to<floor)to=floor;
+            const unsigned to=r.level+(r.busy>=75?4:2);
             return to>13?13:to;
         }
-        if(r.level<floor) {low=0;return floor>13?13:floor;}
-        if(r.busy>12 || r.level==floor)low=0;
+        if(r.busy>12)low=0;
         else if(++low>=4) {
             low=0;
-            unsigned to=r.level>2?r.level-2:1;
-            return to<floor?floor:to;
+            return r.level>2?r.level-2:1;
         }
         return r.level;
     }

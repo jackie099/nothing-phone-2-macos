@@ -5,9 +5,8 @@ extern "C" {
 unsigned pong_heat_gpu_cap(void); // PongHeat.c: the highest level the temperature allows
 // Written by the touch thread on every report with a finger down.
 __attribute__((used)) uint64_t pong_gpu_touch_at = 0;
-__attribute__((used)) unsigned pong_gpu_touch_level = 0; // kern.pong_gpu_touch_level, 0 = off: no gain measured 2026-12-22 (100.1 vs 100.0 fps)
+__attribute__((used)) unsigned pong_gpu_rule = 45; // kern.pong_gpu_rule: how full the GPU may be in percent (8 ms rule), 0 = 32 ms rule
 }
-extern "C" {__attribute__((used)) unsigned pong_gpu_rule = 45;} // kern.pong_gpu_rule: how full the GPU may be in percent (8 ms rule), 0 = 32 ms rule
 static bool fingerDown()
 {
     // 300 ms after the last report: the end of a drag and a flick's first frames.
@@ -87,7 +86,6 @@ static int readCounter(const Mapping &m,size_t offset,uint32_t &value)
     return pong_gpu_ld32(m.cpu+offset,&value);
 }
 
-static constexpr size_t gmOffset(unsigned word) {return word*4-0x68000;}
 static constexpr unsigned selectors=0x19171320; // XOCLK0 busy, XOCLK1..3 BCL
 static bool setupCounters()
 {
@@ -185,8 +183,7 @@ static void scale()
         PongVoteGuard guard;
         if(!guard.held) {IOSleep(2);continue;}
         if(gpuState()!=5 || cancelled())return stopScaling(r,PongFreqStopped);
-        // A page fault of an app is terminated and the GPU goes on (pong_clear_user_fault). It used to end the scaling here, and one
-        // bad read of any app kept the GPU at 285 MHz until the next boot (2026-12-22). A fault that is fatal leaves state 5.
+        // A page fault of an app is no reason to stop: it is terminated and the GPU goes on (pong_clear_user_fault). A fatal one leaves state 5.
         if(r.active && dbgGpu.claim()){
             unsigned level=r.level;
             int rc=dbgMillis()>=dbgGpu.until ? ETIMEDOUT :
@@ -221,8 +218,6 @@ static void scale()
             IOLockLock(lock);
             r.pin=requested;
             IOLockUnlock(lock);
-            const unsigned want=__atomic_load_n(&pong_gpu_touch_level,__ATOMIC_RELAXED);
-            governor.floor=fingerDown()?(want>13?13:want):0;
             governor.fast=__atomic_load_n(&pong_gpu_rule,__ATOMIC_RELAXED);
             to=governor.next(current,r);
             if(const unsigned cap=pong_heat_gpu_cap();to>cap)to=cap;
@@ -231,8 +226,8 @@ static void scale()
             if(++r.sampleErrors==1)
                 IOLog("pong-gpuclk: sample check=%s value=0x%llx level=%u\n",
                       r.lastSampleCheck,(unsigned long long)r.lastSampleValue,r.level);
-            // Poll faults every 32 ms. Retry at 64 then 96 ms (672 ms
-            // through attempt eight, within the 1 s counter window).
+            // Look again after 64 ms, then every 96 ms. The eighth comes 672 ms
+            // after the last good one, within the 1 s that the counters last.
             if(++failures>=8)return stopScaling(r,PongFreqSample);
             skip=failures==1?1:2;
             still=0;
