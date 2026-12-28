@@ -42,7 +42,7 @@ static struct {
 } counts;
 static bool enabled() { return __atomic_load_n(&pong_vsync_enabled, __ATOMIC_RELAXED) != 0; }
 
-// The panel runs at its 120 Hz timing from the boot loader on; macOS was told 60.
+// The panel runs at its 120 Hz timing from the boot loader on.
 // kern.pong_dpu: 60, 90 or 120 = rate, 200..286 = tick this many 0.1 ms after
 // the panel's own refresh, 10/11 = offer one fixed rate / 24 Hz up to the rate.
 static unsigned rateHz = 120, phaseUs = 300, variableRate;
@@ -133,7 +133,7 @@ extern "C" int pong_vsync_format(char *buf, size_t size) {
         c.endOK.get(), c.waits.get(), c.head.get(), c.need.get(), c.ready.get(), c.blocked.get(), c.last.get(),
         c.presented.get(), c.timeouts.get(), c.failed.get(), c.startError.get(), c.endError.get(),
         c.waitError.get(), c.frameError.get(), c.releaseError.get(), c.timerError.get());
-    // Preserve the display2 response if large counter values exhaust the 768-byte sysctl.
+    // Preserve the response if large counter values exhaust the 768-byte sysctl.
     if (used < 0 || (size_t)used >= size) return used;
     const int extra = snprintf(buf + used, size - used,
         " early=%u rests=%u resumes=%u srcCache=inherit gamma=%u remap=%u matrix=%u device=%u mode=%u blank=%u irqSkip=%u",

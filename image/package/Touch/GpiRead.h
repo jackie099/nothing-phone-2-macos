@@ -94,7 +94,7 @@ static bool rings(Channel ch) {
 }
 // Linux v7.3 gpi.c PAIR[20:16], PROTO[7:4], SEID[2:0]. Only the
 // running read has a field mask. Setup and RESET clears use exact set().
-// TX0 echoed 0x10014 at setup but 0x16010014 after START on touch9.
+// TX0 echoes 0x10014 at setup but 0x16010014 after START.
 static bool verifyStartedBinding(Channel ch) {
   constexpr unsigned binding = (31u<<16) | (15u<<4) | 7u;
   static_assert(binding == 0x001f00f7 && scratch0(TxCh) == 0x10014 && scratch0(RxCh) == 0x14);
@@ -173,7 +173,7 @@ static bool event(unsigned index, const Element &e, unsigned &seen) {
   if (!polling) note("pong-touch: event %u ch=%u type=%x code=%x raw=%08x/%08x/%08x/%08x\n",
         index,ch,type,code,e.lo,e.hi,e.len,e.flags);
   if (type==0x22 && code==0x10) return block("UNEXP_ERR");
-  unsigned statusBits=e.flags&65535; // 09:34 RX1 and TX0 EOT both carried 0003.
+  unsigned statusBits=e.flags&65535; // A good EOT carries 0003 on RX1 and on TX0.
   if (ch>1 || type!=0x22 || (statusBits!=0 && !(code==2 && statusBits==3)) || (code!=1 && code!=2) ||
       (e.len&0xffffff)!=wire || (seen & (1u<<ch)) ||
       ((uint64_t(e.hi)<<32)|e.lo) != address(Channel(ch),ch==TxCh ? packet*3+2 : packet))
@@ -562,7 +562,7 @@ static bool once(uint8_t *version) {
             // Step 202. No register stores between the two waits.
             !cancelled() && Stream::rings.inspectRoute() && payloadIntact() && healthy() && peers(false,2) &&
             waitFor(CheckLive,AwaitPlan,PlanPayload) &&
-            // 204 surveys only. Disallow the old single-SID post (203).
+            // 204 surveys only. Nothing may be posted with one SID.
             !cancelled() && Stream::rings.inspectRoute() && healthy() && peers(false,2) &&
             Stream::payload.survey(&Stream::rings) && Stream::rings.ready() &&
             waitFor(PlanPayload,AwaitMap,MapPayload) &&

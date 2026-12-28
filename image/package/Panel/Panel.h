@@ -187,7 +187,7 @@ static bool cycle() {
             put(Published,pong_light_start(get(Applied))?1:-1);
         IOSleep(mode>=2?16:200);
         // Lit and nothing under way: a key, a finger, a new brightness or a new mode rings. macOS turning its display off does not,
-        // that is noticed up to 84 ms later than before. With the panel dark or on its way the old pace stays.
+        // that is noticed up to 84 ms late. With the panel dark or on its way the short pace stays.
         if (mode>=2 && !dark && !asleep && !held && !input.deadline && get(Target)==get(Applied))
             pong_quiet_nap(PongQuietPanel,seen,84);
     }

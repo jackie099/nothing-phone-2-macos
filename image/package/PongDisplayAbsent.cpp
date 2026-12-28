@@ -4,9 +4,9 @@
 // (an undefined weak reference fails the link; a weak definition leaves a chained-fixup bind XnuPrelink refuses:
 // package/PongBoardStubs.c). scripts/build-pong-display.py therefore removes every weak_import from its build copy of the
 // driver and appends this file to that copy, so each definition is checked against the driver's own extern "C" declaration
-// and the former "if(&hook)" tests call these. With these values direct scanout (needs dpu-scanout>=2 and bit 31 of
-// native_ufs_dpu_state), hardware vblank (needs a successful register), GPU fence waits and the GPU copy offer stay off:
-// every frame takes the CPU copy. Not compiled on its own.
+// and the former "if(&hook)" tests call these. With these values sheng's own direct scanout (needs dpu-scanout>=2 and bit 31
+// of native_ufs_dpu_state), hardware vblank (needs a successful register) and GPU copy offer stay off: PongDpu.h and
+// PongVsync.h do that work here. Only the fences of the GPU are real. Not compiled on its own.
 #include <IOKit/IOMemoryDescriptor.h>
 #include <stdint.h>
 
@@ -20,7 +20,7 @@ uint64_t sheng_dpu_vblank_last_abs(void) {return 0;}
 bool native_adreno_both_rings_fences(uint32_t *, uint32_t *, uint32_t *, uint32_t *) {return false;}
 bool native_adreno_fences(uint32_t *, uint32_t *) {return false;}
 bool pong_gpu1_offscreen_native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *);
-// gpu-ws: the GPU fences for the display's CPU copy (gpuWrote). Lock contention is "not yet" (polled again in 200 us). Never a wait
+// The GPU fences for the display's CPU copy (gpuWrote). Lock contention is "not yet" (polled again in 200 us). Never a wait
 // without end: unknown state (GPU not published, or poisoned) reports the newest fence handed out as retired, and so does
 // a wait that has seen no progress for 100 ms (a hung GPU leaves an incomplete frame, as before, but the display goes on).
 static uint32_t pong_fence_newest, pong_fence_progress;

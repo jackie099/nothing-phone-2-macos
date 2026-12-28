@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Inside Panel, after PowerKey.h. kern.pong_pmic: what every converter and regulator of the power chips is set to now, one row
-// each, in the form of notes/idlepower/android/pmic.sh: chip address, type and subtype, status, millivolts (hex, low byte first),
-// mode and enable. The arbiter's observer channels only read, and a denied read is an answer, not a fault. Nothing is written.
+// each: chip address, type and subtype, status, millivolts (hex, low byte first), mode and enable. The arbiter's observer channels only read, and a denied read is an answer, not a fault. Nothing is written.
 struct Pmic {
     Spmi::Window core,config,observer[4];  // 1024 channels of 32 bytes, 16 KB each
     int apid(unsigned ppid) {

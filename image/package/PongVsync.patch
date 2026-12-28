@@ -313,8 +313,8 @@
 -        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
 +        // Keep the producer's cache policy. An explicit override can change
 +        // WIMG across the whole shared VM object (MAP_MEM_ONLY), even on a
-+        // read-only map. Pong has CPU producers only, with Legacy readiness
-+        // checked above. No GPU or DMA cache handoff is required here.
++        // read-only map. What the GPU drew is read through pongStage(), after
++        // its fences. No other cache handoff is required here.
 +        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapDefaultCache);
          if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;

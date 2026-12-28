@@ -409,7 +409,7 @@ void native_legacy_retirement_observed(IOService *) {
     if (loud(n)) IOLog("pong-display: retired %u (accepted %u transfers %u failed %u)\n", n, pong_display_accepted,
                        pong_display_transfers, pong_display_transfer_failures);
 }
-// No GPU copy client on pong: every frame takes the CPU copy.
+// No GPU copy client on pong: a frame is flipped (PongDpu.h) or copied by the CPU.
 bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t) {return false;}
 void native_legacy_gpu_fallback_observed(int) {bump(&pong_display_gpu_fallbacks);}
 void native_legacy_vsync_observed(unsigned event, unsigned) {if (event < 6) bump(&pong_display_vsync[event]);}

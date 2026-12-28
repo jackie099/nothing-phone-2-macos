@@ -290,14 +290,14 @@ static unsigned target(unsigned &ms) {
     }
     return rate;
 }
-// Only from a panel at a proven 120 Hz: zero-copy with manual starts, the last
-// frame has landed, and the clock follows the edges.
 // The panel is at the slowest rate it may have now, and no change is under way.
 static bool rests() {
     unsigned ms;
     const unsigned rate=target(ms), now=get(hz);
     return get(mode) && !get(fault) && !get(returning) && now!=120 && rate==now && ms==1000;
 }
+// Only from a panel at a proven 120 Hz: zero-copy with manual starts, the last
+// frame has landed, and the clock follows the edges.
 static bool landed(Driver &d) {
     const unsigned us=PongVsync::pace.periodUs.get();
     return !get(returning) && d.live() && d.manual && PongDpu::early() && !PongDpu::dcsFailed && !PongDpu::linkUnsafe &&
