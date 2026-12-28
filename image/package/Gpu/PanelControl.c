@@ -53,9 +53,10 @@ PANEL_CTL(pong_powerkey_idles,20,RD,"Short presses that asked macOS to sleep the
 PANEL_CTL(pong_powerkey_longs,21,RD,"Long presses ignored");
 PANEL_CTL(pong_powerkey_fallbacks,22,RD,"macOS kept the display on, panel-only sleep, session not locked");
 PANEL_CTL(pong_powerkey_waketaps,23,RD,"Right Shift taps sent to wake a sleeping display");
-PANEL_CTL(pong_touch_ignored,24,RD,"Contacts on a dark panel, used only to wake it");
+PANEL_CTL(pong_touch_ignored,24,RD,"Contacts on a dark panel, never seen by macOS");
 PANEL_CTL(pong_panel_hold_ms,25,RD,"Milliseconds from dark to the copied path before the last sleep");
 PANEL_CTL(pong_panel_hold_fails,26,RD,"Zero-copy did not let go in time, panel stayed lit");
+PANEL_CTL(pong_touch_wake,27,RW,"1 a finger lights a dark panel, 0 only the power key does as long as it works");
 
 static int
 sysctl_pong_pmic SYSCTL_HANDLER_ARGS

@@ -17,7 +17,7 @@ namespace {
 namespace Panel {
 enum Index { Mode, Target, Slider, Key, State, Applied, Skips, Calls, KeyState, Presses, Published, Dark,
              Activity, ActivityErrors, KeyBlank, VolMode, VolState, VolPlus, VolMinus,
-             Press, Idles, Longs, Fallbacks, WakeTaps, Ignored, HoldMs, HoldFails, Count };
+             Press, Idles, Longs, Fallbacks, WakeTaps, Ignored, HoldMs, HoldFails, TouchWake, Count };
 static int fields[Count];
 static int get(Index i) { return __atomic_load_n(fields+i,__ATOMIC_ACQUIRE); }
 static void put(Index i,int v) { __atomic_store_n(fields+i,v,__ATOMIC_RELEASE); }
@@ -39,7 +39,9 @@ static unsigned touchCount() { return __atomic_load_n(&contacts,__ATOMIC_ACQUIRE
 static bool wakeTap;
 static void requestWakeTap() { __atomic_store_n(&wakeTap,true,__ATOMIC_RELEASE); }
 // Asleep, falling asleep or waking. Never true after a panel fault.
-static bool blank() { return get(Mode)==3 && (get(State)>=3 || (get(KeyBlank) && get(State)>0)); }
+static bool blank() { return get(Mode)==3 && get(State)>0 && (get(State)>=3 || get(KeyBlank) || pong_panel_dark()); }
+// In a pocket only the power key may light the panel. Without a working key a finger still does, or nothing would.
+static bool touchWakes() { return get(TouchWake) || get(Key)!=2 || get(KeyState)<=0; }
 struct Input {
     unsigned seen=0;
     uint64_t deadline=0;
@@ -50,6 +52,8 @@ struct Input {
         seen=serial;
         // A grip on the glass while pressing the key must not undo it.
         if (deadline && action!=Wake) touch=false;
+        // The finger was reported to a lit panel that has gone dark since.
+        if (!touchWakes() && (pmDark || blank())) touch=false;
         bool keyEnabled=mode==3 && get(Key)==2 && get(KeyState)>0;
         if (!keyEnabled || pmDark) {
             // Once macOS owns sleep, a later native wake must work by itself.
@@ -227,7 +231,7 @@ static void pong_panel_contact() {
 static bool pong_panel_blank() { return Panel::blank(); }
 static void pong_panel_dark_contact() {
     Panel::inc(Panel::Ignored);
-    pong_panel_contact();
+    if (Panel::touchWakes()) pong_panel_contact();
 }
 extern "C" int pong_panel_get(int i) {
     return i==Panel::Dark?int(pong_panel_dark()):Panel::get(Panel::Index(i));
@@ -245,6 +249,8 @@ extern "C" int pong_panel_request(int i,int v) {
         if (v && get(KeyState)<0) return EIO;
         if (v==2 && (!get(Key) || get(KeyState)!=1)) return EBUSY;
         if (v) { int rc=launch(true); if (rc) return rc; }
+    } else if (i==TouchWake) {
+        if (v>1) return EINVAL;
     } else if (i==Press) {
         // Test aid. Same debounce and decisions as the PMIC key status bit.
         if (v && (v<40 || v>3000)) return EINVAL;

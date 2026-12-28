@@ -70,8 +70,8 @@ struct Sender {
     if (hz < 30 || hz > 120) hz = 60;
     return now-sentAt >= 1000/hz-2; // 8 or 9 ms polls: 2 ms of slack
   }
-  // On a dark panel a new contact only wakes it. macOS sees nothing until
-  // every finger has lifted, so the waking tap never lands on the UI.
+  // On a dark panel a new contact is only counted, or wakes it (Panel::touchWakes).
+  // macOS sees nothing until every finger has lifted, so no tap in the dark lands on the UI.
   bool ignoring = false;
   unsigned ignored = 0; // IDs in the last ignored frame
   bool active() const { return previous.count || ignoring; }
@@ -81,17 +81,19 @@ struct Sender {
     return mask;
   }
   bool submit(const Berlin::Frame &current) {
-    if (current.count) {
-      pong_ltpo_touch(); // the panel is back at 120 Hz before macOS has drawn
-      __atomic_store_n(&pong_gpu_touch_at, mach_absolute_time(), __ATOMIC_RELAXED);
-      pong_cpufreq_touch(); // reads the time just stored
-    }
     if (!ignoring && pong_panel_blank()) {
       ignored = ids(previous); // a finger that stays down is not a new contact
       if (previous.count && !paced({})) return false;
       ignoring = true;
     }
-    if (!ignoring) return paced(current);
+    if (!ignoring) {
+      if (current.count) {
+        pong_ltpo_touch(); // the panel is back at 120 Hz before macOS has drawn
+        __atomic_store_n(&pong_gpu_touch_at, mach_absolute_time(), __ATOMIC_RELAXED);
+        pong_cpufreq_touch(); // reads the time just stored
+      }
+      return paced(current);
+    }
     unsigned now = ids(current);
     if (now & ~ignored) pong_panel_dark_contact();
     ignored = now;

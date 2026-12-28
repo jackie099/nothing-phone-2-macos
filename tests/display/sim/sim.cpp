@@ -208,11 +208,36 @@ static void scenario() {
     assert(activities==vector<bool>{true});
     puts("PASS second press wakes with a Right Shift tap, no new sleep");
 
+    // In a pocket: whatever the glass feels, only the key lights the panel. It stays dark and macOS hears nothing.
+    for (int byKey=0;byKey<2;++byKey) {
+        if (byKey) press(100); else displayOff=true;
+        const size_t told=reports.size(), acts=activities.size();
+        const unsigned count=now(Ignored), taps=now(WakeTaps);
+        // From the first moment on, also before the panel itself is dark.
+        for (int i=0;i<12;++i) { down({1,{{unsigned(i%3),100u+i,900}}}); IOSleep(40+30*i); up(); IOSleep(25); }
+        down({2,{{1,300,900},{4,500,900}}}); IOSleep(30000); up(); IOSleep(200); out();
+        assert(displayOff && !get(KeyBlank) && now(Ignored)>=count+12);
+        assert(reports.size()==told && activities.size()==acts && now(WakeTaps)==taps);
+        // A finger on the glass while the key wakes it stays unheard until it lifts.
+        down({1,{{2,40,40}}}); IOSleep(200); press(100); IOSleep(600); lit();
+        assert(reports.size()==told && sender.ignoring); up(); IOSleep(50);
+        assert(!pong_touch_inject("tap 540 1200")); IOSleep(100); assert(reports.size()==told+2);
+    }
+    puts("PASS touches in the dark never wake, only the key does");
+    // Without the key the finger has to.
+    assert(!pong_panel_request(Key,0)); IOSleep(300); displayOff=true; IOSleep(1000); out();
+    activityWakes=true; assert(!pong_touch_inject("tap 540 1200")); IOSleep(1000); lit(); activityWakes=false;
+    assert(!pong_panel_request(Key,1)); IOSleep(200); assert(!pong_panel_request(Key,2)); IOSleep(300);
+    puts("PASS key off: a tap wakes");
+    assert(pong_panel_request(TouchWake,2)==EINVAL && !pong_panel_request(TouchWake,1));
+    puts("     kern.pong_touch_wake=1 from here on");
+
     // Timer sleep, tap wakes, tap never reaches the UI.
     displayOff=true; IOSleep(1000); out();
     size_t before=reports.size();
+    const unsigned count=now(Ignored), taps=now(WakeTaps);
     assert(!pong_touch_inject("tap 540 1200")); IOSleep(1000); lit();
-    assert(reports.size()==before && now(Ignored)==1 && now(WakeTaps)==2);
+    assert(reports.size()==before && now(Ignored)==count+1 && now(WakeTaps)==taps+1);
     assert(!pong_touch_inject("tap 540 1200")); IOSleep(100);
     assert(reports.size()==before+2 && !sender.ignoring && !sender.previous.count);
     puts("PASS timer sleep, tap wakes once and is swallowed, next tap is delivered");
@@ -313,6 +338,7 @@ static void scenario() {
     assert(volume.size()==2 && displayOff); out(); press(100); IOSleep(600); lit();
     puts("PASS volume pulses and the display chord never overlap");
     // Observer fault while dark: key worker stops, panel relights or follows macOS.
+    assert(!pong_panel_request(TouchWake,0)); // the finger takes over by itself
     answers=false; press(100); IOSleep(4000); out(); observerFault=true; IOSleep(1000);
     assert(get(KeyState)==-1 && get(State)==2 && allUp); lit();
     assert(pong_panel_request(Key,1)==EIO);

@@ -61,12 +61,13 @@ static void joined() {
     puts("PASS a stop from another thread waits for the flight, then sleep and climb work as before");
     const unsigned resumed=gate.resumes(), fallen=gate.falls();
 
-    // The idle timer: WindowServer blanks first. A tap wakes.
+    // The idle timer: WindowServer blanks first. A tap changes nothing, the key wakes.
     displayOff=true; IOSleep(1000); dark(); IOSleep(20000); dark();
     size_t before=reports.size();
-    assert(!pong_touch_inject("tap 540 1200")); IOSleep(700); lit(); assert(reports.size()==before);
+    assert(!pong_touch_inject("tap 540 1200")); IOSleep(700); dark(); assert(reports.size()==before);
+    press(100); IOSleep(700); lit(); assert(reports.size()==before);
     climbed(8000,"after timer"); assert(gate.resumes()==resumed+1);
-    puts("PASS idle timer sleep and a swallowed tap, zero-copy comes back");
+    puts("PASS idle timer sleep, a swallowed tap and the key, zero-copy comes back");
 
     // Panel-only sleep: WindowServer keeps presenting into the void.
     answers=false; press(100); IOSleep(4000); dark(); unsigned s=gate.skipped; IOSleep(1000);
@@ -170,6 +171,7 @@ static function<void()> fuzz(unsigned seed) {
         mt19937 rng(seed);
         auto pick=[&](unsigned n){return unsigned(rng()%n);};
         begin(); strict=false;
+        assert(!pong_panel_request(TouchWake,int(seed&1)));
         unsigned presses=0,taps=0;
         for (unsigned i=0;i<1500;i++) {
             switch (pick(14)) {
