@@ -144,7 +144,10 @@ static void failures()
         CHECK(!p.sleep());
         CHECK(within(1000,[&]{return m.off!=0;}));
         m.closedFence=true;
-        CHECK(!p.ring(1) && p.dead && p.forced==1 && !m.wptr);
+        const bool rang=p.ring(1);
+        if(rang || !p.dead || p.forced!=1 || m.wptr)   // failed once in some 30 runs on a busy Mac: say how
+            printf("ring=%d dead=%d forced=%d wptr=%d error=%s\n",int(rang),int(p.dead),int(p.forced),int(m.wptr),p.error?p.error:"-");
+        CHECK(!rang && p.dead && p.forced==1 && !m.wptr);
     }
     {   // A flag that stays until it is cleared (seen elsewhere) is not taken for a second drop
         Model m;PongIfpc p;p.io=m.ops();m.sticky=true;m.start();
