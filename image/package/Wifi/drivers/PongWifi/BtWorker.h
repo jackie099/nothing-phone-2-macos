@@ -17,13 +17,15 @@ struct BtRequest {
     bool held=!__atomic_exchange_n(&requestBusy,1u,__ATOMIC_ACQ_REL);
     ~BtRequest(){ if (held) __atomic_store_n(&requestBusy,0u,__ATOMIC_RELEASE); }
 };
+// Wi-Fi's firmware runs: 5 looks around, 6-8 idle, 12-13 joins, 14 no network, 15 joined. From then on Wi-Fi leaves the chip's power alone.
+static bool wifiRuns(unsigned wifi) { return (wifi>=5 && wifi<=8) || (wifi>=12 && wifi<=15); }
 static int setup(Blobs *fw,Uart &uart,Hci<Uart> &hci,bool stack,bool &opened) {
     WcnLease lease;
     if (!lease.held || stopped()) return EBUSY;
     if (!desktopReady()) return EAGAIN;
     unsigned wifi=pong_wifi_state();
-    if (stack && (wifi!=15 || autoGate()!=AutoGate::OptIn)) return EAGAIN;
-    if (wifi!=0 && wifi!=6 && wifi!=7 && wifi!=13 && wifi!=15) return EAGAIN;
+    if (stack && autoGate()!=AutoGate::OptIn) return EAGAIN;
+    if (!wifiRuns(wifi) && (stack || wifi)) return EAGAIN;
     uart.stage(2);
     if (!wifi) {
         // Diagnostics only (kern.pong_bt=1 or 2), with automatic Wi-Fi disabled.
@@ -143,10 +145,10 @@ static void workerBT(void *arg,wait_result_t) {
             }
             publish(14); // BT_EN low, UART released, tty available for reopen
             // Wi-Fi first: bluetoothd's open waits 2 s and is repeated for 15 s, a restart of Wi-Fi can take two minutes.
-            while (!ended() && !bt_needed() && pong_wifi_state()!=15) IOSleep(100);
+            while (!ended() && !bt_needed() && !wifiRuns(pong_wifi_state())) IOSleep(100);
             bt_mending(false);
             // A reopen while Wi-Fi or the touch panel restarts waits for them.
-            while (!ended() && (!bt_needed() || pong_wifi_state()!=15 || autoGate()!=AutoGate::OptIn)) IOSleep(100);
+            while (!ended() && (!bt_needed() || !wifiRuns(pong_wifi_state()) || autoGate()!=AutoGate::OptIn)) IOSleep(100);
             if (ended() || !pong_bt_flag()) { rc=ECANCELED; break; }
             publish(1);
             began=now();
@@ -180,7 +182,7 @@ extern "C" int pong_bt_request(unsigned cmd) {
         return 0;
     }
     if (autoGate()!=AutoGate::OptIn || cancel()) return EAGAIN;
-    if (cmd==3 && (counter(&bt::stopBT) || pong_bt_metric(bt::Overlay)!=1 || pong_wifi_state()!=15 ||
+    if (cmd==3 && (counter(&bt::stopBT) || pong_bt_metric(bt::Overlay)!=1 || !bt::wifiRuns(pong_wifi_state()) ||
                    !pong_bt_flag())) return EAGAIN;
     if (!pong_wifi_state() && pong_wifi_flag(0)) return EAGAIN;
     unsigned expected=0;
@@ -207,9 +209,11 @@ static void waitBT(void *,wait_result_t) {
         uint64_t since=0;
         int rc=ETIMEDOUT;
         while (now()<until && !cancel() && !counter(&stopBT) && !pong_bt_state()) {
-            if (autoGate()!=AutoGate::OptIn || pong_wifi_state()!=15) since=0;
+            // Wi-Fi may look for its network first. Without one, Bluetooth starts a minute later.
+            const unsigned wifi=pong_wifi_state();
+            if (autoGate()!=AutoGate::OptIn || !wifiRuns(wifi)) since=0;
             else if (!since) since=now();
-            else if (now()-since>=5000) {
+            else if (now()-since>=(wifi==15?5000:60000)) {
                 rc=pong_bt_request(3);
                 if (rc!=EAGAIN || !pong_bt_flag()) break;
                 since=0;

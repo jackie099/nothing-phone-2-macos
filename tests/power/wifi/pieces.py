@@ -8,4 +8,4 @@ w = w[w.index('bool receiver,complete;'):w.index('extern "C" int pong_wifi_reque
 (out / 'Worker_test.inc').write_text('namespace {\n' + w)
 u, b = (src / 'BtUart.h').read_text(), (src / 'BtWorker.h').read_text()
 (out / 'BtStop_test.inc').write_text(cut(u, 'static unsigned phaseBT', '// The existing fault-recoverable'))
-(out / 'BtWorker_test.inc').write_text(cut(b, 'struct Recovery {', '\n}\nextern "C" unsigned pong_bt_state') + '\n')
+(out / 'BtWorker_test.inc').write_text(cut(b, 'static bool wifiRuns(', '\nstatic int setup(') + '\n' + cut(b, 'struct Recovery {', '\n}\nextern "C" unsigned pong_bt_state') + '\n')

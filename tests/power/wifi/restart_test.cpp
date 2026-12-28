@@ -162,7 +162,7 @@ static void record(int,int){}enum{Result,Faults,Overlay};static void bump(int){}
 static int cycle(bool,bool,bool &attempted){
  attempted=true;
  CHECK(!mending,"BlueTool still waits for a radio that starts");
- {WcnLease lease;if(!lease.held||stopped())return EBUSY;if(!desktopReady()||pong_wifi_state()!=15)return EAGAIN;
+ {WcnLease lease;if(!lease.held||stopped())return EBUSY;if(!desktopReady()||pong_wifi_state()<5)return EAGAIN;
   CHECK(level[80],"Bluetooth needs the rails and the clock");level[204]=true;level[81]=true;IOSleep(5);level[204]=false;
   for(int i=0;i<30;i++){IOSleep(100);if(stopped()){IOSleep(btDelay);level[81]=btHangs;return ECANCELED;}}}
  btSessions++;publish(13);
