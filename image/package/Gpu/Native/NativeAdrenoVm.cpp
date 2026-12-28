@@ -1954,7 +1954,7 @@ IOReturn NativeAdrenoVm::retireJobAfterCompletion(uint64_t handle)
     --record->jobs;return kIOReturnSuccess;
 }
 
-// RAM oracle, under g.lock. Its GPU leaves are Normal-NC, outer-shareable.
+// Before a submission, under g.lock. The GPU's leaves of these BOs are Normal-NC, outer-shareable.
 // A WC request on the CPU descriptor is not proof that every alias is NC.
 // Cover secondary IBs, constants and output BOs absent from the IB list.
 IOReturn NativeAdrenoVm::pongPublishSystem(uint64_t ib_handle,PongPublishStats &stats)
@@ -1986,9 +1986,9 @@ IOReturn NativeAdrenoVm::pongPublishSystem(uint64_t ib_handle,PongPublishStats &
     return kIOReturnSuccess;
 }
 
-// The stock completion lists cover imports only. This diagnostic has one
-// serial oracle. Reacquire writable system BOs before retiring the job,
-// excluding newer mappings. CIVAC preserves dirty lines of unrelated data.
+// The stock completion lists cover imports only. Reacquire writable system
+// BOs before retiring the job, excluding newer mappings. CIVAC preserves
+// dirty lines of unrelated data.
 IOReturn NativeAdrenoVm::pongAcquireSystem(uint64_t next)
 {
     if(!attached_ || poisoned_ || !next)return kIOReturnNotReady;

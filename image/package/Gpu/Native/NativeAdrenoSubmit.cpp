@@ -1521,7 +1521,7 @@ IOReturn NativeAdrenoSubmit::wait(uint32_t fence,const NativeAdrenoRingClock *cl
             ++stats_.timeouts;
             native_adreno_fence_wait[1]=native_adreno_fence_wait[1]+1;native_adreno_fence_wait[2]=fence;native_adreno_fence_wait[3]=observed;
             native_adreno_fence_wait[4]=r->lastSubmitted();native_adreno_fence_wait[5]=r->completedFence();
-            /* RAM diagnostic: no kick or retry on timeout. */
+            /* No kick and no retry here: only the hang check acts on a ring that stands still. */
             return kIOReturnTimeout;
         }
         return kIOReturnSuccess;
@@ -1533,7 +1533,7 @@ IOReturn NativeAdrenoSubmit::wait(uint32_t fence,const NativeAdrenoRingClock *cl
         ++stats_.timeouts;
         native_adreno_fence_wait[1]=native_adreno_fence_wait[1]+1;native_adreno_fence_wait[2]=fence;native_adreno_fence_wait[3]=observed;
         native_adreno_fence_wait[4]=r->lastSubmitted();native_adreno_fence_wait[5]=r->completedFence();
-        /* RAM diagnostic: no kick or retry on timeout. */
+        /* No kick and no retry here: only the hang check acts on a ring that stands still. */
         return kIOReturnTimeout;
     }
     IOReturn status=release(*job);
