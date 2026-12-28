@@ -5,7 +5,6 @@ extern "C" {
 unsigned pong_heat_gpu_cap(void); // PongHeat.c: the highest level the temperature allows
 // Written by the touch thread on every report with a finger down.
 __attribute__((used)) uint64_t pong_gpu_touch_at = 0;
-__attribute__((used)) unsigned pong_gpu_touch_level = 0; // kern.pong_gpu_touch_level, 0 = off
 __attribute__((used)) unsigned pong_gpu_rule = 45; // kern.pong_gpu_rule: how full the GPU may be in percent (8 ms rule), 0 = 32 ms rule
 }
 static bool fingerDown()
@@ -219,8 +218,6 @@ static void scale()
             IOLockLock(lock);
             r.pin=requested;
             IOLockUnlock(lock);
-            const unsigned want=__atomic_load_n(&pong_gpu_touch_level,__ATOMIC_RELAXED);
-            governor.floor=fingerDown()?(want>13?13:want):0;
             governor.fast=__atomic_load_n(&pong_gpu_rule,__ATOMIC_RELAXED);
             to=governor.next(current,r);
             if(const unsigned cap=pong_heat_gpu_cap();to>cap)to=cap;
