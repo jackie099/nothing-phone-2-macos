@@ -1970,8 +1970,11 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
     if(allowed) {if(guest)++g.guests;else ++admitted;}
     IOLockUnlock(g.lock);
     if(!allowed)return diag("open sequence",kIOReturnBusy,admitted);
-    /* A guest that does not get as far as a mounted client gives its place back. */
-    struct Place {bool held;~Place() {if(held) {IOLockLock(g.lock);if(g.guests)--g.guests;IOLockUnlock(g.lock);}}} place{guest};
+    /* Who does not get as far as a mounted client gives the place back. */
+    struct Place {
+        bool guest,held;
+        ~Place() {if(held) {IOLockLock(g.lock);if(!guest)--admitted;else if(g.guests)--g.guests;IOLockUnlock(g.lock);}}
+    } place{guest,true};
     shiftName(native_adreno_metal_diag.opener);
     PongOffscreenUserClient *connection=new PongOffscreenUserClient;
     if(!connection)return diag("client allocation",kIOReturnNoMemory);
