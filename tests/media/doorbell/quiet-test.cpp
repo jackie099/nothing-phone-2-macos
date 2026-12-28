@@ -188,8 +188,9 @@ static void panel(double seconds)
             finger[on].all.push_back(until(400,[]{return get(Activity)!=before;}));
         }
         for (int i=0;i<4;i++) {
-            // A short press: dark. A second one: lit.
-            auto press=[]{__atomic_store_n(&PongUsb::PongSpmi::key,true,__ATOMIC_RELEASE);sleepMs(60);__atomic_store_n(&PongUsb::PongSpmi::key,false,__ATOMIC_RELEASE);};
+            // A short press: dark. A second one: lit. PowerKey.h needs two looks at the key, the first up to 48 ms after it went down
+            // (napMs with pong_rest&2) and 12 ms more: 60 ms would be a matter of luck.
+            auto press=[]{__atomic_store_n(&PongUsb::PongSpmi::key,true,__ATOMIC_RELEASE);sleepMs(100);__atomic_store_n(&PongUsb::PongSpmi::key,false,__ATOMIC_RELEASE);};
             sleepMs(between(100,250));press();button[on].all.push_back(until(1500,[]{return !__atomic_load_n(&lit,__ATOMIC_ACQUIRE);}));
             CHECK(!lit,"still lit after the key");
             sleepMs(300);press();until(1500,[]{return __atomic_load_n(&lit,__ATOMIC_ACQUIRE)!=0;});
