@@ -1,0 +1,1334 @@
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c
+new file mode 100644
+index 0000000..01a44ad
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.c
+@@ -0,0 +1,197 @@
++/** @file
++  Decode the Brotli chunk frames of the UNXNFAT1 payload (BrotliChunk.h).
++
++  Built only when the board passes UNIXNU_RAMDISK_BROTLI and links
++  MdeModulePkg/Library/BrotliCustomDecompressLib/BrotliCustomDecompressLib.inf (a NULL library) into
++  UniXNURamDiskDxe; Test/brotli-chunk-test.c compiles this file unchanged on the host.
++
++  SPDX-License-Identifier: BSD-2-Clause
++**/
++
++#include <Uefi.h>
++#include <Library/BaseLib.h>
++
++#include "BrotliChunk.h"
++
++#ifdef UNIXNU_RAMDISK_BROTLI
++
++//
++// The streaming decoder of the Brotli library that BrotliCustomDecompressLib builds (brotli e230f47,
++// c/include/brotli/decode.h and types.h; that library's wrapper headers define size_t as UINTN and uint8_t as
++// UINT8). It is called directly rather than through BrotliUefiDecompress: that wrapper copies output in 64 KiB
++// blocks without a bound on the destination, and its scratch allocator ASSERTs when it runs out. Here the decoder
++// writes into the chunk buffer with the chunk length as the bound, and a failed allocation is a decode error.
++//
++typedef struct BrotliDecoderStateStruct BrotliDecoderState;
++
++typedef enum {
++  BROTLI_DECODER_RESULT_ERROR             = 0,
++  BROTLI_DECODER_RESULT_SUCCESS           = 1,
++  BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT  = 2,
++  BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT = 3
++} BrotliDecoderResult;
++
++typedef VOID *(*brotli_alloc_func)(VOID *Opaque, UINTN Size);
++typedef VOID (*brotli_free_func)(VOID *Opaque, VOID *Address);
++
++BrotliDecoderState *
++BrotliDecoderCreateInstance (
++  brotli_alloc_func  AllocFunc,
++  brotli_free_func   FreeFunc,
++  VOID               *Opaque
++  );
++
++VOID
++BrotliDecoderDestroyInstance (
++  BrotliDecoderState  *State
++  );
++
++BrotliDecoderResult
++BrotliDecoderDecompressStream (
++  BrotliDecoderState  *State,
++  UINTN               *AvailableIn,
++  CONST UINT8         **NextIn,
++  UINTN               *AvailableOut,
++  UINT8               **NextOut,
++  UINTN               *TotalOut
++  );
++
++//
++// Bump allocator over the caller's scratch buffer. Freeing is a no-op: one arena serves one chunk.
++//
++typedef struct {
++  UINT8    *Next;
++  UINTN    Left;
++} BROTLI_ARENA;
++
++STATIC
++VOID *
++ArenaAlloc (
++  IN VOID   *Opaque,
++  IN UINTN  Size
++  )
++{
++  BROTLI_ARENA  *Arena;
++  UINTN         Bytes;
++  VOID          *Block;
++
++  Arena = (BROTLI_ARENA *)Opaque;
++  if (Size > Arena->Left) {
++    return NULL;
++  }
++
++  Bytes = (Size + 15) & ~(UINTN)15;
++  if (Bytes > Arena->Left) {
++    return NULL;
++  }
++
++  Block        = Arena->Next;
++  Arena->Next += Bytes;
++  Arena->Left -= Bytes;
++  return Block;
++}
++
++STATIC
++VOID
++ArenaFree (
++  IN VOID  *Opaque,
++  IN VOID  *Address
++  )
++{
++}
++
++EFI_STATUS
++UniXNUBrotliChunkInfo (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  IN  UINT32       Expected,
++  OUT UINT32       *ScratchBytes,
++  OUT UINT32       *Crc32
++  )
++{
++  UINT64  Decoded;
++  UINT64  Scratch;
++
++  if ((Frame == NULL) || (Expected == 0) || (Length <= UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE)) {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  if ((ReadUnaligned64 ((CONST UINT64 *)Frame) != UNIXNU_BROTLI_FRAME_MAGIC) ||
++      (ReadUnaligned32 ((CONST UINT32 *)(Frame + 8)) != Expected))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  Decoded = ReadUnaligned64 ((CONST UINT64 *)(Frame + UNIXNU_BROTLI_FRAME_SIZE));
++  Scratch = ReadUnaligned64 ((CONST UINT64 *)(Frame + UNIXNU_BROTLI_FRAME_SIZE + 8));
++  if ((Decoded != Expected) || (Scratch == 0) || (Scratch > UNIXNU_BROTLI_SCRATCH_LIMIT)) {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  *ScratchBytes = (UINT32)Scratch + UNIXNU_BROTLI_SCRATCH_SLACK;
++  *Crc32        = ReadUnaligned32 ((CONST UINT32 *)(Frame + 12));
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++UniXNUBrotliChunkDecode (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  OUT UINT8        *Output,
++  IN  UINT32       Expected,
++  IN  VOID         *Scratch,
++  IN  UINTN        ScratchBytes
++  )
++{
++  BROTLI_ARENA         Arena;
++  BrotliDecoderState   *State;
++  BrotliDecoderResult  Result;
++  CONST UINT8          *NextIn;
++  UINT8                *NextOut;
++  UINTN                AvailableIn;
++  UINTN                AvailableOut;
++  UINTN                TotalOut;
++  UINTN                Pad;
++
++  if ((Frame == NULL) || (Output == NULL) || (Scratch == NULL) || (Expected == 0) ||
++      (Length <= UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  //
++  // Every block 16-byte aligned (pool memory is only guaranteed 8): align the start, then round each size.
++  //
++  Pad = (16 - ((UINTN)Scratch & 15)) & 15;
++  if (ScratchBytes <= Pad) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Arena.Next = (UINT8 *)Scratch + Pad;
++  Arena.Left = ScratchBytes - Pad;
++  State      = BrotliDecoderCreateInstance (ArenaAlloc, ArenaFree, &Arena);
++  if (State == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  NextIn       = Frame + UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE;
++  AvailableIn  = Length - (UNIXNU_BROTLI_FRAME_SIZE + UNIXNU_BROTLI_INFO_SIZE);
++  NextOut      = Output;
++  AvailableOut = Expected;
++  TotalOut     = 0;
++  //
++  // All input and the whole output window are available, so one call either finishes the stream or fails:
++  // NEEDS_MORE_INPUT is a truncated stream, NEEDS_MORE_OUTPUT one that decodes to more than the chunk.
++  //
++  Result = BrotliDecoderDecompressStream (State, &AvailableIn, &NextIn, &AvailableOut, &NextOut, &TotalOut);
++  BrotliDecoderDestroyInstance (State);
++  if ((Result != BROTLI_DECODER_RESULT_SUCCESS) || (AvailableIn != 0) || (AvailableOut != 0) ||
++      (TotalOut != Expected) || (NextOut != Output + Expected))
++  {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  return EFI_SUCCESS;
++}
++
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h
+new file mode 100644
+index 0000000..65ecc09
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h
+@@ -0,0 +1,62 @@
++/** @file
++  Brotli chunk frames of the UNXNFAT1 payload (UniXNURamDiskDxe.c).
++
++  A Brotli chunk is this 16-byte frame followed by exactly what EDK II BaseTools BrotliCompress writes for the
++  chunk: UINT64 decoded size, UINT64 scratch size (the tool's measurement of the decoder's memory plus its own
++  margins), then one Brotli stream. The frame's CRC32 is that of the decoded chunk (BaseLib's CalculateCrc32 and
++  zlib's crc32 compute the same value). Host side: scripts/unixnu/ramdisk.py.
++
++  SPDX-License-Identifier: BSD-2-Clause
++**/
++
++#ifndef UNIXNU_BROTLI_CHUNK_H_
++#define UNIXNU_BROTLI_CHUNK_H_
++
++#define UNIXNU_BROTLI_FRAME_MAGIC  0x315452424E584E55ULL   // "UNXNBRT1"
++#define UNIXNU_BROTLI_FRAME_SIZE   16
++#define UNIXNU_BROTLI_INFO_SIZE    16                      // BrotliCompress header: decoded size, scratch size
++// The largest scratch size a frame may ask for; the packer and the board gate refuse more.
++#define UNIXNU_BROTLI_SCRATCH_LIMIT  (8U * 1024 * 1024)
++// Added to the recorded scratch size: the decoder's arena aligns its start and rounds every allocation to 16 bytes.
++#define UNIXNU_BROTLI_SCRATCH_SLACK  4096U
++
++/**
++  Check a Brotli frame and return the scratch size its decoder needs and the recorded CRC32.
++
++  @param[in]  Frame         The chunk as the descriptor table records it.
++  @param[in]  Length        Its length in bytes.
++  @param[in]  Expected      The decoded length the payload geometry requires for this chunk.
++  @param[out] ScratchBytes  Bytes of scratch UniXNUBrotliChunkDecode needs for this frame.
++  @param[out] Crc32         The CRC32 the decoded chunk must have.
++
++  @retval EFI_SUCCESS          The frame is well formed.
++  @retval EFI_COMPROMISED_DATA Wrong magic, length or header field.
++**/
++EFI_STATUS
++UniXNUBrotliChunkInfo (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  IN  UINT32       Expected,
++  OUT UINT32       *ScratchBytes,
++  OUT UINT32       *Crc32
++  );
++
++/**
++  Decode a frame checked by UniXNUBrotliChunkInfo. Writes at most Expected bytes to Output and takes all decoder
++  memory from Scratch; the caller compares the CRC32 of Output with the recorded one.
++
++  @retval EFI_SUCCESS          Output holds Expected bytes and the stream ended exactly at the end of the frame.
++  @retval EFI_OUT_OF_RESOURCES Scratch too small for the decoder state.
++  @retval EFI_COMPROMISED_DATA Corrupt, truncated, too long or trailing data.
++**/
++EFI_STATUS
++UniXNUBrotliChunkDecode (
++  IN  CONST UINT8  *Frame,
++  IN  UINT32       Length,
++  OUT UINT8        *Output,
++  IN  UINT32       Expected,
++  IN  VOID         *Scratch,
++  IN  UINTN        ScratchBytes
++  );
++
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c
+new file mode 100644
+index 0000000..c4f9b75
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/brotli-chunk-test.c
+@@ -0,0 +1,162 @@
++/*
++  Host test for BrotliChunk.c, the decoder UniXNURamDiskDxe runs on Brotli payload chunks. Compiles that file
++  unchanged against the brotli decoder of the same revision (BaseTools/Source/C/BrotliCompress/brotli, e230f47 in
++  Mu basecore, like MdeModulePkg's BrotliCustomDecompressLib), preferably with -fsanitize=address,undefined:
++
++    cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DUNIXNU_RAMDISK_BROTLI -ITest/include -I. -I$BROTLI/c/include \
++       BrotliChunk.c Test/brotli-chunk-test.c $BROTLI/c/common/[a-z]*.c $BROTLI/c/dec/[a-z]*.c -o brotli-chunk-test
++    ./brotli-chunk-test payload.packed payload.img [fuzz-rounds]
++
++  Decodes every chunk of a UNXNFAT1 payload with exact-size buffers (so ASan sees any overrun), checks the CRC32
++  and the bytes against the FAT, then feeds corrupted frames: truncation, trailing bytes, other lengths, header
++  fields and an output window shorter than the stream must be rejected; a flipped stream bit or a smaller scratch
++  budget may decode only to the exact chunk. Nothing may crash or overrun. Exit 0 = all passed.
++*/
++#include <Uefi.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include "BrotliChunk.h"
++
++#define CHUNK (1u << 20)
++
++static uint32_t crc_table[256];
++
++static void crc_init (void) {
++  for (uint32_t i = 0; i < 256; i++) {
++    uint32_t c = i;
++    for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
++    crc_table[i] = c;
++  }
++}
++
++static uint32_t crc32_of (const uint8_t *p, size_t n) {
++  uint32_t c = 0xFFFFFFFFu;
++  while (n--) c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
++  return c ^ 0xFFFFFFFFu;
++}
++
++static uint8_t *slurp (const char *path, size_t *size) {
++  FILE *f = fopen (path, "rb");
++  if (!f) { perror (path); exit (2); }
++  fseek (f, 0, SEEK_END); *size = (size_t)ftell (f); fseek (f, 0, SEEK_SET);
++  uint8_t *b = malloc (*size ? *size : 1);
++  if (fread (b, 1, *size, f) != *size) { perror (path); exit (2); }
++  fclose (f);
++  return b;
++}
++
++static uint64_t rng = 0x9E3779B97F4A7C15ull;
++static uint32_t next_rand (void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)rng; }
++
++/* Decode one frame held in an exact-size heap copy. Returns 1 = decoded with matching CRC (and bytes in *out). */
++static int try_frame (const uint8_t *frame, uint32_t length, uint32_t expected, uint32_t scratch_cut, uint8_t **out) {
++  uint8_t *copy = malloc (length ? length : 1);
++  memcpy (copy, frame, length);
++  uint32_t scratch_bytes = 0, crc = 0;
++  int ok = 0;
++  *out = NULL;
++  if (!EFI_ERROR (UniXNUBrotliChunkInfo (copy, length, expected, &scratch_bytes, &crc))) {
++    size_t give = scratch_cut ? scratch_bytes / scratch_cut : scratch_bytes;
++    uint8_t *scratch = malloc (give ? give : 1);
++    uint8_t *output = malloc (expected);
++    if (!EFI_ERROR (UniXNUBrotliChunkDecode (copy, length, output, expected, scratch, give)) &&
++        crc32_of (output, expected) == crc) {
++      ok = 1;
++      *out = output;
++    } else {
++      free (output);
++    }
++    free (scratch);
++  }
++  free (copy);
++  return ok;
++}
++
++int main (int argc, char **argv) {
++  if (argc < 3) { fprintf (stderr, "usage: %s PACKED FAT [fuzz-rounds]\n", argv[0]); return 2; }
++  crc_init ();
++  size_t psize, fsize;
++  uint8_t *packed = slurp (argv[1], &psize), *fat = slurp (argv[2], &fsize);
++  unsigned rounds = argc > 3 ? (unsigned)strtoul (argv[3], NULL, 0) : 2000;
++  uint64_t logical; uint32_t chunk, count;
++  if (psize < 24 || memcmp (packed, "UNXNFAT1", 8)) { fprintf (stderr, "not UNXNFAT1\n"); return 1; }
++  memcpy (&logical, packed + 8, 8); memcpy (&chunk, packed + 16, 4); memcpy (&count, packed + 20, 4);
++  if (chunk != CHUNK || logical != fsize || count != (logical + CHUNK - 1) / CHUNK || 24 + 8ull * count > psize) {
++    fprintf (stderr, "geometry\n"); return 1;
++  }
++  unsigned failures = 0, frames = 0;
++  uint32_t max_scratch = 0;
++  for (uint32_t i = 0; i < count; i++) {
++    uint32_t off, len, expected = (uint32_t)(logical - (uint64_t)i * CHUNK < CHUNK ? logical - (uint64_t)i * CHUNK : CHUNK);
++    memcpy (&off, packed + 24 + 8 * i, 4); memcpy (&len, packed + 28 + 8 * i, 4);
++    if ((uint64_t)off + len > psize) { fprintf (stderr, "chunk %u outside the payload\n", i); return 1; }
++    uint32_t scratch = 0, crc = 0;
++    UniXNUBrotliChunkInfo (packed + off, len, expected, &scratch, &crc);
++    if (scratch > max_scratch) max_scratch = scratch;
++    uint8_t *out;
++    if (!try_frame (packed + off, len, expected, 0, &out) || memcmp (out, fat + (size_t)i * CHUNK, expected)) {
++      fprintf (stderr, "chunk %u: decode or comparison failed\n", i); failures++;
++    }
++    free (out);
++    frames++;
++  }
++  printf ("decoded %u/%u chunks, largest scratch %u bytes\n", frames - failures, frames, max_scratch);
++  /* Corruption. Kinds that change what the frame claims (truncation, trailing bytes, another length, header
++     fields, an output window shorter than the stream) must be rejected. A flipped stream bit or a smaller scratch
++     budget may still decode to the exact chunk (padding bits, the tool's scratch margin): that is benign, but
++     any other accepted output is a failure. None may crash or overrun (exact-size heap buffers, ASan). */
++  unsigned accepted = 0, tried = 0, benign = 0, missed = 0;
++  for (unsigned r = 0; r < rounds; r++) {
++    uint32_t i = next_rand () % count, off, len;
++    uint32_t expected = (uint32_t)(logical - (uint64_t)i * CHUNK < CHUNK ? logical - (uint64_t)i * CHUNK : CHUNK);
++    memcpy (&off, packed + 24 + 8 * i, 4); memcpy (&len, packed + 28 + 8 * i, 4);
++    uint8_t *frame = malloc (len + 64);
++    memcpy (frame, packed + off, len);
++    uint32_t length = len, cut = 0, want = expected;
++    int kind = (int)(next_rand () % 8), must_reject = 1;
++    if (kind == 0) {          /* flip a bit of the Brotli stream */
++      frame[32 + next_rand () % (len - 32)] ^= (uint8_t)(1u << (next_rand () % 8));
++      must_reject = 0;
++    } else if (kind == 1) {   /* truncate */
++      length = 33 + next_rand () % (len - 33);
++    } else if (kind == 2) {   /* trailing bytes after the stream */
++      uint32_t extra = 1 + next_rand () % 64;
++      for (uint32_t k = 0; k < extra; k++) frame[len + k] = (uint8_t)next_rand ();
++      length = len + extra;
++    } else if (kind == 3) {   /* geometry asks for another length (frame unchanged) */
++      want = expected - 1 - next_rand () % (expected > 4096 ? 4096 : expected - 1);
++    } else if (kind == 4) {   /* scratch budget shorter than recorded */
++      cut = 2 + next_rand () % 8;
++      must_reject = 0;
++    } else if (kind == 5) {   /* flip a bit of the magic, length, CRC32 or decoded-size field */
++      frame[next_rand () % 24] ^= (uint8_t)(1u << (next_rand () % 8));
++    } else if (kind == 6) {   /* frame and geometry claim fewer bytes than the stream holds: output bound */
++      uint32_t shorter = expected - 1 - next_rand () % (expected > 4096 ? 4096 : expected - 1);
++      uint64_t decoded = shorter;
++      memcpy (frame + 8, &shorter, 4);
++      memcpy (frame + 16, &decoded, 8);
++      want = shorter;
++    } else {                  /* flip a bit of the recorded scratch size */
++      frame[24 + next_rand () % 8] ^= (uint8_t)(1u << (next_rand () % 8));
++      must_reject = 0;
++    }
++    uint8_t *out;
++    int ok = try_frame (frame, length, want, cut, &out);
++    if (ok && !must_reject && want == expected && memcmp (out, fat + (size_t)i * CHUNK, expected) == 0) {
++      benign++;
++    } else if (ok && must_reject) {
++      fprintf (stderr, "round %u kind %d chunk %u: frame accepted, must be rejected\n", r, kind, i);
++      missed++;
++    } else if (ok) {
++      fprintf (stderr, "round %u kind %d chunk %u: corrupted frame accepted with wrong data\n", r, kind, i);
++      accepted++;
++    }
++    free (out);
++    free (frame);
++    tried++;
++  }
++  printf ("corruption rounds %u, rejected %u, decoded to the exact chunk anyway %u (stream bit or scratch only), "
++          "wrongly accepted %u, accepted but must be rejected %u\n",
++          tried, tried - benign - accepted - missed, benign, accepted, missed);
++  return failures || accepted || missed ? 1 : 0;
++}
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h
+new file mode 100644
+index 0000000..f2a6b9a
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Library/BaseLib.h
+@@ -0,0 +1,6 @@
++/* Host stand-in for EDK II BaseLib's unaligned reads (Test/brotli-chunk-test.c only). */
++#ifndef HOST_BASE_LIB_H_
++#define HOST_BASE_LIB_H_
++static inline UINT32 ReadUnaligned32 (const UINT32 *Buffer) { UINT32 Value; memcpy (&Value, Buffer, sizeof Value); return Value; }
++static inline UINT64 ReadUnaligned64 (const UINT64 *Buffer) { UINT64 Value; memcpy (&Value, Buffer, sizeof Value); return Value; }
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h
+new file mode 100644
+index 0000000..2149ccf
+--- /dev/null
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/Test/include/Uefi.h
+@@ -0,0 +1,22 @@
++/* Host stand-in for the few EDK II definitions BrotliChunk.c uses (Test/brotli-chunk-test.c only). */
++#ifndef HOST_UEFI_H_
++#define HOST_UEFI_H_
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++typedef uint8_t   UINT8;
++typedef uint32_t  UINT32;
++typedef uint64_t  UINT64;
++typedef size_t    UINTN;
++typedef void      VOID;
++typedef UINTN     EFI_STATUS;
++#define CONST   const
++#define STATIC  static
++#define IN
++#define OUT
++#define EFI_ERROR_BIT         ((UINTN)1 << 63)
++#define EFI_SUCCESS           ((EFI_STATUS)0)
++#define EFI_OUT_OF_RESOURCES  (EFI_ERROR_BIT | 9)
++#define EFI_COMPROMISED_DATA  (EFI_ERROR_BIT | 33)
++#define EFI_ERROR(Status)     (((Status) & EFI_ERROR_BIT) != 0)
++#endif
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+index fb997ce..103700d 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -16,6 +16,8 @@
+ #include <Protocol/DevicePath.h>
+ #include <Protocol/Decompress.h>
+ 
++#include "BrotliChunk.h"
++
+ // Mu-Silicium SEC stores the incoming x0 value in this HOB as a UINT64.
+ STATIC CONST EFI_GUID mEntryArgHobGuid = {
+   0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
+@@ -55,6 +57,8 @@ STATIC RAM_BLOCK_DEVICE_PATH  mDevicePath = {
+ STATIC UINT8                    *mRamBase;
+ STATIC EFI_BLOCK_IO_MEDIA       mMedia;
+ STATIC EFI_DECOMPRESS_PROTOCOL  *mDecompress;
++STATIC BOOLEAN                  mPacked;
++STATIC BOOLEAN                  mBrotli;
+ STATIC UINTN                    mSourceBytes;
+ STATIC UINT64                   mLogicalBytes;
+ STATIC UINT32                   mChunkCount;
+@@ -66,6 +70,101 @@ STATIC UINT32                   mCachedChunk = MAX_UINT32;
+ #define PACKED_HEADER_SIZE  24
+ #define PACKED_CHUNK_SIZE   (1024 * 1024)
+ 
++//
++// Where BootShim records an embedded UNXNFAT1 payload (magic, address, size). A board whose BootShim writes the
++// mailbox elsewhere passes UNIXNU_RAMDISK_MAILBOX in the module's build options. A board may also pass
++// UNIXNU_RAMDISK_SOURCE_BASE and UNIXNU_RAMDISK_SOURCE_LIMIT (the reserved range the payload must lie in, end
++// exclusive) and UNIXNU_RAMDISK_EMBEDDED_ONLY (no /chosen initrd fallback when the mailbox is missing or invalid).
++//
++#ifndef UNIXNU_RAMDISK_MAILBOX
++#define UNIXNU_RAMDISK_MAILBOX  0xA70FF000ULL
++#endif
++#if defined (UNIXNU_RAMDISK_SOURCE_BASE) && defined (UNIXNU_RAMDISK_SOURCE_LIMIT)
++#define RAMDISK_IN_SOURCE(Start, Size)                                                        \
++  (((Start) >= (UINT64)(UNIXNU_RAMDISK_SOURCE_BASE)) && ((Size) <= (UINT64)(UNIXNU_RAMDISK_SOURCE_LIMIT)) && \
++   ((Start) <= (UINT64)(UNIXNU_RAMDISK_SOURCE_LIMIT) - (Size)))
++#else
++#define RAMDISK_IN_SOURCE(Start, Size)  TRUE
++#endif
++#ifdef UNIXNU_RAMDISK_EMBEDDED_ONLY
++#define RAMDISK_EMBEDDED_ONLY  TRUE
++#else
++#define RAMDISK_EMBEDDED_ONLY  FALSE
++#endif
++
++//
++// Chunk codecs. Chunks are UEFI-compressed (EFI_DECOMPRESS_PROTOCOL) unless the first chunk is a Brotli frame
++// (BrotliChunk.h); then every chunk must be one, and each is checked against its CRC32 after decoding. Brotli needs
++// a board that passes UNIXNU_RAMDISK_BROTLI and links BrotliCustomDecompressLib into this driver; without it a
++// Brotli payload is refused (no block device).
++//
++#ifdef UNIXNU_RAMDISK_BROTLI
++#define RAMDISK_BROTLI  TRUE
++#else
++#define RAMDISK_BROTLI  FALSE
++#endif
++
++STATIC
++EFI_STATUS
++GrowScratch (
++  IN UINT32  ScratchBytes
++  )
++{
++  if (ScratchBytes > mScratchBytes) {
++    if (mScratch != NULL) {
++      FreePool (mScratch);
++    }
++    mScratch      = AllocatePool (ScratchBytes);
++    mScratchBytes = mScratch == NULL ? 0 : ScratchBytes;
++    if (mScratch == NULL) {
++      return EFI_OUT_OF_RESOURCES;
++    }
++  }
++  return EFI_SUCCESS;
++}
++
++STATIC
++EFI_STATUS
++DecodeBrotliChunk (
++  IN CONST UINT8  *Frame,
++  IN UINT32       Length,
++  IN UINT32       Expected
++  )
++{
++#ifdef UNIXNU_RAMDISK_BROTLI
++  EFI_STATUS  Status;
++  UINT32      ScratchBytes;
++  UINT32      Recorded;
++
++  Status = UniXNUBrotliChunkInfo (Frame, Length, Expected, &ScratchBytes, &Recorded);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  Status = GrowScratch (ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  //
++  // The frame's own budget, not the pool's size: whether a chunk decodes must not depend on which chunks were
++  // read before it (the host test and the gate give each frame exactly this much).
++  //
++  Status = UniXNUBrotliChunkDecode (Frame, Length, mChunkCache, Expected, mScratch, ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  //
++  // BaseLib's CRC-32 (the zlib/IEEE one), not gBS->CalculateCrc32: this driver runs from its entry point with a
++  // TRUE depex, possibly before RuntimeDxe installs that boot service (until then it returns EFI_NOT_AVAILABLE_YET).
++  //
++  if (CalculateCrc32 (mChunkCache, Expected) != Recorded) {
++    return EFI_COMPROMISED_DATA;
++  }
++  return EFI_SUCCESS;
++#else
++  return EFI_UNSUPPORTED;
++#endif
++}
++
+ STATIC
+ EFI_STATUS
+ ReadPackedChunk (
+@@ -91,21 +190,27 @@ ReadPackedChunk (
+       ((UINT64)Offset + Length > mSourceBytes)) {
+     return EFI_COMPROMISED_DATA;
+   }
++  Expected = (UINT32)MIN ((UINT64)PACKED_CHUNK_SIZE, mLogicalBytes - (UINT64)Index * PACKED_CHUNK_SIZE);
++  //
++  // The cache is invalid while it is being rewritten: a failed decode must not leave the previous index valid.
++  //
++  mCachedChunk = MAX_UINT32;
++  if (mBrotli) {
++    Status = DecodeBrotliChunk (mRamBase + Offset, Length, Expected);
++    if (EFI_ERROR (Status)) {
++      return Status;
++    }
++    mCachedChunk = Index;
++    return EFI_SUCCESS;
++  }
+   Status = mDecompress->GetInfo (mDecompress, mRamBase + Offset, Length,
+                                &DestinationBytes, &ScratchBytes);
+-  Expected = (UINT32)MIN ((UINT64)PACKED_CHUNK_SIZE, mLogicalBytes - (UINT64)Index * PACKED_CHUNK_SIZE);
+   if (EFI_ERROR (Status) || (DestinationBytes != Expected)) {
+     return EFI_COMPROMISED_DATA;
+   }
+-  if (ScratchBytes > mScratchBytes) {
+-    if (mScratch != NULL) {
+-      FreePool (mScratch);
+-    }
+-    mScratch = AllocatePool (ScratchBytes);
+-    mScratchBytes = mScratch == NULL ? 0 : ScratchBytes;
+-    if (mScratch == NULL) {
+-      return EFI_OUT_OF_RESOURCES;
+-    }
++  Status = GrowScratch (ScratchBytes);
++  if (EFI_ERROR (Status)) {
++    return Status;
+   }
+   Status = mDecompress->Decompress (mDecompress, mRamBase + Offset, Length,
+                                   mChunkCache, DestinationBytes, mScratch, ScratchBytes);
+@@ -153,7 +258,7 @@ RamBlockRead (
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+-  if (mDecompress != NULL) {
++  if (mPacked) {
+     UINT64      Position = Lba * RAM_BLOCK_SIZE;
+     UINTN       Copied = 0;
+     EFI_STATUS  Status;
+@@ -224,17 +329,21 @@ PublishInitrd (
+   UINT64      End;
+   EFI_HANDLE  Handle;
+ 
+-  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;
++  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)(UNIXNU_RAMDISK_MAILBOX);
+ 
+   if ((Mailbox[0] == 0x314B44524E584E55ULL) && (Mailbox[1] != 0) &&
+       (Mailbox[2] >= PACKED_HEADER_SIZE) && (Mailbox[2] <= 256ULL * 1024 * 1024) &&
+-      (Mailbox[1] <= MAX_UINT64 - Mailbox[2]) &&
++      (Mailbox[1] <= MAX_UINT64 - Mailbox[2]) && RAMDISK_IN_SOURCE (Mailbox[1], Mailbox[2]) &&
+       (CompareMem ((CONST VOID *)(UINTN)Mailbox[1], "UNXNFAT1", 8) == 0))
+   {
+     Start = Mailbox[1];
+     End   = Mailbox[1] + Mailbox[2];
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: using embedded payload mailbox 0x%lx-0x%lx\n", Start, End));
+   } else {
++    if (RAMDISK_EMBEDDED_ONLY) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no valid embedded payload in the mailbox at 0x%lx\n", (UINT64)(UNIXNU_RAMDISK_MAILBOX)));
++      return;
++    }
+     Chosen = FdtPathOffset (Fdt, "/chosen");
+     StartProp = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength) : NULL;
+     EndProp   = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength) : NULL;
+@@ -258,6 +367,7 @@ PublishInitrd (
+   mLogicalBytes = End - Start;
+   if ((mSourceBytes >= PACKED_HEADER_SIZE) && (CompareMem (mRamBase, "UNXNFAT1", 8) == 0)) {
+     UINT32 ChunkSize = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + 16));
++    UINT32 First;
+     mLogicalBytes = ReadUnaligned64 ((CONST UINT64 *)(mRamBase + 8));
+     mChunkCount = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + 20));
+     if ((ChunkSize != PACKED_CHUNK_SIZE) || (mLogicalBytes == 0) ||
+@@ -267,11 +377,20 @@ PublishInitrd (
+       DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: invalid packed geometry\n"));
+       return;
+     }
+-    Status = gBS->LocateProtocol (&gEfiDecompressProtocolGuid, NULL, (VOID **)&mDecompress);
+-    if (EFI_ERROR (Status)) {
+-      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: decompressor %r\n", Status));
++    First   = ReadUnaligned32 ((CONST UINT32 *)(mRamBase + PACKED_HEADER_SIZE));
++    mBrotli = ((UINT64)First + sizeof (UINT64) <= mSourceBytes) &&
++              (ReadUnaligned64 ((CONST UINT64 *)(mRamBase + First)) == UNIXNU_BROTLI_FRAME_MAGIC);
++    if (mBrotli && !RAMDISK_BROTLI) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: Brotli chunks, but this driver was built without UNIXNU_RAMDISK_BROTLI\n"));
+       return;
+     }
++    if (!mBrotli) {
++      Status = gBS->LocateProtocol (&gEfiDecompressProtocolGuid, NULL, (VOID **)&mDecompress);
++      if (EFI_ERROR (Status)) {
++        DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: decompressor %r\n", Status));
++        return;
++      }
++    }
+     mChunkCache = AllocatePool (PACKED_CHUNK_SIZE);
+     if (mChunkCache == NULL) {
+       return;
+@@ -281,8 +400,9 @@ PublishInitrd (
+       DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: first packed chunk %r\n", Status));
+       return;
+     }
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed %lu decoded %lu chunks %u\n",
+-            (UINT64)mSourceBytes, mLogicalBytes, mChunkCount));
++    mPacked = TRUE;
++    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed %lu decoded %lu chunks %u codec %a\n",
++            (UINT64)mSourceBytes, mLogicalBytes, mChunkCount, mBrotli ? "brotli+crc32" : "uefi"));
+   }
+ 
+   //
+@@ -331,6 +451,14 @@ UniXNURamDiskDxeEntry (
+   EFI_HOB_GUID_TYPE  *Hob;
+   UINT64             Dtb;
+ 
++  if (RAMDISK_EMBEDDED_ONLY) {
++    //
++    // Only the BootShim mailbox is read: no device tree needed.
++    //
++    PublishInitrd (NULL);
++    return EFI_SUCCESS;
++  }
++
+   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+   if (Hob == NULL) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+index 1cf1f5c..1c6f150 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+@@ -8,6 +8,8 @@
+ 
+ [Sources]
+   UniXNURamDiskDxe.c
++  BrotliChunk.c
++  BrotliChunk.h
+ 
+ [Packages]
+   MdePkg/MdePkg.dec
+diff --git a/profiles/arch/arm64e/patches/xnu/series b/profiles/arch/arm64e/patches/xnu/series
+index 4e2a70b..15049f5 100644
+--- a/profiles/arch/arm64e/patches/xnu/series
++++ b/profiles/arch/arm64e/patches/xnu/series
+@@ -97,4 +97,5 @@
+ ../../../../../patches/xnu-12377/swapin-io-priority.patch
+ ../../../../../patches/xnu-12377/shared-region-size.patch
+ ../../../../../patches/xnu-12377/vm-apple-protect-decrypt-err.patch
+-../../../../../patches/xnu-12377/csops-entitlements-teamid.patch
++# pong: not taken, it gives programs without a team ID one from their own entitlements. The owner decides.
++# ../../../../../patches/xnu-12377/csops-entitlements-teamid.patch
+diff --git a/scripts/linux/iig-port-darwin-target.patch b/scripts/linux/iig-port-darwin-target.patch
+index 6c55688..f70f20e 100644
+--- a/scripts/linux/iig-port-darwin-target.patch
++++ b/scripts/linux/iig-port-darwin-target.patch
+@@ -108,3 +108,12 @@ argument takes priority.
+  	for (const std::string &arg : opt.clang_args) {
+  		args.push_back(arg.c_str());
+  	}
++@@ -4770,7 +4847,7 @@
++ 	    << "#if __has_builtin(__builtin_load_member_function_pointer)\n"
++ 	    << "#define SimpleMemberFunctionCast(cfnty, self, func) (cfnty)__builtin_load_member_function_pointer(self, func)\n"
++ 	    << "#else\n"
++-	    << "#define SimpleMemberFunctionCast(cfnty, self, func) ({ union { typeof(func) memfun; cfnty cfun; } pair; pair.memfun = func; pair.cfun; })\n"
+++	    << "#define SimpleMemberFunctionCast(cfnty, self, func) static_cast<cfnty>([](OSMetaClassBase *obj, auto... args) { return (static_cast<__typeof__(self) *>(obj)->*func)(args...); })\n"
++ 	    << "#endif\n";
++ 	if (classes.empty()) {
++ 		out << "\n";
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..fd40e4a 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -9,6 +9,9 @@
+ Each rewrite checks whether it is still needed, so both modes can run on every build.
+ """
+ from pathlib import Path
++import hashlib
++import json
++import os
+ import shutil
+ import subprocess
+ import sys
+@@ -21,6 +24,31 @@ FAKEROOT = ROOT / '.cache/fakeroot'
+ # xnu-10063.141.1 (distribution-macOS release.json).
+ LLVM_COMMIT = '58c46bae21181fb4240cf964461bea738d96d50e'
+ LIBC_COMMIT = '899a3b2d52d95d75e05fb286a5e64975ec3de757'   # Libc-1592.100.35
++# The builtins half of Xcode's cc_kext: the members of the arm64e slice of Xcode 27.1's libclang_rt.cc_kext.a that are
++# compiler-rt sources at LLVM_COMMIT (lib/builtins, lib/builtins/aarch64). Left out: the Apple-only ones (chkstk_darwin*),
++# the userspace ones (emutls, eprintf, os_version_check, enable_execute_stack, emupac, cpu_model's aarch64.c) and the
++# outline atomics generated from aarch64/lse.S, which arm64e code never calls (LSE is part of the target) and which need
++# cpu_model's __aarch64_have_lse_atomics. Kernel code compiled by clang calls these (__udivti3 for 128-bit division...).
++BUILTIN_SOURCES = '''
++absvdi2.c absvsi2.c absvti2.c adddf3.c addsf3.c addvdi3.c addvsi3.c addvti3.c arm_apple_sme_abi.s ashldi3.c
++ashlti3.c ashrdi3.c ashrti3.c atomic_flag_clear.c atomic_flag_clear_explicit.c atomic_flag_test_and_set.c
++atomic_flag_test_and_set_explicit.c atomic_signal_fence.c atomic_thread_fence.c bswapdi2.c bswapsi2.c
++clear_cache.c clzdi2.c clzsi2.c clzti2.c cmpdi2.c cmpti2.c comparedf2.c comparesf2.c comparetf2.c ctzdi2.c
++ctzsi2.c ctzti2.c divdc3.c divdf3.c divdi3.c divmoddi4.c divmodsi4.c divmodti4.c divsc3.c divsf3.c divsi3.c
++divtc3.c divti3.c extendbfsf2.c extenddftf2.c extendhfdf2.c extendhfsf2.c extendhftf2.c extendsfdf2.c
++extendsftf2.c ffsdi2.c ffssi2.c ffsti2.c fixdfdi.c fixdfsi.c fixdfti.c fixsfdi.c fixsfsi.c fixsfti.c
++fixtfdi.c fixtfsi.c fixtfti.c fixunsdfdi.c fixunsdfsi.c fixunsdfti.c fixunssfdi.c fixunssfsi.c fixunssfti.c
++fixunstfdi.c fixunstfsi.c fixunstfti.c floatdidf.c floatdisf.c floatditf.c floatsidf.c floatsisf.c
++floatsitf.c floattidf.c floattisf.c floattitf.c floatundidf.c floatundisf.c floatunditf.c floatunsidf.c
++floatunsisf.c floatunsitf.c floatuntidf.c floatuntisf.c floatuntitf.c fp_mode.c gcc_personality_v0.c
++int_util.c lshrdi3.c lshrti3.c moddi3.c modsi3.c modti3.c muldc3.c muldf3.c muldi3.c mulodi4.c mulosi4.c
++muloti4.c mulsc3.c mulsf3.c multc3.c multi3.c mulvdi3.c mulvsi3.c mulvti3.c negdf2.c negdi2.c negsf2.c
++negti2.c negvdi2.c negvsi2.c negvti2.c paritydi2.c paritysi2.c parityti2.c popcountdi2.c popcountsi2.c
++popcountti2.c powidf2.c powisf2.c subdf3.c subsf3.c subvdi3.c subvsi3.c subvti3.c truncdfbf2.c truncdfhf2.c
++truncdfsf2.c truncsfbf2.c truncsfhf2.c trunctfbf2.c trunctfdf2.c trunctfhf2.c trunctfsf2.c truncxfbf2.c
++ucmpdi2.c ucmpti2.c udivdi3.c udivmoddi4.c udivmodsi4.c udivmodti4.c udivsi3.c udivti3.c umoddi3.c
++umodsi3.c umodti3.c
++'''.split()
+ PROFILE_SOURCES = ('InstrProfiling', 'InstrProfilingBuffer', 'InstrProfilingPlatformDarwin', 'InstrProfilingWriter',
+                    'InstrProfilingInternal', 'InstrProfilingVersionVar')
+ 
+@@ -94,7 +122,8 @@ def rewrite_sources():
+ def fetch(directory, url, commit, *paths):
+     """A sparse, blobless checkout of paths at commit."""
+     head = subprocess.run(['git', '-C', directory, 'rev-parse', 'HEAD'], capture_output=True, text=True)
+-    if head.returncode == 0 and head.stdout.strip() == commit:
++    sparse = subprocess.run(['git', '-C', directory, 'sparse-checkout', 'list'], capture_output=True, text=True)
++    if head.returncode == 0 and head.stdout.strip() == commit and sparse.stdout.split() == [str(p) for p in paths]:
+         return
+     shutil.rmtree(directory, ignore_errors=True)
+     for command in (['init', '-q', directory], ['-C', directory, 'sparse-checkout', 'set', '--no-cone', *paths],
+@@ -104,30 +133,44 @@ def fetch(directory, url, commit, *paths):
+ 
+ 
+ def build_cc_kext():
+-    # The profile half of compiler-rt's cc_kext recipe (cmake/Modules/CompilerRTDarwinUtils.cmake: PROFILE_SOURCES,
+-    # -mkernel, KERNEL_USE). The builtins half is left out: the kernel link needs none of it. KERNEL_USE selects the
+-    # kernel headers (Kernel.framework); inttypes.h, stdio.h and gethostuuid.h come from Libc and Libsyscall, as they
+-    # do from an SDK's usr/include.
++    # compiler-rt's cc_kext recipe (cmake/Modules/CompilerRTDarwinUtils.cmake: the builtins of the arch, PROFILE_SOURCES,
++    # -mkernel, KERNEL_USE), with the builtins Xcode's library has (BUILTIN_SOURCES). KERNEL_USE selects the kernel
++    # headers (Kernel.framework) and makes the builtins panic() instead of abort(); inttypes.h, stdio.h and
++    # gethostuuid.h come from Libc and Libsyscall, as they do from an SDK's usr/include.
+     out = FAKEROOT / 'usr/local/lib/kernel/libcc_kext.a'
+-    if out.is_file():
++    arch = os.environ.get('UNIXNU_XNU_ARCH', 'arm64')
++    ios_version = os.environ.get('UNIXNU_IOS_VERSION', '17.0')
++    inputs = {'arch': arch, 'ios_version': ios_version, 'llvm_commit': LLVM_COMMIT,
++              'compiler': os.environ.get('CROSS_CLANG', 'xcrun clang'),
++              'cross_extra_flags': os.environ.get('CROSS_EXTRA_FLAGS', ''),
++              'builtins': hashlib.sha256(' '.join(BUILTIN_SOURCES).encode()).hexdigest()}
++    stamp = out.with_suffix('.inputs.json')
++    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()) == inputs:
+         return
+     src = ROOT / '.cache/linux'
+     fetch(src / 'llvm-project', 'https://github.com/llvm/llvm-project', LLVM_COMMIT,
+-          'compiler-rt/lib/profile', 'compiler-rt/include/profile')
++          'compiler-rt/lib/profile', 'compiler-rt/include/profile', 'compiler-rt/lib/builtins')
+     fetch(src / 'Libc', 'https://github.com/apple-oss-distributions/Libc.git', LIBC_COMMIT, 'include')
+     rt = src / 'llvm-project/compiler-rt'
+     objects = src / 'cc_kext'
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
+     for name in PROFILE_SOURCES:
+-        subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,
++        subprocess.run(['xcrun', 'clang', '-target', f'{arch}-apple-ios{ios_version}', '-arch', arch, '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+                         '-c', rt / f'lib/profile/{name}.c', '-o', objects / f'{name}.o'], check=True)
+-    subprocess.run(['xcrun', 'libtool', '-static', '-o', out, *(objects / f'{n}.o' for n in PROFILE_SOURCES)],
+-                   check=True)
++    builtins = rt / 'lib/builtins'
++    for name in BUILTIN_SOURCES:
++        source = builtins / name if (builtins / name).is_file() else builtins / 'aarch64' / name
++        subprocess.run(['xcrun', 'clang', '-target', f'{arch}-apple-ios{ios_version}', '-arch', arch, '-isysroot', FAKEROOT,
++                        '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-fno-builtin', '-w', '-I', builtins,
++                        '-c', source, '-o', objects / f'{name}.o'], check=True)
++    subprocess.run(['xcrun', 'libtool', '-static', '-o', out, *(objects / f'{n}.o' for n in PROFILE_SOURCES),
++                    *(objects / f'{n}.o' for n in BUILTIN_SOURCES)], check=True)
+     info(f'libcc_kext.a: {out}')
++    stamp.write_text(json.dumps(inputs, indent=2) + '\n')
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index 748e864..51cb4ab 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -21,6 +21,9 @@ from .util import Error, log, run, sha256_file, tool
+ DEFAULTS = {'header_version': 0, 'base': 0, 'kernel_offset': 0x8000, 'tags_offset': 0x1e00000, 'pagesize': 4096}
+ MKBOOTIMG_FLAGS = ('base', 'kernel_offset', 'tags_offset', 'pagesize', 'header_version', 'os_version',
+                    'os_patch_level', 'ramdisk_offset', 'second_offset', 'cmdline')
++# [bootimg.image] ramdisk_compression values that pack the FAT as UNXNFAT1 chunks (ramdisk.py). "brotli-chunks"
++# needs a firmware whose UniXNURamDiskDxe is built with UNIXNU_RAMDISK_BROTLI.
++CHUNK_CODECS = {'uefi-chunks': 'uefi', 'brotli-chunks': 'brotli'}
+ 
+ 
+ def compile_shim(uefi, base, size, requires_header, scratch):
+@@ -116,11 +119,12 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+             ramdisk_path = scratch / 'ramdisk'
+             ramdisk_path.write_bytes(b'')
+         encoding = image.get('ramdisk_compression', 'none')
+-        if encoding == 'uefi-chunks' and decoded_size:
++        if encoding in CHUNK_CODECS and decoded_size:
+             packed_ramdisk = scratch / 'ramdisk.packed'
+-            ramdisk_codec.encode(ramdisk_path, packed_ramdisk, uefi, ctx.tree if hasattr(ctx, 'tree') else ctx.work)
++            ramdisk_codec.encode(ramdisk_path, packed_ramdisk, uefi, ctx.tree if hasattr(ctx, 'tree') else ctx.work,
++                                 codec=CHUNK_CODECS[encoding])
+             ramdisk_path = packed_ramdisk
+-        elif encoding not in ('none', 'uefi-chunks'):
++        elif encoding != 'none' and encoding not in CHUNK_CODECS:
+             raise Error(f'unsupported ramdisk_compression: {encoding}')
+         maximum = image.get('ramdisk_max_bytes')
+         if maximum and ramdisk_path.stat().st_size > maximum:
+diff --git a/scripts/unixnu/devicetree.py b/scripts/unixnu/devicetree.py
+index 5ce3317..1c18680 100644
+--- a/scripts/unixnu/devicetree.py
++++ b/scripts/unixnu/devicetree.py
+@@ -205,6 +205,11 @@ def arm_io_window(hardware):
+ STRINGS = {'compatible', 'device_type', 'reg-names', 'interrupt-names', 'clock-names', 'method'}
+ U32 = {'phandle', 'linux,phandle', '#interrupt-cells', '#iommu-cells', '#clock-cells', 'clock-frequency', 'timebase-frequency', 'transport-encoding', 'transport-speed'}
+ U64 = {'redistributor-stride'}
++# Absolute SM8475 descriptor fields. Other hardware nodes are unchanged.
++U64.update({'pong,ufs-hc-base', 'pong,ufs-hc-size', 'pong,gcc-ufs-page',
++            'pong,smmu-base', 'pong,smmu-size'})
++U32.update({'pong,smmu-stream-id', 'pong,smmu-context-banks',
++            'pong,smmu-match-groups', 'pong,ufs-spi'})
+ FLAGS = {'interrupt-controller', 'dma-coherent'}
+ REFERENCES = {'interrupt-parent': None, 'iommus': '#iommu-cells', 'clocks': '#clock-cells'}
+ 
+@@ -390,7 +395,14 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
+     if data and not options.get('persistent_data'):
+         chosen.append(('ephemeral-storage', struct.pack('<I', 1)))
+     if payload.get('text_fixups'):
++        # display2 only. Two exact 26C5035r entries with a space in the basename.
++        chooser = (
++            'Language Chooser,8270,e4720094e0000034e00314aae2031aaa,e472009407000014e00314aae2031aaa',
++            'Language Chooser,50144,c7700094e0000034e00314aae2031aaa,c770009407000014e00314aae2031aaa',
++        )
+         for value in payload['text_fixups']:
++            if value in chooser:
++                continue
+             if not re.fullmatch(r'[A-Za-z0-9_.\-]{1,63},[0-9a-fA-F]{1,16},(?:[0-9a-fA-F]{2}){1,16},(?:[0-9a-fA-F]{2}){1,16}', value) or len(value) >= 160:
+                 raise Error(f'Malformed text fixup: {value}')
+         chosen.append(('text-fixups', b''.join(value.encode() + b'\0' for value in payload['text_fixups'])))
+diff --git a/scripts/unixnu/kernel.py b/scripts/unixnu/kernel.py
+index 43e7a3d..ab7a4e3 100644
+--- a/scripts/unixnu/kernel.py
++++ b/scripts/unixnu/kernel.py
+@@ -112,13 +112,32 @@ def linux_env(ctx):
+         if not path.exists():
+             raise Error(f'{path} missing; run "sudo scripts/linux/setup-toolchain.py {toolchain}"')
+     fakeroot = ctx.tree / '.cache/fakeroot'
++    # Target the profile's architecture and iOS-platform version (arm64e/27.0 for macOS 27.3), not a fixed
++    # arm64 iOS 17; arm64e kernels also need Apple's -mkernel function-pointer type discrimination ABI.
++    # Ported from dddqmmx/UniXNU-diting patches/tooling (linux-profile-target, linux-arm64e-fp-type-discrimination).
++    arch = load_toml(ctx.profile_roots['arch'] / 'profile.toml').get('arch', {}).get('name', 'arm64')
++    ios_version = ctx.board.get('os', {}).get('ios_version', '17.0')
++    extra_flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
++    if arch == 'arm64e':
++        # What Apple clang does by itself for -arch arm64e -miphoneos-version-min=27.0 (checked with Xcode 27.1):
++        # -mkernel function-pointer type discrimination, target-cpu apple-a12, and the Apple-only predefines
++        # __ARM_ARCH_8_2__ and __ARM_ARCH_8_3__ (no 8_4/8_5, so no DIT). xnu-12377 picks its CAS atomics from
++        # them (sched_clutch.c: "Expecting CAS implementation of os_atomic_rmw_loop()").
++        # Apple's -mkernel also signs block descriptor pointers (key DA, address-blended with 0xC0BB), which
++        # libkern's block runtime authenticates whenever the compiler supports it; Apple's prebuilt kexts sign them,
++        # so the kernel must too (upstream clang has it as a cc1 option only). -fno-strict-return as Apple.
++        extra_flags = ('-fptrauth-function-pointer-type-discrimination ' + extra_flags +
++                       ' -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1'
++                       ' -Xclang -fptrauth-block-descriptor-pointers -fno-strict-return')
+     return {'PATH': os.pathsep.join([str(clt / 'bin'), str(toolchain / 'bin'), os.environ.get('PATH', '')]),
+             'LC_ALL': 'C', 'CLT_PREFIX': str(clt), 'XCTOOLCHAIN_PREFIX': str(xctoolchain),
+             'XNU_TOOLCHAIN_BIN': f'{clt / "bin"} {xctoolchain / "bin"}',
+-            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
++            # Kernel compiles that need Xcode's macOS SDK go to a Mac (pong toolchain image: clang-24 wrapper, sdk-relay-cc.py).
++            'UNIXNU_SDK_RELAY': os.environ.get('UNIXNU_SDK_RELAY', str(ctx.tree / 'build/sdk-relay')),
++            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': ios_version,
+             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+-            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+-            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
++            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': f'{arch}-apple-ios{ios_version}',
++            'CROSS_EXTRA_FLAGS': extra_flags,
+             'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
+ 
+ 
+@@ -265,6 +284,25 @@ def require_adreno_abi(image, abi_sha256):
+                     'Run unixnu build kernel runtime payload with the same OS and Data seed.')
+ 
+ 
++def mark_kernel_ptrauth_abi(obj_dir):
++    """Linux, arm64e: the kernel bit of the ptrauth ABI in the linked kernels' cpusubtype.
++
++    Apple clang marks -mkernel objects with -fptrauth-kernel-abi-version (cpusubtype 0xc0000002, as Apple's kernelcache);
++    upstream LLVM has no such option and writes 0x80000002, so ld64 gives the kernel the first object's 0x80000002. Apple
++    clang's objects with and without the option differ in that field only (code, data, relocations and symbols are the
++    same), so setting it after the link gives the kernel Apple's marking.
++    """
++    for path in sorted(obj_dir.glob('mach.*')):
++        if not path.is_file() or path.is_symlink():
++            continue
++        with open(path, 'r+b') as f:
++            head = f.read(12)
++            if len(head) == 12 and struct.unpack('<3I', head) == (0xfeedfacf, 0x100000c, 0x80000002):
++                f.seek(8)
++                f.write(struct.pack('<I', 0xc0000002))
++                log(f'kernel: {path.name}: arm64e kernel ptrauth ABI (cpusubtype 0xc0000002)')
++
++
+ def build(ctx, modules):
+     log('kernel: XNU')
+     script = ctx.tree / 'scripts/build-xnu-4k-baseline.sh'
+@@ -301,7 +339,9 @@ def build(ctx, modules):
+     framework = ctx.tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A'
+     headers_ready = any((framework / directory / 'kern/clock.h').is_file()
+                         for directory in ('Headers', 'PrivateHeaders'))
+-    if not record.is_file() or not headers_ready:
++    # A bootstrap pass that failed after compiling startup.o leaves the record and headers but no link.filelist,
++    # which the archive builders need, so require that too.
++    if not record.is_file() or not headers_ready or not (obj_dir / 'link.filelist').is_file():
+         # The archive builders and the boot progress layer read compile records of the XNU build, which only an earlier
+         # pass leaves behind. A first build from scratch therefore runs one pass without them; XNU_BOOTSTRAP makes it
+         # skip the archive checks and link without the archives, so it stops at the link and only the records are
+@@ -326,6 +366,8 @@ def build(ctx, modules):
+     adreno_abi = adreno_abi_sha256(ctx) if config.get('XNU_NATIVE_ADRENO') and config.get('XNU_BUILD_ARCHIVES') else None
+     build_archives(ctx, env)
+     run(['bash', script], cwd=ctx.tree, env=env, log_file=ctx.logs / 'kernel.log')
++    if platform.system() == 'Linux' and load_toml(ctx.profile_roots['arch'] / 'profile.toml').get('arch', {}).get('name') == 'arm64e':
++        mark_kernel_ptrauth_abi(obj_dir)
+     if adreno_abi and adreno_abi != adreno_abi_sha256(ctx):
+         raise Error('Adreno ABI changed during the kernel build; rerun the build from a stable source tree')
+     return adreno_abi
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
+index d0431bc..4879776 100644
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
+@@ -262,9 +262,31 @@ def build(ctx, kernel=None):
+     ui_block = f'[ui]\ntheme = "{theme}"\n' if theme != 'default' else ''
+     initrd = 'initrd = "Payloads/scratch-data.img"\n' if data else ''
+     loader = '' if spec.get('loader', 'firmware') == 'firmware' else '[[driver]]\npath = "Payloads/DarwinBoot.efi"\n'
+-    config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
++    # NativeMetal V2 comes first and is the default. Its kernel falls back to legacy by itself when the bundle is not on Data.
++    first = ''
++    if 'pong-smp-fix=31' in line.split():
++        alt = line.replace('vsync=60', 'vsync=60 pong-metal=2')
++        if len(alt.encode('ascii')) > 1000 or alt.split().count('pong-metal=2') != 1:
++            raise Error('invalid NativeMetal arguments')
++        first = (f'[[entry]]\nid = "nmetal"\ntitle = "NativeMetal V2 (FD725, UFS Data)"\ntype = "xnu"\n'
++                 f'path = "Payloads/kernel.macho"\n{initrd}args = "{alt}"\n')
++    default = 'nmetal' if first else 'xnu'
++    config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "{default}"\n{ui_block}[kits]\nautoload = false\n{loader}{first}'
+               f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}'
+               f'args = "{line}"\n')
++    if first:
++        for mask, title in [(0, 'SMP trace only'), (29, 'SMP skip table clean'), (3, 'SMP clean only')]:
++            alt = line.replace('pong-smp-fix=31', f'pong-smp-fix={mask}')
++            config += (f'[[entry]]\nid = "smp{mask}"\ntitle = "{title}"\ntype = "xnu"\n'
++                       f'path = "Payloads/kernel.macho"\n{initrd}args = "{alt}"\n')
++        for tag,title,key,value in [('four', 'Four CPUs', 'cpus=8', 'cpus=4'), ('acm', 'ACM only - local en0', 'pong-eth=1', 'pong-eth=2'), ('noclock', 'Immediate display - no timer', 'vsync=60', 'vsync=60 pong-vsync=0'), ('nom', 'Metal observer off', 'vsync=60', 'vsync=60 pong-metal=0'), ('trace', 'Trace preemption timeouts', 'vsync=60', 'vsync=60 sched_preemption_disable_debug_mode=1')]:
++            if line.split().count(key) != 1:
++                raise Error('dev4r expected exactly one ' + key)
++            alt = line.replace(key, value)
++            if len(alt.encode('ascii')) > 1000:
++                raise Error('dev4r argument overflow')
++            config += (f'[[entry]]\nid = "{tag}"\ntitle = "{title}"\ntype = "xnu"\n'
++                       f'path = "Payloads/kernel.macho"\n{initrd}args = "{alt}"\n')
+     install = spec.get('install')
+     if install:
+         if not data:
+diff --git a/scripts/unixnu/ramdisk.py b/scripts/unixnu/ramdisk.py
+index a95e4ec..c5a585b 100644
+--- a/scripts/unixnu/ramdisk.py
++++ b/scripts/unixnu/ramdisk.py
+@@ -1,30 +1,52 @@
+-"""Sector-addressable FAT images with independently compressed UEFI chunks."""
++"""Sector-addressable FAT images with independently compressed chunks (UNXNFAT1).
++
++Header: magic, decoded size, chunk size (1 MiB), chunk count; then one (offset, length) entry per chunk; then the
++chunks, each 8-byte aligned. BootShim finds the payload end from the last entry, so the container is the same for
++every codec. A chunk is either UEFI-compressed (TianoCompress --uefi; EFI_DECOMPRESS_PROTOCOL decodes it) or a
++Brotli frame: 'UNXNBRT1', UINT32 decoded length, UINT32 CRC32 of the decoded bytes, then the output of EDK II
++BaseTools BrotliCompress (UINT64 decoded size, UINT64 scratch size, Brotli stream). All chunks of one payload use
++one codec. UniXNURamDiskDxe decodes Brotli frames when its board builds it with UNIXNU_RAMDISK_BROTLI
++(package/UniXNUPkg/Driver/UniXNURamDiskDxe/BrotliChunk.h).
++"""
++from concurrent.futures import ThreadPoolExecutor
++import os
+ from pathlib import Path
+ import shutil
+ import struct
+ import subprocess
+ import tempfile
++import zlib
+ 
+ MAGIC = b'UNXNFAT1'
+ CHUNK = 1024 * 1024
+ HEADER = struct.Struct('<8sQII')
+ ENTRY = struct.Struct('<II')
+ ROOT = Path(__file__).resolve().parents[2]
++CODECS = ('uefi', 'brotli')
++BROTLI_MAGIC = b'UNXNBRT1'
++BROTLI_FRAME = struct.Struct('<8sII')
++BROTLI_INFO = struct.Struct('<QQ')
++BROTLI_QUALITY = 11
++BROTLI_SCRATCH_LIMIT = 8 * 1024 * 1024   # UNIXNU_BROTLI_SCRATCH_LIMIT in BrotliChunk.h
+ 
+ 
+-def compressor(*roots):
+-    found = shutil.which('TianoCompress')
++def basetool(name, *roots):
++    found = shutil.which(name)
+     candidates = [Path(found)] if found else []
+     for root in (*roots, ROOT):
+         root = Path(root)
+-        candidates += [root / 'BaseTools/Source/C/bin/TianoCompress',
+-                       root / 'Common/Mu/BaseTools/Source/C/bin/TianoCompress',
+-                       root / 'refer/edk2/BaseTools/Source/C/bin/TianoCompress']
+-        candidates += sorted(root.glob('out/feeds/mu_basecore-*/BaseTools/Source/C/bin/TianoCompress'))
++        candidates += [root / 'BaseTools/Source/C/bin' / name,
++                       root / 'Common/Mu/BaseTools/Source/C/bin' / name,
++                       root / 'refer/edk2/BaseTools/Source/C/bin' / name]
++        candidates += sorted(root.glob(f'out/feeds/mu_basecore-*/BaseTools/Source/C/bin/{name}'))
+     for path in candidates:
+         if path.is_file():
+             return path.resolve()
+-    raise FileNotFoundError('Build the selected EDK II BaseTools to provide TianoCompress')
++    raise FileNotFoundError(f'Build the selected EDK II BaseTools to provide {name}')
++
++
++def compressor(*roots):
++    return basetool('TianoCompress', *roots)
+ 
+ 
+ def packed(path):
+@@ -32,27 +54,70 @@ def packed(path):
+         return stream.read(8) == MAGIC
+ 
+ 
+-def encode(source, output, *roots):
++def _run(*command):
++    subprocess.run([str(part) for part in command], check=True, capture_output=True)
++
++
++def _encode_uefi(tool, data, work):
++    (work / 'chunk').write_bytes(data)
++    _run(tool, '-e', '--uefi', '-q', '-o', work / 'compressed', work / 'chunk')
++    return (work / 'compressed').read_bytes()
++
++
++def _encode_brotli(tool, data, work):
++    (work / 'chunk').write_bytes(data)
++    _run(tool, '-e', '-q', str(BROTLI_QUALITY), '-o', work / 'compressed', work / 'chunk')
++    stream = (work / 'compressed').read_bytes()
++    decoded, scratch = BROTLI_INFO.unpack_from(stream)
++    if decoded != len(data) or not 0 < scratch <= BROTLI_SCRATCH_LIMIT:
++        raise ValueError(f'BrotliCompress header: decoded {decoded}, scratch {scratch}')
++    # Round trip through the tool's decoder (the brotli revision the firmware's BrotliCustomDecompressLib builds).
++    if _decode_brotli_stream(tool, stream, work) != data:
++        raise ValueError('Brotli chunk does not round-trip')
++    return BROTLI_FRAME.pack(BROTLI_MAGIC, len(data), zlib.crc32(data)) + stream
++
++
++def _decode_brotli_stream(tool, stream, work):
++    (work / 'stream').write_bytes(stream)
++    _run(tool, '-d', '-o', work / 'plain', work / 'stream')
++    return (work / 'plain').read_bytes()
++
++
++def encode(source, output, *roots, codec='uefi', jobs=None):
+     source, output = Path(source), Path(output)
+     size = source.stat().st_size
+     if not size or size % 512 or size > 1024**3:
+         raise ValueError('FAT size must be sector-aligned and at most 1 GiB')
+     if source.resolve() == output.resolve():
+         raise ValueError('Use separate source and output files')
+-    tool = compressor(*roots)
++    if codec not in CODECS:
++        raise ValueError(f'unknown chunk codec {codec!r}')
++    tool = basetool('BrotliCompress', *roots) if codec == 'brotli' else compressor(*roots)
++    worker = _encode_brotli if codec == 'brotli' else _encode_uefi
+     count = (size + CHUNK - 1) // CHUNK
+     output.parent.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(prefix='unixnu-ramdisk-', dir=output.parent) as directory:
+         work = Path(directory)
++
++        def one(index):
++            folder = work / str(index)
++            folder.mkdir()
++            with source.open('rb') as incoming:
++                incoming.seek(index * CHUNK)
++                data = incoming.read(CHUNK)
++            try:
++                return worker(tool, data, folder)
++            finally:
++                shutil.rmtree(folder, ignore_errors=True)
++
++        # Chunks are independent and each tool run is deterministic, so the order of completion does not matter.
++        with ThreadPoolExecutor(max_workers=jobs or os.cpu_count() or 1) as pool:
++            chunks = list(pool.map(one, range(count)))
+         entries = []
+-        with source.open('rb') as incoming, (work / 'result').open('wb') as result:
++        with (work / 'result').open('wb') as result:
+             result.write(HEADER.pack(MAGIC, size, CHUNK, count))
+             result.write(bytes(ENTRY.size * count))
+-            while data := incoming.read(CHUNK):
+-                (work / 'chunk').write_bytes(data)
+-                subprocess.run([str(tool), '-e', '--uefi', '-q', '-o', str(work / 'compressed'),
+-                                str(work / 'chunk')], check=True, capture_output=True)
+-                compressed = (work / 'compressed').read_bytes()
++            for compressed in chunks:
+                 entries.append((result.tell(), len(compressed)))
+                 result.write(compressed)
+                 result.write(bytes(-result.tell() % 8))
+@@ -69,13 +134,13 @@ def decode(source, output, *roots):
+     if not packed(source):
+         shutil.copyfile(source, output)
+         return
+-    tool = compressor(*roots)
+     with source.open('rb') as incoming:
+         magic, size, chunk, count = HEADER.unpack(incoming.read(HEADER.size))
+         if chunk != CHUNK or not size or size % 512 or size > 1024**3 or count != (size + chunk - 1) // chunk:
+             raise ValueError('Invalid compressed FAT geometry')
+         table = [ENTRY.unpack(incoming.read(ENTRY.size)) for _ in range(count)]
+         source_size = source.stat().st_size
++        codec = None
+         with tempfile.TemporaryDirectory(prefix='unixnu-ramdisk-', dir=output.parent) as directory:
+             work = Path(directory)
+             with (work / 'result').open('wb') as result:
+@@ -83,11 +148,33 @@ def decode(source, output, *roots):
+                     if offset < HEADER.size + count * ENTRY.size or length < 8 or offset + length > source_size:
+                         raise ValueError('Compressed FAT chunk exceeds its input')
+                     incoming.seek(offset)
+-                    (work / 'compressed').write_bytes(incoming.read(length))
+-                    subprocess.run([str(tool), '-d', '--uefi', '-q', '-o', str(work / 'chunk'),
+-                                    str(work / 'compressed')], check=True, capture_output=True)
+-                    data = (work / 'chunk').read_bytes()
+-                    if len(data) != min(chunk, size - index * chunk):
++                    compressed = incoming.read(length)
++                    expected = min(chunk, size - index * chunk)
++                    kind = 'brotli' if compressed[:8] == BROTLI_MAGIC else 'uefi'
++                    if codec not in (None, kind):
++                        raise ValueError(f'chunk {index} is {kind}, chunk 0 is {codec}: one codec per payload')
++                    codec = kind
++                    if kind == 'brotli':
++                        data = _decode_brotli_frame(basetool('BrotliCompress', *roots), compressed, expected, work)
++                    else:
++                        (work / 'compressed').write_bytes(compressed)
++                        _run(compressor(*roots), '-d', '--uefi', '-q', '-o', work / 'chunk', work / 'compressed')
++                        data = (work / 'chunk').read_bytes()
++                    if len(data) != expected:
+                         raise ValueError('Decoded FAT chunk has an invalid length')
+                     result.write(data)
+             (work / 'result').replace(output)
++
++
++def _decode_brotli_frame(tool, frame, expected, work):
++    """Check a Brotli frame as UniXNURamDiskDxe does (BrotliChunk.c) and decode it with the BaseTools decoder."""
++    if len(frame) <= BROTLI_FRAME.size + BROTLI_INFO.size:
++        raise ValueError('Brotli frame too short')
++    magic, length, crc = BROTLI_FRAME.unpack_from(frame)
++    decoded, scratch = BROTLI_INFO.unpack_from(frame, BROTLI_FRAME.size)
++    if magic != BROTLI_MAGIC or length != expected or decoded != expected or not 0 < scratch <= BROTLI_SCRATCH_LIMIT:
++        raise ValueError('Brotli frame header does not match the payload geometry')
++    data = _decode_brotli_stream(tool, frame[BROTLI_FRAME.size:], work)
++    if len(data) != expected or zlib.crc32(data) != crc:
++        raise ValueError('Brotli chunk length or CRC32 mismatch')
++    return data
+diff --git a/scripts/unixnu/userdata.py b/scripts/unixnu/userdata.py
+index 9a4f34a..e5ad7b5 100644
+--- a/scripts/unixnu/userdata.py
++++ b/scripts/unixnu/userdata.py
+@@ -87,6 +87,8 @@ def build(ctx, dry_run=False):
+     spec = ctx.board.get('userdata')
+     if not spec:
+         raise Error('board.toml has no [userdata]')
++    if ctx.board['board']['name'] != 'pong' or (spec.get('first_lba'),spec.get('last_lba'),spec.get('lba_bytes')) != (18692096,60884986,4096):
++        raise Error('This local builder is locked to the approved pong pmos geometry')
+     if platform.system() == 'Darwin':
+         tool('hdiutil', 'the disk images are attached with macOS hdiutil')
+     source = Ipsw(ctx)
+@@ -177,9 +179,9 @@ def build(ctx, dry_run=False):
+     data = {'image_bytes': total, 'image_sha256': sha256_file(image), 'manifest_sha256': hashlib.sha256(bytes(header)).hexdigest(),
+             'windows': [{'name': n, 'offset': o, 'size': s, 'sha256': d.hex()} for n, o, s, d in entries],
+             'objects': [{'name': n, 'offset': o, 'size': s, 'sha256': d.hex()} for n, o, s, d in object_entries],
+-            'userdata_bytes': capacity, 'flash_command': f'fastboot flash userdata {image}',
++            'userdata_bytes': capacity, 'target_label': 'pmos', 'flash_command': None,
+             'source': 'remote' if source.remote else 'local', 'hardware_tested': False}
+     report.write_text(json.dumps(data, indent=2) + '\n')
+     log(f'userdata: {image}')
+-    log(f'flash it yourself with: {data["flash_command"]}')
++    log('Offline output only. Validate full raw image and owner policy before conversion.')
+     return image
+diff --git a/kits/VerifiedRoot/tests/check.py b/kits/VerifiedRoot/tests/check.py
+index cee0baf..2075dcb 100644
+--- a/kits/VerifiedRoot/tests/check.py
++++ b/kits/VerifiedRoot/tests/check.py
+@@ -6,6 +6,7 @@ import importlib.util
+ import io
+ import json
+ import os
++import platform
+ from pathlib import Path
+ import subprocess
+ import uuid
+@@ -36,13 +37,23 @@ data = bytes((i * 23 + i // 4096) & 255 for i in range(4096 * 3 + 512))
+ record = manifest.make(io.BytesIO(data), len(data), keys / 'owner.pem', keys / 'owner-public.pem',
+                        uuid.UUID('01e286f1-f4dd-4b2f-99d9-4973337fc788'), 7, out / 'signed')
+ library = out / 'verified-root.dylib'
+-subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
+-                '-I', ROOT / 'include', '-I', args.openssl_prefix / 'include', ROOT / 'src/verified_root.c',
+-                ROOT / 'tests/openssl_provider.c', '-L', args.openssl_prefix / 'lib', '-lcrypto', '-o', library], check=True)
+-sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+-subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk,
+-                '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'include',
+-                '-c', ROOT / 'src/verified_root.c', '-o', out / 'verified-root-arm64.o'], check=True)
++if platform.system() == 'Darwin':
++    subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
++                    '-I', ROOT / 'include', '-I', args.openssl_prefix / 'include', ROOT / 'src/verified_root.c',
++                    ROOT / 'tests/openssl_provider.c', '-L', args.openssl_prefix / 'lib', '-lcrypto', '-o', library], check=True)
++    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
++    subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk,
++                    '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'include',
++                    '-c', ROOT / 'src/verified_root.c', '-o', out / 'verified-root-arm64.o'], check=True)
++else:
++    # Local pong change: Linux host. Same sources and warnings; a shared object under the same name (loaded by ctypes),
++    # and the freestanding arm64 Darwin compile with clang's own headers (no SDK needed for -ffreestanding).
++    subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
++                    '-I', ROOT / 'include', '-I', args.openssl_prefix / 'include', ROOT / 'src/verified_root.c',
++                    ROOT / 'tests/openssl_provider.c', '-L', args.openssl_prefix / 'lib', '-lcrypto', '-o', library], check=True)
++    subprocess.run(['clang', '-target', 'arm64-apple-ios17.0',
++                    '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'include',
++                    '-c', ROOT / 'src/verified_root.c', '-o', out / 'verified-root-arm64.o'], check=True)
+ 
+ 
+ class View(ctypes.Structure):
