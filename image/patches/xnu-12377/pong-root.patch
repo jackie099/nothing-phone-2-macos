@@ -88,3 +88,22 @@
  		}
  	}
  
+#
+# How much memory macOS may compress. Without ARM_LARGE_MEMORY XNU takes the iPhone's limit, so that a full memory ended every program with 41 % of it free.
+# Boot-arg kern.compressor_pool_multiplier sets the factor by hand, as before. Tested on the phone: 0 programs ended, 2 GB of swap used (notes/memfull).
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -878,6 +878,13 @@
+ 	} else {
+ 		compressor_pool_multiplier = 1;
+ 	}
++#elif XNU_TARGET_OS_OSX
++	/*
++	 * The small layout caps the pool at the size of memory, but how many pages may be compressed into it takes no address
++	 * space: the same factors as above. With 1 the limit was reached at 2:1 with 41 % of memory free and swap unused, and
++	 * jetsam then ended every program, WindowServer included.
++	 */
++	compressor_pool_multiplier = max_mem <= (8ULL * 1024ULL * 1024ULL * 1024ULL) ? 1 : max_mem <= (32ULL * 1024ULL * 1024ULL * 1024ULL) ? 2 : 4;
+ #else
+ 	compressor_pool_multiplier = 1;
+ #endif

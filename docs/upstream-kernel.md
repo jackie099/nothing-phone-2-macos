@@ -50,6 +50,7 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | `osfmk/kern/assert.h`, `lock_rw.h`, `sched_hygiene.h` | debug checks off when compiled | U `kperf-static-if-builtin-args.patch` 8b3aae6, S boot arguments in the kernel | keep: no kernel text is rewritten at boot |
 | `osfmk/kern/debug.c`, `osfmk/console/serial_console.c` | panic record, RAM log, watchdog, USB console | U `native-dt-panic-region.patch` 4ed86f6; C panic-recovery, startup-checkpoints, serial-reboot | keep: ours outlives a reset and is the live console |
 | `osfmk/vm/vm_pageout.c` (now only in pong-reset.patch) | memory compressor not bound to the A510 cores | nothing; Apple's boot argument `vmcomp_ecluster=0` does the same | keep the 3 lines |
+| `osfmk/vm/vm_compressor.c` (only in pong-root.patch) | how many pages may be compressed: twice the memory for 8 to 32 GB, as on other Macs, not once | nothing; Apple's boot argument `kern.compressor_pool_multiplier=2` does the same, but the boot line has no room | keep the one line |
 | `osfmk/arm64/machine_routines.c` | virtual timer only, cores that are off, clock without a system call | C `macos-virtual-timer-only.patch` has the first | keep |
 
 ## Patches in `image/patches/xnu-12377`
@@ -60,7 +61,7 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | pong-no-cntp-ctl | C macos-virtual-timer-only | same already |
 | pong-userland-sysctls | S lockdown_mode.c | same already |
 | pong-aes | C macos-software-aes-start | same idea, other names: no benefit |
-| pong-root | S, C `native_source_storage_start` | keep our guard "expected verified read-only OS"; also holds C's fix for the event sources |
+| pong-root | S, C `native_source_storage_start` | keep our guard "expected verified read-only OS"; also holds C's fix for the event sources and the size of the compressor |
 | pong-managed-wc | S has the same rule for managed pages, but cleans the cache before the TLB is flushed | keep: black-piece fix, measured |
 | pong-bt-overlay | C macos-bluetooth-runtime | keep, see `upstream-parts.md` |
 | pong-dyld-flags-commpage | nothing | gone with the base: nothing passes `dyld_flags`, and the gate refuses a boot entry that would |
