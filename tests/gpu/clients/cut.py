@@ -11,7 +11,7 @@ def cut(first, last):
 
 print(cut('static IOReturn drainShared()\n', '\n}\n'))
 print('static unsigned *admittedNow;\nstatic IOReturn admit(bool render_server,bool mounted) {\n    const uint32_t places=pong_gpu_guest;')
-print(cut('    static unsigned admitted=0;\n', '} place{guest};\n'), end='')
+print(cut('    static unsigned admitted=0;\n', '} place{guest,true};\n'), end='')
 print('    admittedNow=&admitted;\n    if(!mounted)return kIOReturnNoMemory;\n    place.held=false;\n    return kIOReturnSuccess;\n}')
 print('static IOReturn before(Client *connection,bool is_submit) {')
 print(cut('        IOReturn drained=kIOReturnSuccess;\n', 'drained=drainShared();\n') + '    return drained;\n}')

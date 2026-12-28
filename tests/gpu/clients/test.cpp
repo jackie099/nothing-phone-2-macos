@@ -41,6 +41,10 @@ int main() {
     CHECK(!admit(WindowServer,true) && *admittedNow==1 && !g.guests);
     CHECK(admit(WindowServer,true)==kIOReturnBusy && admit(App,true)==kIOReturnBusy && *admittedNow==1 && !g.guests);
     ++g.closed;CHECK(!admit(WindowServer,true) && *admittedNow==2);
+    // Turned away after it was let in (no memory, no address space): the place is free again, or WindowServer would be without a GPU until the next boot.
+    ++g.closed;
+    for(unsigned n=0;n<3;n++)CHECK(admit(WindowServer,false)==kIOReturnNoMemory && *admittedNow==2);
+    CHECK(!admit(WindowServer,true) && *admittedNow==3 && admit(WindowServer,true)==kIOReturnBusy);
     Client ws,app;ws.s.v.t=100;app.s.v.t=200;app.guest_=true;
     IOLockLock(g.lock);
     g.submit->table=app.s.vm();g.submit->jobs=3;
@@ -52,10 +56,10 @@ int main() {
     pong_gpu_guest=3;
     CHECK(admit(App,false)==kIOReturnNoMemory && !g.guests);
     for(unsigned n=1;n<=3;n++)CHECK(!admit(App,true) && g.guests==n);
-    CHECK(admit(App,true)==kIOReturnBusy && admit(App,false)==kIOReturnBusy && g.guests==3 && *admittedNow==2);
+    CHECK(admit(App,true)==kIOReturnBusy && admit(App,false)==kIOReturnBusy && g.guests==3 && *admittedNow==3);
     CHECK(admit(WindowServer,true)==kIOReturnBusy);
     pong_gpu_guest=0;CHECK(admit(App,true)==kIOReturnBusy && g.guests==3);      // switched off while they run
-    ++g.closed;CHECK(!admit(WindowServer,true) && *admittedNow==3 && g.guests==3);  // WindowServer comes back beside them
+    ++g.closed;CHECK(!admit(WindowServer,true) && *admittedNow==4 && g.guests==3);  // WindowServer comes back beside them
     // Drain only for another client's table, only for submissions, and only when the CPU switches the tables.
     IOLockLock(g.lock);
     g.submit->table=ws.s.vm();g.submit->waits=0;CHECK(!before(&ws,true) && !g.submit->waits);
