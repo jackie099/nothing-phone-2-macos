@@ -1215,6 +1215,16 @@ static void pongPublishMetal()
         accelerator->setProperty("IOGLBundleName","AppleMetalOpenGLRenderer");
         m[0]=4;
         IOService *parentService=native_adreno_published_service();
+        // System Information lists the GPU that is the first child of a service named "sgx", by these two properties (as UniXNU-sheng 58f8ebb).
+        // No device_type "sgx" there: with it the report names Apple as the vendor.
+        accelerator->setProperty("model","Adreno 730");
+        accelerator->setProperty("gpu-core-count",4,32);        // shader processors
+        IOService *node=parentService?new IOService:nullptr;
+        if(node && node->init()) {
+            node->setName("sgx");
+            if(node->attach(parentService)) {parentService=node;node->registerService();}
+        }
+        OSSafeReleaseNULL(node);                                // the registry holds it
         if(!parentService || !accelerator->attach(parentService)) {accelerator->release();accelerator=nullptr;status=kIOReturnNotAttached;break;}
         if(wanted==2) {
             installed=true;
