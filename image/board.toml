@@ -277,6 +277,11 @@ text_fixups = [
   # the next cursor update is "never" (infinity). Only the driver of a hardware cursor ever writes that field. Without one it keeps
   # the constructor's 0, and the two timers run 120 times a second forever. 0 counts as "never" too: fmov x8,d8; tst x8,#mantissa.
   "dyld_shared_cache_arm64e.03,5d978c8,0001679e0021601ec0000054fd7b43a9,0801669e1fcd40f2c0000054fd7b43a9",
+  # From UniXNU-sheng, for apps outside the read-only system. 090aa71: AppPredictionClient, +[ATXAppDisplayIdentifiers supportsAppWithRecord:],
+  # resolves the links in an app's path instead of only tidying it: Safari and /Applications are in the Apps view.
+  # appstoreagent, MacLaunchServicesCatalog: looks for installed App Store apps on /System/Volumes/Data.
+  "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
   # 26C5035r Language Chooser only. updateBackgroundWindows uses the
   # existing black NSView branch instead of a radius-50 blurred desktop.
   # Keep usesDesktopImage for the independent Hello flow. FAT offsets
