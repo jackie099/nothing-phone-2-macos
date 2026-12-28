@@ -14,6 +14,10 @@ echo "$b" > $S
 # Memory clock by load (notes/next/memvote). Images before merge8p-1222201957 lose an answer after some minutes and then stay slow: for them 2736 MHz, fixed.
 if sysctl -n kern.pong_memvote_stats 2>/dev/null | grep -q "proven by"; then sysctl -w kern.pong_memvote=1 >/dev/null 2>&1
 else sysctl -w kern.pong_memvote_level=5 >/dev/null 2>&1; sysctl -w kern.pong_memvote=2 >/dev/null 2>&1; fi
+# The graphics chip sleeps between jobs (notes/gpusleep): 60 mW less at rest, same speed; tested with ten minutes dark and nine times off and on.
+sysctl -w kern.pong_gpu_ifpc=1 >/dev/null 2>&1
+# With macOS's own power management on, it must not put the whole system to sleep: there is no way back from that yet.
+sysctl -n kern.bootargs | grep -q "pong-active=1" && pmset -a disablesleep 1 >/dev/null 2>&1
 # CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.
 [ "$(sysctl -n kern.pong_heat 2>/dev/null)" = 1 ] && { sysctl -w kern.pong_cpufreq_domains=7 >/dev/null 2>&1; sysctl -w kern.pong_cpufreq=2 >/dev/null 2>&1; }
 # Disk writes of up to 1 MiB per command instead of 4 KiB, each still stored before it counts (notes/next/ufs-write, images from merge8p on).
