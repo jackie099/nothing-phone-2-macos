@@ -74,6 +74,7 @@ extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean
                                                         boolean_t (*migrate_local_timers) (void)) __attribute__((weak_import));
 extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern "C" volatile uint32_t native_external_display_active __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak_import));
 extern "C" void ml_arm_sleep (void) __attribute__ ((noreturn));
@@ -489,6 +490,8 @@ static bool spiDispatch (uint32_t intid)
 extern "C" {
 volatile uint64_t armcpu_spi_unhandled = 0;
 volatile uint32_t armcpu_spi_unhandled_id = 0;
+volatile uint64_t armcpu_spi_storm_count = 0;
+volatile uint32_t armcpu_spi_storm_id = 0;
 }
 
 IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
@@ -503,10 +506,10 @@ IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
   }
   memcpy (&id, reg->getBytesNoCopy (), sizeof (id));
   if (ml_get_cpu_number (id) != ml_get_boot_cpu_number ()) {
-    unsigned smp = 0;
+    unsigned smp = 1;
     PE_parse_boot_argn ("smp", &smp, sizeof (smp));
     if (smp == 0 || ml_get_cpu_number (id) < 0 || ml_get_cpu_number (id) >= ARMCPU_SMP_SLOTS) {
-      return nullptr; // Secondary startup is opt-in (smp=1).
+      return nullptr; // Secondary startup is enabled by default (override with smp=0).
     }
   }
   return IOCPU::probe (provider, score);
@@ -680,10 +683,10 @@ bool ArmCpu::start (IOService *provider)
   unsigned skip = 0;
   PE_parse_boot_argn ("armcpu-skip-gic", &skip, sizeof (skip));
   skipGic = skip != 0;
-  unsigned selfIpi = 0;
+  unsigned selfIpi = 1;
   PE_parse_boot_argn ("armcpu-self-ipi", &selfIpi, sizeof (selfIpi));
   gSelfIpi = selfIpi == 1;
-  unsigned spiIpi = 0;
+  unsigned spiIpi = 1;
   PE_parse_boot_argn ("armcpu-spi-ipi", &spiIpi, sizeof (spiIpi));
   gSpiIpi = spiIpi == 1;
   unsigned diagnostic = 0;
@@ -774,7 +777,7 @@ bool ArmCpu::start (IOService *provider)
   gCoreClusterType[logicalId & ARMCPU_SMP_SLOT_MASK] = static_cast<uint8_t> (info.cluster_type);
   __atomic_fetch_or (&gCoreSeen, 1U << (logicalId & ARMCPU_SMP_SLOT_MASK), __ATOMIC_RELEASE);
   setCPUNumber (info.log_id);
-  unsigned smp = 0;
+  unsigned smp = 1;
   PE_parse_boot_argn ("smp", &smp, sizeof (smp));
   gSmpWanted = smp != 0;
   unsigned remote = 0;
@@ -1188,7 +1191,10 @@ boolean_t ArmCpu::psciIdleEnter (cpu_id_t cpu, boolean_t noLocalTimer, boolean_t
   const bool ready = __atomic_load_n (&gPsciIdleReady, __ATOMIC_ACQUIRE) != 0;
   const bool sleeping = (&sheng_system_sleeping != nullptr && __atomic_load_n (&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0) ||
                         ml_is_quiescing ();
-  const bool panelOff = (&native_legacy_panel_off != nullptr && __atomic_load_n (&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
+  const bool extDisplayOn = (&native_external_display_active != nullptr &&
+                             __atomic_load_n (&native_external_display_active, __ATOMIC_ACQUIRE) != 0);
+  const bool panelOff = (&native_legacy_panel_off != nullptr &&
+                         __atomic_load_n (&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0) && !extDisplayOn;
   const bool activeGpu = (&sheng_sched_has_active_gpu_render != nullptr && sheng_sched_has_active_gpu_render ());
   const uint32_t parkedMask = __atomic_load_n (&gPsciParkedMask, __ATOMIC_ACQUIRE);
   const bool debugSync = debuggerRendezvous ();
@@ -1283,41 +1289,54 @@ void ArmCpu::restoreGicAfterPowerdown (uint64_t *rewakes)
 
 void ArmCpu::interrupt (void)
 {
-  unsigned drained=0;
+  static const uint32_t kSpiStormLimit = 16384;
+  static const uint32_t kIrqDrainPanicLimit = 200000;
+  unsigned drained = 0;
+  uint32_t stormSpiId = 0;
+  unsigned stormSpiVotes = 0;
   const uint32_t slot = logicalId & ARMCPU_SMP_SLOT_MASK;
   ArmCpuCoreStats &core = gCore[slot];
   const bool fromIdle = core.wakeOpen != 0;
   for (;;) {
-    armcpu_irq_phase=1;
+    armcpu_irq_phase = 1;
     uint64_t id;
     __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
-    armcpu_irq_id=static_cast<uint32_t>(id & 0xffffff);
-    if ((id & 0xffffff) >= 1020) {
-      armcpu_irq_phase=0;
+    const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
+    armcpu_irq_id = intid;
+    if (intid >= 1020) {
+      armcpu_irq_phase = 0;
       if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
       if (drained > armcpu_irq_drain_most) { armcpu_irq_drain_most = drained; }
       break;
     }
-    // Only an interrupt that never stops coming (a level line nobody clears) is a fault: a million in one drain.
+    // Always guard against runaway IRQ drains (a level line nobody clears, or a stuck non-SPI)
+    // so a core never loops forever with DAIF.I=1 until a hypervisor watchdog resets the SoC.
     ++drained;
-    if(diagnosePower && drained>1000000)panic("ArmCpu: IRQ drain exceeds 1000000 id=%llx timer=%llu IPI=%llu",id,armcpu_timer_interrupts,armcpu_ipi_interrupts);
-    if ((id & 0xffffff) == 27) {
+    if (drained > kIrqDrainPanicLimit) {
+      panic ("ArmCpu: IRQ drain exceeds %u id=%llx timer=%llu IPI=%llu storm=%llu(%u)",
+             kIrqDrainPanicLimit, static_cast<unsigned long long> (id),
+             static_cast<unsigned long long> (armcpu_timer_interrupts),
+             static_cast<unsigned long long> (armcpu_ipi_interrupts),
+             static_cast<unsigned long long> (__atomic_load_n (&armcpu_spi_storm_count, __ATOMIC_RELAXED)),
+             __atomic_load_n (&armcpu_spi_storm_id, __ATOMIC_RELAXED));
+    }
+    if (intid == 27) {
       armcpu_timer_interrupts = armcpu_timer_interrupts + 1;
       armcpu_core_timer[slot] = armcpu_core_timer[slot] + 1;
       timerTaken (core, core.wakeOpen != 0);
       wokenBy (core, 0);
-      armcpu_irq_phase=2;
+      armcpu_irq_phase = 2;
       rtclock_intr (0);
-      armcpu_irq_phase=3;
-    } else if ((id & 0xffffff) == 0) {
+      armcpu_irq_phase = 3;
+    } else if (intid == 0) {
       armcpu_ipi_interrupts = armcpu_ipi_interrupts + 1;
       armcpu_core_sgi[slot] = armcpu_core_sgi[slot] + 1;
       wokenBy (core, 1);
       ipiTaken (core, fromIdle);
-      armcpu_irq_phase=4;
+      armcpu_irq_phase = 4;
       if (ipi_handler != nullptr) { ipi_handler (); }
-      armcpu_irq_phase=5;
-    } else if (gSpiIpi && (id & 0xffffff) >= kIpiSpiBase && (id & 0xffffff) < kIpiSpiBase + ARMCPU_SMP_SLOTS) {
+      armcpu_irq_phase = 5;
+    } else if (gSpiIpi && intid >= kIpiSpiBase && intid < kIpiSpiBase + ARMCPU_SMP_SLOTS) {
       armcpu_ipi_interrupts = armcpu_ipi_interrupts + 1;
       armcpu_core_sgi[slot] = armcpu_core_sgi[slot] + 1;
       wokenBy (core, 1);
@@ -1326,20 +1345,38 @@ void ArmCpu::interrupt (void)
       if (ipi_handler != nullptr) { ipi_handler (); }
       armcpu_irq_phase = 5;
     } else {
-      const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
       core.deviceInterrupts = core.deviceInterrupts + 1;
       wokenBy (core, 2);
       armcpu_irq_phase = 7;
-      if (spiDispatch (intid)) {
-      } else if (intid >= 32 && gDist != 0) {
-        armcpu_spi_unhandled = armcpu_spi_unhandled + 1;
-        armcpu_spi_unhandled_id = intid;
-        write32 (gDist, 0x180 + (intid / 32) * 4, 1U << (intid % 32));
+      if (intid >= 32) {
+        if (stormSpiVotes == 0) {
+          stormSpiId = intid;
+          stormSpiVotes = 1;
+        } else if (stormSpiId == intid) {
+          ++stormSpiVotes;
+        } else {
+          --stormSpiVotes;
+        }
+        if (stormSpiId == intid && stormSpiVotes >= kSpiStormLimit && gDist != 0) {
+          __atomic_fetch_add (&armcpu_spi_storm_count, 1, __ATOMIC_RELAXED);
+          __atomic_store_n (&armcpu_spi_storm_id, intid, __ATOMIC_RELEASE);
+          write32 (gDist, 0x180 + (intid / 32) * 4, 1U << (intid % 32));
+          __asm__ volatile ("dsb sy" ::: "memory");
+          stormSpiId = 0;
+          stormSpiVotes = 0;
+        } else if (spiDispatch (intid)) {
+        } else if (gDist != 0) {
+          armcpu_spi_unhandled = armcpu_spi_unhandled + 1;
+          armcpu_spi_unhandled_id = intid;
+          write32 (gDist, 0x180 + (intid / 32) * 4, 1U << (intid % 32));
+        } else {
+          panic ("ArmCpu: unexpected architectural IRQ %llu", id);
+        }
       } else {
         panic ("ArmCpu: unexpected architectural IRQ %llu", id);
       }
     }
-    armcpu_irq_phase=6;
+    armcpu_irq_phase = 6;
     __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");
   }
 }
@@ -1996,6 +2033,15 @@ extern "C" unsigned armcpu_stats_row (unsigned index, char *row, unsigned size)
         snprintf (row + n, size - n, "version=%x", static_cast<uint32_t> (armcpu_psci[1]));
       } else {
         snprintf (row + n, size - n, "version=%x suspend=%d mode=%d", static_cast<uint32_t> (armcpu_psci[1]), armcpu_psci[2], armcpu_psci[3]);
+      }
+    }
+    const uint64_t storms = __atomic_load_n (&armcpu_spi_storm_count, __ATOMIC_ACQUIRE);
+    if (storms != 0) {
+      const unsigned m = static_cast<unsigned> (strnlen (row, size));
+      if (m + 1 < size) {
+        snprintf (row + m, size - m, " | spi_storm=%llu(id=%u)",
+                  static_cast<unsigned long long> (storms),
+                  __atomic_load_n (&armcpu_spi_storm_id, __ATOMIC_RELAXED));
       }
     }
     return static_cast<unsigned> (strnlen (row, size));

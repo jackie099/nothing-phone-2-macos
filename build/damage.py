@@ -1,8 +1,8 @@
-"""Does merge8p's check-pmos.py notice damage? One instruction of a copy of the linked kernel each time. On buildhost:
-cd ~/pong-uefi-work && nice -n 10 python3 -IB merge8p-make/damage.py
-After a chain that failed at stage pmos: the same from inside ~/pong-uefi-work/merge8p.failed."""
+"""Does desk45d's check-pmos.py notice damage? One instruction of a copy of the linked kernel each time. On buildhost:
+cd ~/pong-uefi-work/unibase-home/pong-uefi-work && nice -n 10 python3 -IB desk45d-make/damage.py
+After a chain that failed at stage pmos: the same from inside desk45d.failed there."""
 import subprocess, sys, struct, os, pathlib
-M=pathlib.Path(__file__).resolve().parent; code=pathlib.Path('track-merge8p/scripts/check-pmos.py').read_text()
+M=pathlib.Path(__file__).resolve().parent; code=pathlib.Path('track-desk45d/scripts/check-pmos.py').read_text()
 g={}
 import io, contextlib
 with contextlib.redirect_stdout(io.StringIO()): exec(code,g)
@@ -49,7 +49,7 @@ cases.update({'query: first validator removed':(q1,nop),'query: second validator
  'query: one denial removed':(g['calls_to']('validateQuery','denyPacket')[1],nop),
  'query: sent by a Data write':(g['calls_to']('_pong_data_sector','hostIdle')[0],call(g['calls_to']('_pong_data_sector','hostIdle')[0],g['find']('sendQuery'))),
  'query: switched by another sysctl':(other,call(other,g['exact']('_pong_ufs_wb_set')))})
-real=pathlib.Path('out-merge8p/pong/macos-27.3-26C5035r/pong_macos/kernel/kernel.macho')
+real=pathlib.Path('out-desk45d/pong/macos-27.3-26C5035r/pong_macos/kernel/kernel.macho')
 bad=0
 for name,(va,new) in cases.items():
     at=offset(va); assert len(at)==1,(name,at)

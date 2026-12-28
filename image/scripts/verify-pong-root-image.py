@@ -631,11 +631,13 @@ check(boot_report['image_sha256'] == sha(boot) and boot_report['image_bytes'] ==
 check(all(s in kc for s in (b'exec: pid %d', b'exit: pid %d', b'PONG requires data-persist=0',
                             b'PONG owner root accepted, OS read-only')), 'round2 diagnostics and root guards present')
 check(all(s in kc for s in (b'_pong_ramlog_init', b'_pong_panic_reset', b'pong-ramoops', b'pong-panic-reset', b'pong-dload-off',
-                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log', b'published in the commpage',
+                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log',
                            b'pong AES registered IOAESAccelerator', b'NativeAES',
                            b'image4 kernel v2 complete', b'PONG step %u GCC before MMIO', b'PONG wake: power %x -> %x',
-                           b'PONG signed %s %s', b'no media published', b'UniXNUBlockStorageDevice')),
-      'kernel built with pong-ramlog.patch r8+ (symbols and boot-arg names present)')
+                           b'PONG signed %s %s', b'no media published', b'UniXNUBlockStorageDevice')) and
+      # pong-dyld-flags-commpage.patch is gone: nothing publishes the boot argument dyld_flags for dyld, so no entry may count on it
+      b'published in the commpage' not in kc and not any(x.startswith('dyld_flags') for l in boot_lines for x in l),
+      'kernel built with pong-ramlog.patch r8+ (symbols and boot-arg names present), no use of dyld_flags')
 check(all(s in kc for s in (b'_pong_ethernet_probe', b'pong-eth: en0 controller up, mode %u', b'pong-eth-name',
                            b'pong-eth: t=%llus timesync mgr=%d', b'IONetworkStackUserCommand', b'PongEthernet')),
       'kernel built with PongEthernet (en0 for the TimeSync clock: probe, monitor, kernel naming fallback)')
@@ -836,7 +838,7 @@ check('pong-fb-test' not in expected_args and not any(s in kc for s in
 check(all(s in kc for s in (b'pong_metal\0', b'pong_smp_report\0', b'_pong_smp_report', b'_pong_smp_line')),
       'dev: live Metal and SMP diagnostic switches')
 cache = OUT / 'tree/.cache/xnu-work'
-check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d', 'bsd/kern/kern_exec.c': '8216c8651f332f0f0e7c58f515eaa84e7696131497147826221a759fd232e989', 'bsd/vfs/vfs_syscalls.c': '7c8089c6d8c95e5c1655e16de0e551ca185ab9897bc8e34999b405bf61fd6de2'}.items()) and
+check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d', 'bsd/kern/kern_exec.c': '2ce4c48ff313bce8cc0c81fc9e6cc9f8f0fcd411a5cfec2ae5bcf526a24f5878', 'bsd/vfs/vfs_syscalls.c': '54818dd8189563fe3ec569c9fe699bdb2a3a05d073bfe9940ca647125b69ed02'}.items()) and
       'apfs-boot-shim=1' in expected_args.split() and 'boot-payload-release=1' not in expected_args.split() and
       not any(x.startswith(('gpu-addon=', 'gpu-bundle-system=')) for x in expected_args.split()) and
       b'/Library/GPUBundles/' in kc and b'/private/var/ngpu/%s' in kc,

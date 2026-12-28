@@ -125,8 +125,8 @@ def mirror_inputs(desktop, mirror, request, skip, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--host', default='buildhost')
-    parser.add_argument('--host-root', default='/home/you/pong-uefi-work', help='the desktop directory mounted at /work')
-    parser.add_argument('--track', default='merge8p')
+    parser.add_argument('--host-root', default='/home/you/pong-uefi-work/unibase-home/pong-uefi-work', help='the desktop directory mounted at /work')
+    parser.add_argument('--track', default='desk45d')
     parser.add_argument('--container-root', default='/work')
     parser.add_argument('--image', default='unixnu-xnu-toolchain:5', help='toolchain image on the desktop (for /work paths)')
     parser.add_argument('--mirror', type=Path, default=Path(__file__).resolve().parent / 'mirror')

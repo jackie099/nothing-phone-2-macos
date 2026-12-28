@@ -12,8 +12,6 @@ pong-ramlog.patch
 # Debug loop: boot-arg pong-systrace=<max pid> logs every BSD syscall and Mach trap of those pids (entry and return)
 # into the pong-ramlog copies only; tools/pong-xnu-log.py decodes them with the rest of the console.
 pong-systrace.patch
-# dyld reads its flags only from the commpage: publish the dyld_flags boot-arg there before launchd.
-pong-dyld-flags-commpage.patch
 # Sysctls the macOS 27.3 userland needs that xnu-12377 lacks (security.mac.lockdown_mode_state_public: launchd aborts).
 pong-userland-sysctls.patch
 # Software IOAESAccelerator (UniXNU SoftwareAES, embedded by scripts/build-pong-aes.py), started after IOKitBSDInit:

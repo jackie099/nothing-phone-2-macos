@@ -1999,6 +1999,15 @@ SECURITY_READ_ONLY_EARLY(static struct filterops) user_filtops = {
 #pragma mark workloop_filtops
 
 #define EPREEMPTDISABLED (-1)
+#define EDISCOVERONLY    (-2)
+
+/*
+ * EVFILT_WORKLOOP modifier (discover-only owner probe): populate kqwl_owner
+ * tentatively from the debounce word without leaving a knote or waking waiters.
+ */
+#define NOTE_WL_DISCOVER_ONLY   0x00000200
+#define NOTE_WL_UPDATES_MASK_V2 (NOTE_WL_UPDATES_MASK | NOTE_WL_DISCOVER_ONLY)
+#define KQ_WL_OWNER_TENTATIVE   ((kq_state_t)0x4000)
 
 static inline void
 filt_wllock(struct kqworkloop *kqwl)
@@ -2051,16 +2060,6 @@ filt_wlupdate_inheritor(struct kqworkloop *kqwl, struct turnstile *ts,
 	turnstile_update_inheritor(ts, inheritor, flags);
 }
 
-/*
- * macOS 27's libdispatch adds this bit to a NOTE_WL_SYNC_WAKE | NOTE_WL_DISCOVER_OWNER | NOTE_WL_IGNORE_ESTALE update
- * whose debounce address is the state of an inner queue of the hierarchy, not of the workloop: it names the thread that
- * holds that inner queue and may not have reached the workloop yet, so that waiters can push on it. It is a priority
- * hint. The named thread is NOT the next owner of the workloop, and may itself be parked with NOTE_WL_SYNC_WAIT: taking
- * the update for a plain wake lets it run as a second owner. Such updates are treated as stale, which their sender
- * always allows. UniXNU records the thread as a tentative owner instead, which can hang: see tests/system/workloop.c.
- */
-#define NOTE_WL_INNER_OWNER_HINT 0x00000200
-
 #define EVFILT_WORKLOOP_EFAULT_RETRY_COUNT 100
 #define FILT_WLATTACH 0
 #define FILT_WLTOUCH  1
@@ -2082,6 +2081,15 @@ filt_wlupdate(struct kqworkloop *kqwl, struct knote *kn,
 	uint64_t mask = kev->ext[EV_EXTIDX_WL_MASK];
 	uint64_t udata = 0;
 	struct turnstile *ts = TURNSTILE_NULL;
+
+	/*
+	 * pong: UniXNU leaves here for FILT_WLTOUCH only and else makes the named thread the tentative owner. That thread holds an inner queue, not
+	 * the workloop, and an owner stops the workers: tests/system/workloop.c shows the order of calls that then waits for ever. So the probe is
+	 * accepted and records nothing. What is lost: until the thread arrives, the caller does not lend it its priority.
+	 */
+	if (kev->fflags & NOTE_WL_DISCOVER_ONLY) {
+		return EDISCOVERONLY;
+	}
 
 	filt_wllock(kqwl);
 
@@ -2176,7 +2184,7 @@ again:
 			 * But only keep the last round of "update" bits we acted on which helps
 			 * debugging a lot.
 			 */
-			kn->kn_sfflags &= ~NOTE_WL_UPDATES_MASK;
+			kn->kn_sfflags &= ~NOTE_WL_UPDATES_MASK_V2;
 			kn->kn_sfflags |= kev->fflags;
 			if (kev->fflags & NOTE_WL_SYNC_WAKE) {
 				needs_wake = (kn->kn_thread != THREAD_NULL);
@@ -2191,6 +2199,14 @@ again:
 				kn->kn_sfflags |= NOTE_WL_SYNC_WAKE;
 				needs_wake = (kn->kn_thread != THREAD_NULL);
 			}
+		}
+	}
+
+	if (kev->fflags & NOTE_WL_DISCOVER_ONLY) {
+		if (cur_owner != THREAD_NULL || kqr_thread(kqr) != THREAD_NULL ||
+		    new_owner == THREAD_NULL) {
+			new_owner = cur_owner;
+			goto out;
 		}
 	}
 
@@ -2210,9 +2226,18 @@ again:
 	if (new_owner == kqr_thread(kqr)) {
 		new_owner = THREAD_NULL;
 	}
+	if ((kev->fflags & (NOTE_WL_THREAD_REQUEST | NOTE_WL_DISCOVER_OWNER)) ==
+	    NOTE_WL_THREAD_REQUEST && (kqwl->kqwl_state & KQ_WL_OWNER_TENTATIVE)) {
+		new_owner = THREAD_NULL;
+	}
 
 	if (cur_owner != new_owner) {
 		kqwl->kqwl_owner = new_owner;
+		if (new_owner && (kev->fflags & NOTE_WL_DISCOVER_ONLY)) {
+			kqwl->kqwl_state |= KQ_WL_OWNER_TENTATIVE;
+		} else {
+			kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
+		}
 		if (new_owner == extra_thread_ref) {
 			/* we just transfered this ref to kqwl_owner */
 			extra_thread_ref = THREAD_NULL;
@@ -2234,6 +2259,9 @@ again:
 		    kqwl->kqwl_wakeup_qos) {
 			action = KQWL_UTQ_REDRIVE_EVENTS;
 		}
+	} else if ((kev->fflags & (NOTE_WL_DISCOVER_ONLY | NOTE_WL_DISCOVER_OWNER)) ==
+	    NOTE_WL_DISCOVER_OWNER && (kqwl->kqwl_state & KQ_WL_OWNER_TENTATIVE)) {
+		kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
 	}
 
 	if (action != KQWL_UTQ_NONE) {
@@ -2327,6 +2355,9 @@ out:
 	}
 	if (extra_thread_ref) {
 		thread_deallocate_safe(extra_thread_ref);
+	}
+	if (error == 0 && (kev->fflags & NOTE_WL_DISCOVER_ONLY)) {
+		return EDISCOVERONLY;
 	}
 	return error;
 }
@@ -2440,6 +2471,10 @@ filt_wlattach(struct knote *kn, struct kevent_qos_s *kev)
 	uint32_t command = (kn->kn_sfflags & NOTE_WL_COMMANDS_MASK);
 	switch (command) {
 	case NOTE_WL_THREAD_REQUEST:
+		if (kn->kn_sfflags & NOTE_WL_DISCOVER_ONLY) {
+			error = EINVAL;
+			goto out;
+		}
 		if (kn->kn_id != kqwl->kqwl_dynamicid) {
 			error = EINVAL;
 			goto out;
@@ -2460,10 +2495,6 @@ filt_wlattach(struct knote *kn, struct kevent_qos_s *kev)
 		break;
 	case NOTE_WL_SYNC_WAIT:
 	case NOTE_WL_SYNC_WAKE:
-		if (kn->kn_sfflags & NOTE_WL_INNER_OWNER_HINT) {
-			error = ESTALE;
-			goto out;
-		}
 		if (kn->kn_id == kqwl->kqwl_dynamicid) {
 			error = EINVAL;
 			goto out;
@@ -2476,6 +2507,15 @@ filt_wlattach(struct knote *kn, struct kevent_qos_s *kev)
 			error = EINVAL;
 			goto out;
 		}
+		if ((kn->kn_sfflags & (NOTE_WL_DISCOVER_ONLY | NOTE_WL_DISCOVER_OWNER)) ==
+		    NOTE_WL_DISCOVER_ONLY) {
+			error = EINVAL;
+			goto out;
+		}
+		if ((kn->kn_sfflags & NOTE_WL_DISCOVER_ONLY) && kn->kn_qos != 0) {
+			error = EINVAL;
+			goto out;
+		}
 		break;
 
 	case NOTE_WL_SYNC_IPC:
@@ -2483,7 +2523,8 @@ filt_wlattach(struct knote *kn, struct kevent_qos_s *kev)
 			error = EINVAL;
 			goto out;
 		}
-		if (kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)) {
+		if (kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER |
+		    NOTE_WL_DISCOVER_ONLY)) {
 			error = EINVAL;
 			goto out;
 		}
@@ -2506,7 +2547,8 @@ filt_wlattach(struct knote *kn, struct kevent_qos_s *kev)
 out:
 	if (error) {
 		/* If userland wants ESTALE to be hidden, fail the attach anyway */
-		if (error == ESTALE && (kn->kn_sfflags & NOTE_WL_IGNORE_ESTALE)) {
+		if ((error == ESTALE && (kn->kn_sfflags & NOTE_WL_IGNORE_ESTALE)) ||
+		    error == EDISCOVERONLY) {
 			error = 0;
 		}
 		knote_set_error(kn, error);
@@ -2668,7 +2710,8 @@ filt_wlvalidate_kev_flags(struct knote *kn, struct kevent_qos_s *kev,
 	uint32_t new_commands = kev->fflags & NOTE_WL_COMMANDS_MASK;
 	uint32_t sav_commands = kn->kn_sfflags & NOTE_WL_COMMANDS_MASK;
 
-	if ((kev->fflags & NOTE_WL_DISCOVER_OWNER) && (kev->flags & EV_DELETE)) {
+	if ((kev->fflags & (NOTE_WL_DISCOVER_OWNER | NOTE_WL_DISCOVER_ONLY)) &&
+	    (kev->flags & EV_DELETE)) {
 		return EINVAL;
 	}
 	if (kev->fflags & NOTE_WL_UPDATE_QOS) {
@@ -2737,8 +2780,6 @@ filt_wltouch(struct knote *kn, struct kevent_qos_s *kev)
 	uint32_t command = kev->fflags & NOTE_WL_COMMANDS_MASK;
 	if (command == NOTE_WL_SYNC_IPC) {
 		error = filt_wlupdate_sync_ipc(kqwl, kn, kev, FILT_WLTOUCH);
-	} else if (kev->fflags & NOTE_WL_INNER_OWNER_HINT) {
-		error = ESTALE;
 	} else {
 		error = filt_wlupdate(kqwl, kn, kev, qos_index, FILT_WLTOUCH);
 		filt_wlremember_last_update(kn, kev, error);
@@ -2750,6 +2791,9 @@ filt_wltouch(struct knote *kn, struct kevent_qos_s *kev)
 
 out:
 	if (error) {
+		if (error == EDISCOVERONLY) {
+			return result;
+		}
 		if (error == ESTALE && (kev->fflags & NOTE_WL_IGNORE_ESTALE)) {
 			/* If userland wants ESTALE to be hidden, do not activate */
 			return result;
@@ -2788,7 +2832,7 @@ filt_wlallow_drop(struct knote *kn, struct kevent_qos_s *kev)
 		error = filt_wlupdate(kqwl, kn, kev, 0, FILT_WLDROP);
 		filt_wlremember_last_update(kn, kev, error);
 	}
-	assert(error != EPREEMPTDISABLED);
+	assert(error != EPREEMPTDISABLED && error != EDISCOVERONLY);
 
 out:
 	if (error) {
@@ -3418,6 +3462,7 @@ kqworkloop_dealloc(struct kqworkloop *kqwl, bool hash_remove)
 		}
 		thread_deallocate(cur_owner);
 		kqwl->kqwl_owner = THREAD_NULL;
+		kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
 	}
 
 	if (kqwl->kqwl_state & KQ_HAS_TURNSTILE) {
@@ -5662,6 +5707,7 @@ kqueue_threadreq_bind(struct proc *p, workq_threadreq_t kqr, thread_t thread,
 			 * owners and everything would basically go downhill from here.
 			 */
 			kqu.kqwl->kqwl_owner = THREAD_NULL;
+			kqu.kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
 			if (kqworkloop_override(kqu.kqwl)) {
 				thread_drop_kevent_override(thread);
 			}

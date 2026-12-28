@@ -37,6 +37,7 @@ PONG_STUB void native_exit_trace(int pid, const char *name, int status)
 /* GPU and sleep state that ArmCpu's idle policy reads (ArmCpu.cpp). No GPU work, awake. native_legacy_panel_off is
  * defined by NativeLegacyDisplay.cpp (build-pong-display.py, CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y). */
 PONG_STUB volatile unsigned int sheng_system_sleeping = 0;
+PONG_STUB volatile unsigned int native_external_display_active = 0; /* the USB port gives no picture */
 PONG_STUB _Bool sheng_sched_has_active_gpu_render(void)
 {
 	return 0;

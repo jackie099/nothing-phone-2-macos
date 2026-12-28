@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9850,7 +9850,7 @@
+@@ -9937,7 +9937,7 @@
  		return error;
  	}
  	/*
@@ -9,12 +9,10 @@
  	 */
  	native_bindfs_boot_mount = 2;
  	error = mount(p, &request, &result);
-@@ -9970,6 +9970,246 @@
- 		native_gpu_addon_released = (int)atop_64(trunc_page_64((uint64_t)size));
- 	}
+@@ -10059,6 +10059,246 @@
  	printf("owner Data: GPU addon memory release %d\n", native_gpu_addon_released);
-+}
-+
+ }
+ 
 +int pong_bt_install_step, pong_bt_install_rc;
 +unsigned pong_bt_install_tc;
 +/*
@@ -253,10 +251,12 @@
 +	if (buf) kfree_data(buf, PBT_CHUNK);
 +	vnode_put(owner);
 +	return rc;
- }
- 
- static int
-@@ -10054,6 +10294,29 @@
++}
++
+ #include <sys/stdio.h>   /* RENAME_SWAP */
+ extern int mkdir1at(vfs_context_t, user_addr_t, struct vnode_attr *, int, enum uio_seg);
+ extern int symlinkat_internal(vfs_context_t, user_addr_t, int, user_addr_t, enum uio_seg);
+@@ -10729,6 +10969,29 @@
  #endif
  	if (!error) native_owner_macos_gpu_addon(p, scratch);
  	if (!error) native_owner_macos_addon_sbin(p, scratch);
@@ -285,7 +285,7 @@
 +	}
  	if (!error) native_owner_macos_boot_shims(p, scratch);
  	if (!error) native_gpu_addon_release();
- done:
+ 	if (!error) native_owner_macos_materialize_library_apple();
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
 @@ -3926,7 +3926,7 @@

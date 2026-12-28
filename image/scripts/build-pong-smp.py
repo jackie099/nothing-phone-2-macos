@@ -11,7 +11,7 @@ tree = Path(__file__).resolve().parents[1]
 out = tree / 'build/armcpu'
 src = tree / 'drivers/ArmCpu/ArmCpu.cpp'
 kit = tree / 'kits/pong/Smp'
-if hashlib.sha256(src.read_bytes()).hexdigest() != '76315ab083a36d301ee6b53267f4ac4ea704904cab34d14992c72ee8197a68dd':
+if hashlib.sha256(src.read_bytes()).hexdigest() != '96300386eca49befa23fb8690e7adf7b0c4469a8283716155a45aa1a658fb842':
     raise SystemExit('Review ArmCpu overlay against this version first')
 copy = out / 'ArmCpu.cpp'
 copy.write_bytes(src.read_bytes())
@@ -32,4 +32,4 @@ check_object(obj.read_bytes(), obj.name)
 archive = out / 'libArmCpu.a'
 archive.unlink()
 subprocess.run(['xcrun', 'ar', 'rcs', archive, obj], check=True)
-print('Pong SMP: instrumented ArmCpu built from 1e2da726 with component ABI checks')
+print('Pong SMP: instrumented ArmCpu built from 3c8744f with component ABI checks')

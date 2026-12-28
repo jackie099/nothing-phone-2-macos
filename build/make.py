@@ -1,5 +1,6 @@
-"""buildhost: the track merge8p from the loop workspace merge8src (a finished build of merge7p with everything our images have) and the storage
-files beside this script (names.json has the three names, others for another UniXNU). Run by build.py. The track that was there before stays until the new chain has passed: see generations()."""
+"""buildhost: the track desk45d from the loop workspace src45d (a finished build of base45d with everything our images have) and the storage files
+beside this script. Run by build.py, with HOME=~/pong-uefi-work/unibase-home. The track that was there before stays until the new chain has passed: see
+generations()."""
 import fcntl
 import hashlib
 import json
@@ -18,14 +19,13 @@ import checks  # noqa: E402
 import fastkernel  # noqa: E402
 
 BASE = Path.home() / 'pong-uefi-work'
-NAMES = HERE / 'names.json'
-OLD, NEW, SRC = json.loads(NAMES.read_text()) if NAMES.exists() else ('merge7p', 'merge8p', 'merge8src')
+OLD, NEW, SRC = 'base45d', 'desk45d', 'src45d'
 WS = BASE / 'loop/ws' / SRC / 'pong-uefi-work'
 REL = 'pong/macos-27.3-26C5035r/pong_macos'
 OUTPUT = f'out-{OLD}/{REL}'
 TRACK, SCRIPTS, BOARD = BASE / f'track-{NEW}', BASE / f'track-{NEW}/scripts', BASE / f'track-{NEW}/board-pmos'
 PARTS = [f'track-{NEW}', f'out-{NEW}', f'UniXNU-{NEW}', f'pong-volatile-{NEW}', f'pong-root-chain-{NEW}.sh']
-# These differ from merge7p (GPU, USB, Ethernet, Wi-Fi and display sources); HID, config, policies and fixtures must not.
+# These differ from base45d (GPU, USB, Ethernet, Wi-Fi and display sources); HID, config, policies and fixtures must not.
 PRODUCTS = ['kernel.macho', 'libPongGpu.a', 'libPongUsb.a', 'libPongEthernet.a', 'libPongWifi.a', 'libNativeLegacyDisplay.late.a', 'build-report.json',
             'checked.json']  # only the digest of PongDigitizer.cpp, two comments differ: compare.py proves the rest, and libPongHid.a must stay the same
 T0 = time.monotonic()
@@ -52,7 +52,7 @@ def run(command, cwd=BASE, **kw):
 
 
 def generations(action):
-    """begin: the present track moves to merge8p.before. back: it returns, the failed one stays in merge8p.failed. done: the old one goes."""
+    """begin: the present track moves to desk45d.before. back: it returns, the failed one stays in desk45d.failed. done: the old one goes."""
     before, failed = BASE / f'{NEW}.before', BASE / f'{NEW}.failed'
     if action == 'begin':
         if before.exists():
@@ -107,7 +107,7 @@ def verify_base():
 
 
 def copy():
-    """As merge7p was cloned from merge7n: no images, keys or outputs of the image stage."""
+    """No images, keys or outputs of the image stage."""
     keep = ['--exclude=boot.img', '--exclude=/private', '--exclude=keys', '--exclude=*.key', '--exclude=*.pem', '--exclude=*.aea', '--exclude=root-signing']
     old = WS / f'track-{OLD}'
     TRACK.mkdir()
@@ -132,7 +132,7 @@ def copy():
 
 
 def parent():
-    """The records of the finished merge7p chain, which compare.py holds against the new one."""
+    """The records of the finished base45d chain, which compare.py holds against the new one."""
     folder = Path((WS / '.ready').read_text().strip())
     assert re.fullmatch(rf'pong-{OLD}-dev7-pmos\.\w+', folder.name) and folder.parent == BASE
     to, made = TRACK / 'parent', BASE / OUTPUT / 'tree/build/pong-hid'
@@ -151,7 +151,7 @@ def storage():
     """The storage files on top, and their list: the same files as before in the same order, plus the new ones. Returns what changed."""
     pins, old = SCRIPTS / 'storage-pmos.sha256', rows(SCRIPTS / 'storage-pmos.sha256')
     for name, digest in old.items():
-        assert sha(BOARD / name) == digest, f'{name} is not the storage file that merge7p has'
+        assert sha(BOARD / name) == digest, f'{name} is not the storage file that base45d has'
     changed = set()
     for path in sorted((HERE / 'Ufs').iterdir()):
         name = f'./package/Ufs/{path.name}'
@@ -169,7 +169,7 @@ def texts():
     """Names, then the scripts that say something new (checks.py)."""
     for path in sorted(p for p in SCRIPTS.iterdir() if p.suffix in ('.py', '.sh')):
         path.write_text(path.read_text().replace(OLD, NEW))
-    for name, edit in (('check-pmos.py', checks.pmos), ('check-dev5.py', checks.dev5), ('compare.py', lambda s: checks.compare(s, PRODUCTS, OLD))):
+    for name, edit in (('check-pmos.py', checks.pmos), ('check-dev5.py', checks.dev5), ('compare.py', lambda s: checks.compare(s, PRODUCTS))):
         (SCRIPTS / name).write_text(edit((SCRIPTS / name).read_text()))
     layouts = [json.loads((BASE / f'track-{t}/layout.json').read_text()) for t in (OLD, NEW)]
     (TRACK / 'test-boot.py').write_text(checks.boot((TRACK / 'test-boot.py').read_text(), *layouts))
@@ -184,7 +184,7 @@ def texts():
 
 
 def pins(base, stored):
-    """board-pmos.sha256 and changed.txt from the files as they are. What differs from merge7p must be what the base build and storage() say."""
+    """board-pmos.sha256 and changed.txt from the files as they are. What differs from base45d must be what the base build and storage() say."""
     order, now = list(rows(SCRIPTS / 'board-pmos.sha256')), files(BOARD)
     order = [n.replace(f'.{OLD}-track', f'.{NEW}-track') for n in order]
     assert set(order) <= set(now)

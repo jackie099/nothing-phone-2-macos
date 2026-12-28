@@ -1,5 +1,4 @@
-"""What merge8p's own scripts say differently from merge7p's. Texts in, texts out; every replacement must fit exactly once."""
-import re
+"""What desk45d's own scripts say differently from base45d's. Texts in, texts out; every replacement must fit exactly once."""
 
 
 def swap(text, *pairs):
@@ -163,27 +162,18 @@ print('PASS linked query, queryOK and its no, three denials, two validators, ord
 '''
 
 
-def compare(text, products, old='merge7p'):
-    """compare.py against the finished run of `old`. `products`: linked archives that may and must differ from it."""
-    before, = re.findall(r"rows\(t/'parent'/f\.name,'(\w+)'\)", text)  # what `old` itself was compared with
-    kernel = text[text.index('KERNEL={'):text.index('}', text.index('KERNEL={')) + 1]
-    buttons = "(old/'pong-hid'/obj).read_bytes()%s(new/'pong-hid'/obj).read_bytes()"
-    note, = re.findall(r"# .* own HID build, copied when this track was made.*", text)
-    said, = re.findall(r"both button objects [^']*", text)
-    text = swap(text,
-                (f"rows(t/'parent'/f.name,'{before}')", f"rows(t/'parent'/f.name,'{old}')"),
-                (kernel, 'KERNEL={' + ','.join(map(repr, products)) + '}'),
-                (note, f"# {old}'s own HID build, copied when this track was made."),
-                (f"for base,rep in [('{before}',a)", f"for base,rep in [('{old}',a)"),
-                (f"if base=='{before}' else", f"if base=='{old}' else"),
-                (said, f'both button objects identical to {old}'))
-    if text.count(buttons % '!='):
-        text = swap(text, (buttons % '!=', buttons % '=='))
-    if 'a.keys()-b.keys()==' in text:  # the start of another UniXNU: one patch less, and no other start-up programs
-        line, = re.findall(r'^    assert a\.keys\(\)-b\.keys\(\)==.*$', text, re.M)
-        text = swap(text, (line, '    assert a.keys()<=b.keys()'), ("list(diff)==['owner-trust.bundle']", "list(diff)==['boot-shims.bin','owner-trust.bundle']"))
-    assert buttons % '==' in text and "list(diff)==['boot-shims.bin','owner-trust.bundle']" in text and 'assert a.keys()<=b.keys()\n' in text
-    return text
+def compare(text, products):
+    """compare.py against the finished base45d run; base45d's own was against merge7p. `products`: linked archives that may and must differ from it."""
+    return swap(text,
+                ("rows(t/'parent'/f.name,'merge7p')", "rows(t/'parent'/f.name,'base45d')"),
+                ("KERNEL={'kernel.macho'}", 'KERNEL={' + ','.join(map(repr, products)) + '}'),
+                ("# merge7p's own HID build", "# base45d's own HID build"),
+                ("for base,rep in [('merge7p',a)", "for base,rep in [('base45d',a)"),
+                ("if base=='merge7p' else", "if base=='base45d' else"),
+                ('both button objects identical to merge7p', 'both button objects identical to base45d'),
+                # base45d has one patch less than merge7p and the same start-up programs; here no board file may go, and the driver bundle is another one
+                ("    assert a.keys()-b.keys()==({'patches/xnu-12377/pong-dyld-flags-commpage.patch'} if k=='board' else set())\n", "    assert a.keys()<=b.keys()\n"),
+                ("list(diff)==['owner-trust.bundle']", "list(diff)==['boot-shims.bin','owner-trust.bundle']"))
 
 
 def addon_size(layout):
@@ -195,8 +185,8 @@ def addon_size(layout):
 
 
 def boot(text, before, now):
-    """test-boot.py proves with the exact length that it runs on the whole staged blob. The V2 bundle is another one than merge7p's, so the length is
-    too: it comes from layout.json, not from the blob, and the same rule must give merge7p's number for merge7p's layout."""
+    """test-boot.py proves with the exact length that it runs on the whole staged blob. The V2 bundle is another one than base45d's, so the length is
+    too: it comes from layout.json, not from the blob, and the same rule must give base45d's number for base45d's layout."""
     return swap(text,
                 (f'assert(blob.size()=={addon_size(before)});', f'assert(blob.size()=={addon_size(now)});'),
                 # The accelerator hangs below a node "sgx" since it has a name for System Information.

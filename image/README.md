@@ -33,7 +33,7 @@ The original stage-2 notes and porting record below are historical.
 
 | Input | Source |
 | --- | --- |
-| UniXNU | `../UniXNU` (UniXNU/UniXNU 185d7bab plus local Linux-toolchain changes and `firmware/unixnu-ramdisk-mailbox-address.patch`) |
+| UniXNU | `../UniXNU` (UniXNU/UniXNU 45d3308 plus local Linux-toolchain changes and `firmware/unixnu-ramdisk-mailbox-address.patch`) |
 | SoC layer | Emilelu/UniXNU-sm8475-common @85c4ea4 (`feeds.toml`) |
 | UEFI | Chengdong-Yu/uefi-pong 997ae23d (Mu-Silicium `pongPkg`) |
 | IPSW | `UniversalMac_27.3_26C5035r_Restore.ipsw` (profile URL) |

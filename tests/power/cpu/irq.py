@@ -1,10 +1,10 @@
-"""python3 -I irq.py PACKAGE OUT: the interrupt loop of the ArmCpu that is built (the one in ref/ that build-pong-smp.py
-names: UniXNU's 1e2da726, or 3c8744f for UniXNU 45d3308; with our patch) for irq.cpp."""
+"""python3 -I irq.py PACKAGE OUT: the interrupt loop of the ArmCpu that is built (ref/ArmCpu.cpp, UniXNU's 3c8744f, with our patch) for irq.cpp."""
 from pathlib import Path
 import hashlib, re, subprocess, sys
 package, out = map(Path, sys.argv[1:3])
+driver = Path(__file__).parent / 'ref/ArmCpu.cpp'
 pin = re.search(r"hexdigest\(\) != '([0-9a-f]{64})'", (package.parent / 'scripts/build-pong-smp.py').read_text())[1]
-driver, = [f for f in (Path(__file__).parent / 'ref').glob('ArmCpu*.cpp') if hashlib.sha256(f.read_bytes()).hexdigest() == pin]
+assert hashlib.sha256(driver.read_bytes()).hexdigest() == pin, 'ref/ArmCpu.cpp is not the driver that is built'
 (out / 'ArmCpu.cpp').write_bytes(driver.read_bytes())
 subprocess.run(['patch', '--batch', '--fuzz=0', '-s', '-p1', '-i', package / 'Smp/ArmCpu.patch'], cwd=out, check=True)
 text, smp = (out / 'ArmCpu.cpp').read_text(), (package / 'Smp/PongSmp.h').read_text()

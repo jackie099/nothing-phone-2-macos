@@ -1,7 +1,7 @@
 #!/opt/homebrew/bin/python3 -I
 """check.py [--since TAG] [--as NAME] [--lines]: is a clean-up of image/ really only a clean-up?
 
-Builds the last finished image (track merge8p; it must be the one of TAG) with the files of this working tree that differ from TAG (default: the newest tag
+Builds the last finished image (track desk45d; it must be the one of TAG) with the files of this working tree that differ from TAG (default: the newest tag
 works-*), and then compares every compiled file with that image: code, data and what they refer to. Prints each one that differs. Files that are not compiled
 are compared here: scripts and tables without their comments. "0 not" at the end and nothing marked NOT means that the phone would run the same program.
 Text that is gone moves the line numbers in XNU's assertions. With --lines the build gets empty lines in its place, so that only real differences are left.
@@ -25,7 +25,8 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path('/path/to/project')
-OUTPUT = 'out-merge8p/pong/macos-27.3-26C5035r/pong_macos/tree/build'
+TRACK = 'desk45d'
+OUTPUT = f'out-{TRACK}/pong/macos-27.3-26C5035r/pong_macos/tree/build'
 CARRIER = 'patches/xnu-12377/pong-reset.patch'
 COMPILED = ('.c', '.cpp', '.h', '.inc', '.s', '.S', '.patch')
 # The finished image has these with the numbers of its own driver bundle and firmware; the versions here carry those of the base.
@@ -139,22 +140,23 @@ def main():
             if state == 'M' and name.endswith(COMPILED):
                 (image / name).write_text(same_lines(git('show', f'{a.since}:image/{name}'), (image / name).read_text(), name.endswith('.patch')))
     items, kernel, left = request(rows, image)
-    ssh = runpy.run_path(str(ROOT / 'tools/pong-loop'), run_name='loop')['SSH']
+    loop = runpy.run_path(str(ROOT / 'tools/pong-loop'), run_name='loop')
+    ssh, there = loop['SSH'], f"{loop['ROOTS'][TRACK]}/pong-uefi-work"
     code = 0
     if items or kernel:
         out = ROOT / 'port/out'  # not pmos/out/loop: pong-loop keeps only the last 12 images there
         out.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile('w', suffix='.patch') as made:
             if kernel:
-                track = subprocess.run([*ssh, f'cat ~/pong-uefi-work/track-merge8p/board-pmos/{CARRIER}'], capture_output=True, text=True, check=True).stdout
+                track = subprocess.run([*ssh, f'cat {there}/track-{TRACK}/board-pmos/{CARRIER}'], capture_output=True, text=True, check=True).stdout
                 made.write(carrier(track, (image / CARRIER).read_text(), {f.relative_to(image / 'xnu').as_posix() for f in (image / 'xnu').rglob('*')}))
                 made.flush()
                 items.append(f'{CARRIER}={made.name}')
-            if subprocess.run([ROOT / 'tools/pong-loop', 'merge8p', *items, '--as', a.name, '--no-boot'],
+            if subprocess.run([ROOT / 'tools/pong-loop', TRACK, *items, '--as', a.name, '--no-boot'],
                               env={**os.environ, 'PONG_LOOP_OUT': str(out)}).returncode:
                 sys.exit('it does not build, or a check of the build refuses it')
         with (HERE / 'build/objects.py').open('rb') as script:
-            code = subprocess.run([*ssh, f'cd ~/pong-uefi-work && python3 -IB - {OUTPUT} loop/ws/{a.name}/pong-uefi-work/{OUTPUT}'], stdin=script).returncode
+            code = subprocess.run([*ssh, f'cd {there} && python3 -IB - {OUTPUT} loop/ws/{a.name}/pong-uefi-work/{OUTPUT}'], stdin=script).returncode
     open_questions = list(doubts(rows, left, a.since))
     if open_questions:
         print(*open_questions, sep='\n')

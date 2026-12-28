@@ -1,6 +1,6 @@
 #!/bin/bash
 # run.sh [signing|console|spawn|edge|workloop|tools ...]: host tests of our kernel changes and of the build tools, on the Mac (arm64). The kernel parts are cut out of
-# image/xnu as they are and run against a made-up kernel (cut.py; a mark that no longer fits is an error). No phone, no network. Without a name: everything.
+# image/xnu as they are, one of UniXNU's own out of ref/, and run against a made-up kernel (cut.py; a mark that no longer fits is an error). No phone, no network. Without a name: everything.
 # V=1: with the whole output.
 set -uo pipefail
 renice -n 15 $$ >/dev/null
@@ -18,8 +18,7 @@ host() {  # sanitizers, test
 }
 
 signing() {
-  [[ -e $xnu/bsd/kern/ubc_subr.c ]] || { echo "ubc_subr.c is UniXNU's own there, byte for byte the one that this test passes with on 185d7ba"; return 77; }
-  piece bsd/kern/ubc_subr.c signing.inc '#define CS_TEXT_FIXUP_MAX' boolean_t && piece osfmk/arm64/machine_routines.c clock.inc 'bool ml_timebase_user_scaled(void);' uint8_t &&
+  "$python" -I "$here/cut.py" "$here/ref/ubc_subr.c" '#define CS_TEXT_FIXUP_MAX' boolean_t >"$work/signing.inc" && piece osfmk/arm64/machine_routines.c clock.inc 'bool ml_timebase_user_scaled(void);' uint8_t &&
     host address,undefined signing.c -Wno-unused-but-set-variable
 }
 console() {

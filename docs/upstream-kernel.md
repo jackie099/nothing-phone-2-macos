@@ -1,17 +1,19 @@
 # Our kernel changes against UniXNU's
 
-State of 2026-12-29. Read in the code, not in descriptions. Nothing in the column "verdict" has run on the phone yet unless it says so.
+State of 2026-12-29. Read in the code, not in descriptions. The kernel on 45d3308 ran on the phone that day: `pong-desk45d-dev7-pmos.u4TJvzxg`, 8 cores, work loops and
+locks right, 109 fps while dragging, Bluetooth, sleep and power key.
 
 | Short name | Repository | Commit |
 |---|---|---|
-| base | UniXNU/UniXNU, what this kernel is built from; 45d3308 is ready beside it, see "The next base" | 185d7ba, 2026-12-19 |
-| U | UniXNU/UniXNU | 45d3308, 2026-12-28 |
+| U | UniXNU/UniXNU, what this kernel is built from, see "The base" (185d7ba of 19 December up to the tag `works-2026-12-29b`) | 45d3308, 2026-12-28 |
 | A | UniXNU/Adreno740 | 9bf9160 |
-| CPU | UniXNU/ArmCpu | eac4e92 (we build 1e2da726) |
+| CPU | UniXNU/ArmCpu | eac4e92 (we build 3c8744f) |
 | C | Chengdong-Yu/UniXNU-pong, the same phone | 93c2abb |
 | S | UniXNU-sheng, SM8550 tablet | 10ff217 |
 
 ## Taken now
+
+The three from U below came with the base later that day; our copies in `pong-root.patch` are gone.
 
 | What | From | Commit here |
 |---|---|---|
@@ -38,13 +40,13 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 
 | File | What it does | Upstream | Verdict |
 |---|---|---|---|
-| `bsd/kern/ubc_subr.c` | text fixups with a right code hash | U `profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch` a722990 | same already, plus 2 lines for the Metal switch; goes with a new base |
-| `bsd/kern/kern_event.c` | work loops | U `kqueue-wl-discover-only.patch` 4a9aab7 | branch uni-display |
+| `bsd/kern/ubc_subr.c` | text fixups with a right code hash | U `profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch` a722990 | came with the base, ours is gone; `tests/system/ref/ubc_subr.c` has the piece that the test runs |
+| `bsd/kern/kern_event.c` | work loops | U `kqueue-wl-discover-only.patch` 4a9aab7 | theirs, but for one condition (end of "The base") |
 | `bsd/kern/hvg_sysctl.c` (now only in pong-reset.patch) | which programs see a virtual machine | U `macos-vmm-present-proc-filter.patch` cf924b2 | keep: a boot argument cannot hold "AirPlay Receiver" (space), and only 51 of 1000 bytes are free |
 | `bsd/kern/sys_sched.c`, `osfmk/kern/sched_clutch.*`, `thread_group.c`, `BCM2837.h` | Edge scheduler for 4+3+1, X2 for WindowServer | S `zzyf-sheng-amp` 4177b21, `zzzzzzzzzzz-sheng-edge-matrix` 875bfbd, `sheng-edge-prime-cpu` 4839727; C `macos-sm8475-prime-core` | keep: measured here (104-108 fps while dragging). S fits 3+4+1 and game threads, C has no Edge scheduler |
 | `bsd/sys/spawn_internal.h` | posix_spawn attributes of macOS 27 | S `zzzz-sheng-ipados27-bringup` b4e949d (`psa_from_darwin26`); U has only `macos-kqworkloop-limits` | keep: same result in 21 lines |
 | `bsd/skywalk/os_sysctls_private.h` | version of the statistics | nothing | keep |
-| `pexpert/pexpert/GearImage.h` | pictures in read-only data | U `native-rodata-segment.patch` 2f32611 | goes with a new base (needs a newer XnuPrelink) |
+| `pexpert/pexpert/GearImage.h` | pictures in read-only data | U `native-rodata-segment.patch` 2f32611 | came with the base, ours is gone |
 | `osfmk/kern/assert.h`, `lock_rw.h`, `sched_hygiene.h` | debug checks off when compiled | U `kperf-static-if-builtin-args.patch` 8b3aae6, S boot arguments in the kernel | keep: no kernel text is rewritten at boot |
 | `osfmk/kern/debug.c`, `osfmk/console/serial_console.c` | panic record, RAM log, watchdog, USB console | U `native-dt-panic-region.patch` 4ed86f6; C panic-recovery, startup-checkpoints, serial-reboot | keep: ours outlives a reset and is the live console |
 | `osfmk/vm/vm_pageout.c` (now only in pong-reset.patch) | memory compressor not bound to the A510 cores | nothing; Apple's boot argument `vmcomp_ecluster=0` does the same | keep the 3 lines |
@@ -58,10 +60,10 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | pong-no-cntp-ctl | C macos-virtual-timer-only | same already |
 | pong-userland-sysctls | S lockdown_mode.c | same already |
 | pong-aes | C macos-software-aes-start | same idea, other names: no benefit |
-| pong-root | S, C `native_source_storage_start` | keep our guard "expected verified read-only OS"; also holds the fixes above |
+| pong-root | S, C `native_source_storage_start` | keep our guard "expected verified read-only OS"; also holds C's fix for the event sources |
 | pong-managed-wc | S has the same rule for managed pages, but cleans the cache before the TLB is flushed | keep: black-piece fix, measured |
-| pong-bt-overlay | C macos-bluetooth-runtime | branch uni-parts |
-| pong-dyld-flags-commpage | nothing | does nothing without `dyld_flags`; the number of patches is pinned, so it goes with a new base |
+| pong-bt-overlay | C macos-bluetooth-runtime | keep, see `upstream-parts.md` |
+| pong-dyld-flags-commpage | nothing | gone with the base: nothing passes `dyld_flags`, and the gate refuses a boot entry that would |
 | pong-smp, -smp-first, -smp4 | CPU, C ArmCpu | keep: start of the cores as this phone needs it (retry of CPU_ON) |
 | stage2-rootless-wait, pong-touch-abort, pong-gpu-abort, pong-ramlog*, pong-systrace, pong-bootcount, pong-probe, pong-usb-console, pong-metal-observe, pong-dev-controls, pong-vsync, pong-reset, pong-fbsnap, pong-nmetal | nothing that does the same | keep |
 
@@ -77,28 +79,26 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | `PongGovernor.h`, `PongGpuFreq.*` | C `PongAdrenoDcvs.h` | keep: C holds the top level while anything draws and stops for good after one failed vote |
 | `PongCpuPolicy.h`, `PongCpuFreq.c` | C `drivers/ArmCpu/PongCpuPolicy.h`, S CpuFreqProbe | keep: C writes the L3 block 0x17d90000, which resets this phone, and uses the turbo rows |
 | `PongHeat*`, `PongTemps*` | C nothing, S ThermalProbe for another chip | keep |
-| `PongCoreOff.c`, `package/Smp` | CPU #14, #15, #18: PSCI idle, 64 interrupt slots, defaults | keep: CPU #14 needs kernel hooks of S. #16 is with uni-display |
+| `PongCoreOff.c`, `package/Smp` | CPU #14, #15, #18: PSCI idle, 64 interrupt slots, defaults | keep: CPU #14 needs kernel hooks of S. #16 (an interrupt that never ends) came with 3c8744f |
 | Power key, panel sleep | C `macos-physical-buttons-start`, `PongPower` | keep, compared in outline only |
 
-## The next base: 45d3308
+## The base: 45d3308
 
-`./build.py --upstream 45d3308` builds the same image on UniXNU of 28 December, beside the present one: names of its own on the build host (base45d, src45d,
-desk45d) in the folder `~/pong-uefi-work/unibase-home/pong-uefi-work`. Nothing of merge7p and merge8p is written there. The default stays 185d7ba until the phone has
-run the new one.
+Since 2026-12-29 the kernel is built from UniXNU of 28 December. Its tracks have a root of their own on the build host, `~/pong-uefi-work/unibase-home`, which looks like
+the home directory to all scripts: base45d (the starting point), src45d (the workspace of build.py) and desk45d (the finished track). `tools/pong-loop` knows that from the
+name of the track (`ROOTS`), build.py and check.py take it from there. merge7p and merge8p, on 185d7ba, are as they were; to build them, go back to the tag `works-2026-12-29b`.
 
-| In `build/45d3308` | |
+| | |
 |---|---|
-| `image.patch`, `removed` | what is different in `image/`. Both must fit exactly, else build.py and `tests/run.sh system` refuse |
-| `unixnu.patch` | our changes to UniXNU's own scripts for the Linux build host |
-| `start.py`, `start.patch` | make the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain` |
-| `base.sha256` | the files of base45d (its `scripts/board-pmos.sha256`), as `build/base.sha256` for merge7p. `pong-nmetal.patch` has the digest of ours, so that it is not sent: the kit writes the driver's sizes into its own |
-| `xnu.sha256` (also `build/xnu.sha256`) | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
+| `build/45d3308/unixnu.patch` | our changes to UniXNU's own scripts for the Linux build host |
+| `build/45d3308/start.py`, `start.patch` | made the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain` |
+| `build/base.sha256` | the files of base45d (its `scripts/board-pmos.sha256`). `pong-nmetal.patch` has the digest of ours, so that it is not sent: the kit writes the driver's sizes into its own |
+| `build/xnu.sha256` | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
 
-To switch: apply `image.patch` to `image/`, delete the files in `removed`, drop both, make 45d3308 the default in build.py and give check.py the new names.
-Host tests on the assembled image: `build.py --upstream 45d3308 --image DIR/image`, with a copy of `tests/` in DIR. Outside the project folder `power` needs
-`PONG_WIFI_REF=.../notes/astra-wifi2/ref`, and `system tools` only works in the checkout itself.
+The next move can go the same way: another folder beside `build/45d3308`, new names for the three tracks, and both images side by side until the phone has run the new one.
+With the first start of this kernel `/Library/Apple` became a real folder on the phone's Data (6ee8c56 below); images on 185d7ba still start with that.
 
-### What UniXNU did in these nine days
+### What UniXNU did in the nine days between the two
 
 | Commits | For us |
 |---|---|

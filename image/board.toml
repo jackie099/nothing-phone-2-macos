@@ -147,8 +147,8 @@ dram_size = "0x80000000"
 # pong-systrace=1: launchd's syscalls and Mach traps into the RAM log.
 # No dyld_flags=8 (bit 3: dyld skips libignition). libignition's ignition_blob sysctl waits for AppleImage4, which waits
 # without a timeout for an IOAESAccelerator: the embedded SoftwareAES (build-pong-aes.py) provides it, so libignition
-# runs as on a real Mac. Put dyld_flags=8 back to skip it if it blocks: dyld reads the flags from the commpage only,
-# pong-dyld-flags-commpage.patch publishes the boot-arg there.
+# runs as on a real Mac. dyld reads its flags from the commpage only: to skip it again takes a patch that publishes
+# the boot-arg there (tag works-2026-12-23: pong-dyld-flags-commpage.patch).
 # armcpu-self-ipi=1: XNU ignores IPIs to a core until that core took one (SIGPdisabled); ArmCpu sends each core a
 # self-IPI as Apple's CPU driver does (sheng and diting boot with it). use_contiguous_hint=0 as on sheng and mondrian.
 # No uefi-watchdog=1: pong's firmware has no watchdog partner for it. DarwinBoot refuses a command line over 1000 bytes.

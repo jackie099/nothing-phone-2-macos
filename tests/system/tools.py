@@ -83,6 +83,9 @@ def sources():
         differs = hashlib.sha256(f.read_bytes()).hexdigest() != base.get(name)
         expect(name, sent, differs and not name.startswith('package/Ufs/'))
     expect('sent, but not in image/', [n for n, f in found.items() if f not in here.values()], [])
+    expect('the series of patches, which the kit refuses', 'patches/xnu-12377/series' in found, False)
+    # make.py refuses a base whose kernel file is not the one that the whole file here was made from
+    expect('whole kernel files, tied to what they were made from', set(tool['listed'](PORT / 'build/xnu.sha256')), {n.removeprefix('xnu/') for n in here if n.startswith('xnu/')})
 
 
 def same_board(folder):
@@ -98,35 +101,10 @@ def same_board(folder):
     expect('an older and a missing file', unlike(folder, wanted), ['package/Gpu/PongCameraPart.h', 'package/PongMode.h'])
 
 
-def upstreams(folder):
-    """Every UniXNU that build.py knows: what is in build/COMMIT still fits image/, and a file that it drops may not have changed unseen."""
-    tool = runpy.run_path(str(PORT / 'build.py'))
-    names, whole = tool['main'].__globals__, lambda image: {f.relative_to(image / 'xnu').as_posix() for f in (image / 'xnu').rglob('*') if f.is_file() and f.name != '.DS_Store'}
-    for commit, base in tool['BASES'].items():
-        here, image = PORT / base['folder'], PORT / 'image'
-        if (here / 'image.patch').exists():
-            image = folder / commit
-            tool['assemble'](here, image)
-            expect(f'{commit}: dropped files', [n for n in tool['listed'](here / 'removed') if (image / n).exists()], [])
-            fitting(image)
-        names.update(IMAGE=image, BASE=base)
-        expect(f'{commit}: the series of patches, which the kit refuses', 'patches/xnu-12377/series' in tool['sources'](), False)
-        expect(f'{commit}: whole kernel files, tied to what they were made from', set(tool['listed'](here / 'xnu.sha256')), whole(image))
-        if image != PORT / 'image':
-            old = folder / 'image'
-            shutil.copytree(PORT / 'image', old)
-            dropped = old / [*tool['listed'](here / 'removed')][0]
-            dropped.write_text(dropped.read_text() + '\n')
-            names.update(IMAGE=old)
-            refused(f'{commit}: a dropped file that has changed', tool['assemble'], here, folder / 'no')
-            shutil.rmtree(old)
-            names.update(IMAGE=PORT / 'image')
-
-
-def fitting(image=PORT / 'image'):
+def fitting():
     """The gate as image/ has it still takes the changes for the plain kernel section; another firmware than the tested one is refused."""
     fast = runpy.run_path(str(PORT / 'build/fastkernel.py'), run_name='fastkernel')
-    gate = (image / 'scripts/verify-pong-root-image.py').read_text()
+    gate = (PORT / 'image/scripts/verify-pong-root-image.py').read_text()
     own = {k: '1' for k in fast['SWITCHES']}
     text = fast['gate'](gate, 'f' * 64, own)
     compile(text, 'gate', 'exec')
@@ -149,8 +127,8 @@ def last_base(folder):
 
     class Answer:
         returncode = 1  # no other build is running
-    tool.update(HERE=folder, sources=lambda: {'package/x': folder / 'x'}, build_base=lambda loop, items: built.append(items) or 'merge8src-1',
-                build_track=lambda ssh, base: built.append(base) or 0, pong_loop=lambda: dict(SSH=['no', 'host'], KIT='kit'),
+    tool.update(HERE=folder, sources=lambda: {'package/x': folder / 'x'}, build_base=lambda loop, items: built.append(items) or 'src45d-1',
+                build_track=lambda loop, base: built.append(base) or 0, runpy=type('', (), dict(run_path=lambda *a, **k: dict(SSH=['no', 'host']))),
                 subprocess=type('', (), dict(run=staticmethod(lambda *a, **k: Answer), DEVNULL=None)))
 
     def run(*words):
@@ -163,24 +141,22 @@ def last_base(folder):
         return 0
     (folder / 'driver.path').write_text('.')
     refused('no base yet', lambda: sys.exit(1) if run('--track') and not built else None)
-    expect('a whole build', (run(), built[1:]), (0, ['merge8src-1']))
-    expect('the track again', (run('--track'), built), (0, ['merge8src-1']))
+    expect('a whole build', (run(), built[1:]), (0, ['src45d-1']))
+    expect('the track again', (run('--track'), built), (0, ['src45d-1']))
     (bundle / 'code').write_text('2')
     expect('another driver', (bool(run('--track')), built), (True, []))
     (bundle / 'code').write_text('1')
     (folder / 'x').write_text('2')
     expect('another source', (bool(run('--track')), built), (True, []))
     expect('only the base', (run('--base'), len(built)), (0, 1))
-    expect('then the track', (run('--track'), built), (0, ['merge8src-1']))
-    assert json.loads((folder / 'out/base.json').read_text())['tag'] == 'merge8src-1'
+    expect('then the track', (run('--track'), built), (0, ['src45d-1']))
+    assert json.loads((folder / 'out/base.json').read_text())['tag'] == 'src45d-1'
 
 
 with tempfile.TemporaryDirectory() as t:
     last_base(Path(t))
 with tempfile.TemporaryDirectory() as t:
     same_board(Path(t) / 'board')
-with tempfile.TemporaryDirectory() as t:
-    upstreams(Path(t))
 request()
 lines()
 meaning()
