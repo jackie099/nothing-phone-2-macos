@@ -1,8 +1,9 @@
 #!/bin/sh
-# pong-panel-up.sh (root cron, every minute): turn on native macOS brightness once per boot.
+# pong-panel-up.sh (root cron, every 2 s in the first minutes, then every minute): turn on native macOS brightness once per boot.
 # Acts only when the desktop is up (touch 208, GPU 5), uptime >= 60 s, the panel controls exist and
 # native brightness is not ready yet. Never retries after a negative panel state. Pause: touch the pause file.
 PATH=/usr/sbin:/usr/bin:/bin:/sbin
+[ "$1" = locked ] || exec /usr/bin/lockf -k -s -t 0 /private/var/run/pong-up.lock "$0" locked  # one of the two scripts at a time
 LOG=/private/var/log/pong-panel-up.log
 [ -f /private/var/tmp/pong-panel-up.pause ] && exit 0
 sysctl -n kern.pong_panel_ui_ready >/dev/null 2>&1 || exit 0

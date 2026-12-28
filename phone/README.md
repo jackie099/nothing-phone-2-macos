@@ -13,5 +13,10 @@ Installed by hand on the phone's Data volume; an image does not carry them.
 | `camera/` | `/Library/PongCamera/` and its launchd job | Camera extension for all apps. Its digest is pinned in the image |
 | `microphone/` | `/Library/Audio/Plug-Ins/HAL/PongMicrophone.driver` | Core Audio plug-in |
 
+In the first minutes after a start root's crontab also runs `pong-panel-up.sh` and `pong-desktop-up.sh` every 2 s, so that the power key works about 40 s after the desktop is there and not
+only at the second full minute. A lock (`/private/var/run/pong-up.lock`) lets one of the two run at a time. The line:
+
+    @reboot n=0; while [ $n -lt 120 ]; do /usr/local/libexec/pong-panel-up.sh; /usr/local/libexec/pong-desktop-up.sh; n=$((n+1)); sleep 2; done >/dev/null 2>&1 # pong-start-loop
+
 Kept elsewhere, because it is a tool of the Mac side or not only ours: the shell agent (`../../tools/pong-agent`), the sensor program with Qualcomm's private files
 (`../../notes/opus-sensors`), the touch keyboard of the OPPO project (`../../notes/astra-osk1`).

@@ -1,9 +1,10 @@
 #!/bin/sh
-# pong-desktop-up.sh (root cron, every minute): once per boot, after zero-copy and native brightness are up:
+# pong-desktop-up.sh (root cron, every 2 s in the first minutes, then every minute): once per boot, after zero-copy and native brightness are up:
 # panel power-off on display sleep, the power key, the panel's slow refresh while idle (LTPO, automatic down to 1 Hz),
 # then the sensor processor with automatic rotation and automatic brightness (mode 4 + 32; the slider wins for 10 minutes), then the microphone.
 # Only on images that have all three (kern.pong_dpu_climb, kern.pong_ltpo). Pause: touch the pause file.
 PATH=/usr/sbin:/usr/bin:/bin:/sbin
+[ "$1" = locked ] || exec /usr/bin/lockf -k -s -t 0 /private/var/run/pong-up.lock "$0" locked  # one of the two scripts at a time
 LOG=/private/var/log/pong-desktop-up.log; S=/private/var/root/.pong-desktop-up
 [ -f /private/var/tmp/pong-desktop-up.pause ] && exit 0
 b=$(sysctl -n kern.bootsessionuuid); [ "$(cat $S 2>/dev/null)" = "$b" ] && exit 0
