@@ -216,7 +216,7 @@ int main(int argc,char **argv) {
     assert(!set(2)); usleep(20000);
     if (is("corrupt")||is("hot")) {assert(wait_for(SlpiFailed)&&!pas&&!bells); goto good;}
     assert(wait_for(SlpiArmed) && !pas && !bells && rail[0]==3 && rail[1]==4);                       // the survey changes nothing
-    if (is("noadsp")) {assert(set(3)==EAGAIN && slpi_current()==SlpiArmed && !pas); assert(!set(0)&&slpi_current()==SlpiStopped); goto good;}
+    if (is("noadsp")) {assert(set(3)==EBUSY &&     /* never EAGAIN: macOS repeats such a sysctl for ever */ slpi_current()==SlpiArmed && !pas); assert(!set(0)&&slpi_current()==SlpiStopped); goto good;}
     assert(!set(3));
     if (is("busy")||is("qmp")||is("fault")||is("init")||is("auth")||is("stuck")||is("fatal")) {
         assert(wait_for(SlpiFailed,12000)); auto s=text(status); printf("  %s\n",s.c_str());

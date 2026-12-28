@@ -81,7 +81,7 @@ static int command(unsigned op)
         return 0;
     }
     if (!pong_usb_active()) return ENOTCONN;
-    if (pong_gpu_state()!=5 || pong_touch_state()!=208) return EAGAIN;
+    if (pong_gpu_state()!=5 || pong_touch_state()!=208) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
     if (op==1 && (s==Off || s==Upload)) {
         if (!node) {
             int major_number=cdevsw_add(-1,&sink);

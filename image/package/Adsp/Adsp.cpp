@@ -463,7 +463,7 @@ extern "C" int pong_adsp_launch(const uint8_t *data,bool start) {
     firmwareData=data;
     starting=start;
     thread_t t=nullptr;
-    if (kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS) return EAGAIN;
+    if (kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS) return ENOMEM;
     thread_deallocate(t);
     return 0;
 }
