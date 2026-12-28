@@ -37,6 +37,7 @@ static struct {
     // All three elapsed-time totals use unsigned microseconds modulo 2^32.
     Counter timed, queueUs, workUs, maxUs;
     Counter early, rests, resumes;
+    Counter cleared, aborted;     // the family dropped every swap (timeouts: after 5 s without a picture), or one
     Counter plane, pmState, pmWant, pmCaps, pmCalls, pmError, pmRoot, pmDom, pmMaps, pmRetry;
     Counter gamma, remap, matrix, device, mode, blank, irqSkip;
 } counts;
@@ -136,8 +137,9 @@ extern "C" int pong_vsync_format(char *buf, size_t size) {
     // Preserve the response if large counter values exhaust the 768-byte sysctl.
     if (used < 0 || (size_t)used >= size) return used;
     const int extra = snprintf(buf + used, size - used,
-        " early=%u rests=%u resumes=%u srcCache=inherit gamma=%u remap=%u matrix=%u device=%u mode=%u blank=%u irqSkip=%u",
-        c.early.get(), c.rests.get(), c.resumes.get(), c.gamma.get(), c.remap.get(), c.matrix.get(), c.device.get(), c.mode.get(), c.blank.get(), c.irqSkip.get());
+        " early=%u rests=%u resumes=%u srcCache=inherit gamma=%u remap=%u matrix=%u device=%u mode=%u blank=%u irqSkip=%u cleared=%u aborted=%u",
+        c.early.get(), c.rests.get(), c.resumes.get(), c.gamma.get(), c.remap.get(), c.matrix.get(), c.device.get(), c.mode.get(), c.blank.get(), c.irqSkip.get(),
+        c.cleared.get(), c.aborted.get());
     if (extra >= 0 && (size_t)extra < size - used) return used + extra;
     buf[used] = 0;
     return used;

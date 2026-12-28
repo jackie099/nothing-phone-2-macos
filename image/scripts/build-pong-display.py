@@ -195,10 +195,11 @@ class NativeLegacyDisplay;'''),
     ('            d->pongStopping=true;',
      '''            if(d->primary)PongDpu::device.stop(d->bootMapping);
             d->pongStopping=true;'''),
-    ('        PongVsync::counts.timeouts.add();',
+    # Before scanReturn.reset(): a flip that finds another front than its own is a fault, which ends compressed frames too.
+    ('        PongVsync::counts.cleared.add();',
      '''        if(primary && !ml_at_interrupt_context() && ml_get_interrupts_enabled())
             PongDpu::device.stop(bootMapping);
-        PongVsync::counts.timeouts.add();'''),
+        PongVsync::counts.cleared.add();'''),
     ('            noteScanTaken(request,&scanBlank);',
      '''            PongDpu::device.blanked(bootMapping);
             if(PongDpu::device.quarantine())return;
@@ -299,10 +300,18 @@ def fixture():
     require(abi['kernelcache_sha256'] == KC and int(abi['collection_slide'], 16) == 0x1f000000000
             and int(abi['instance_size'], 16) == 0x23a0 and len(abi['slots']) == 483 and abi['base_slots'] == 272
             and abi['abi'] == 'macos' and abi['build'] == '26C5035r' and not abi['leaves'], 'wrong collection or class layout')
-    # Slot 367 is IOMobileFramebuffer::protection_bits() (upstream 548c70c); its declared name must have the same diversity.
-    abi['methods']['protectionBits'] = 367
-    abi['names']['protectionBits'] = abi['names'].pop('opaque367')
-    abi['prototypes']['protectionBits'] = 'uint64_t protectionBits()'
+    # With these four names the table is Chengdong-pong's (4a7b85c). The file stays as verify-legacy-fixture.py checks it on the build host;
+    # header() checks that each name has the diversity of its slot. 367 is protection_bits(), 465 abort_swap_gated().
+    for slot, old, new, symbol, prototype in (
+            (367, 'opaque367', 'protectionBits', None, 'uint64_t protectionBits()'),
+            (465, 'opaque465', 'cancelSwapRequest', ['opaque465_28772', 'EP25OriginalLegacySwapRequestPvj'],
+             'void cancelSwapRequest(OriginalLegacySwapRequest *,void *,uint32_t)'),
+            (470, 'cancelSwapsAfterTimeout', 'are_timings_enabled', ['opaque470_100250', 'Ev'], 'bool are_timings_enabled() const'),
+            (471, 'opaque471', 'clear_up_swap_queue_gated', None, 'void clear_up_swap_queue_gated()')):
+        was = abi['names'].pop(old)
+        abi['methods'].pop(old, None)
+        abi['prototypes'].pop(old, None)
+        abi['methods'][new], abi['names'][new], abi['prototypes'][new] = slot, symbol or was, prototype
     return abi
 
 
@@ -315,7 +324,8 @@ def header(abi):
     pure = {i for i, (t, _) in enumerate(slots) if t == int(abi['pure_target'], 16)}
     renames = []
     for base, (name, suffix) in abi['names'].items():
-        mangled = f'_ZN25IOMobileFramebufferLegacy{len(name)}{name}{suffix}'
+        prefix = '_ZNK' if prototypes.get(base, '').rstrip().endswith(' const') else '_ZN'
+        mangled = f'{prefix}25IOMobileFramebufferLegacy{len(name)}{name}{suffix}'
         slot = abi['methods'].get(base) or int(base[len('opaque'):])
         require(discriminator(mangled) == slots[slot][1], f'name {name} lacks the diversity of slot {slot}')
         renames.append(f'#define {base} {name}\n')
@@ -333,7 +343,7 @@ static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
 static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF)
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
-#define NATIVE_LEGACY_CANCEL_SWAPS 1
+#define NATIVE_LEGACY_CLEAR_SWAP_QUEUE 1
 #define NATIVE_LEGACY_MACOS 1
 static constexpr unsigned kLegacyCurrentSwap={D['current']};
 static constexpr unsigned kRequestDropReasons={R['drop_reasons']},kRequestSwapInfoA={R['swap_info_a']},kRequestSwapInfoB={R['swap_info_b']};
@@ -568,11 +578,11 @@ def main():
     copy.write_bytes(source.read_bytes())
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / VSYNC[0])],
                    cwd=OUT, check=True)
-    require(sha(copy) == 'eccb3be086d6a0431d28e8ddeb7c29afa4b1a8c0303252ac9ecec19b0ab18a92',
+    require(sha(copy) == 'd2b1fcae1eb77b188d4a3c3b62aea0591e05f30b714018f5914025d093dbd31e',
             'recheck logical mode patch against the vsync driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongScale.patch')],
                    cwd=OUT, check=True)
-    require(sha(copy) == '15c917cc485723aad8a21892695b44361669af9c7b17fa33ffb6a9802a31003f',
+    require(sha(copy) == '9312ed29481eb58a62b87bea3c54e8db3183d44e2259f98825c423b8fb188370',
             'recheck snapshot patch against the logical mode driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongSnap.patch')],
                    cwd=OUT, check=True)

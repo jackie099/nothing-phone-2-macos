@@ -963,7 +963,7 @@ check(all(s in kc for s in (b'NativeLegacyDisplay', b'_native_legacy_display_pro
                            b'pong-display: summary WS attempts', b'pong-display: summary at',
                            b'pong-display: summary clients', b'pong-display: summary transfers'))
       and display_report['virtual_entries'] == 483 and display_report['fixture_sha256'].startswith('8a11d93a')
-      and not display_report['weak_cxx_definitions'] and len(display_report['owned_entries']) == 34 and {259, 261, 391} <= set(display_report['owned_entries'])
+      and not display_report['weak_cxx_definitions'] and len(display_report['owned_entries']) == 36 and {259, 261, 391, 465, 470, 471} <= set(display_report['owned_entries'])
       and sha((OUT / 'tree/build/native-legacy-display/libNativeLegacyDisplay.late.a').read_bytes()) ==
           display_report['archive_sha256'],
       f'display: NativeLegacyDisplay + pong probe linked (archive {display_report["archive_sha256"][:12]}, '

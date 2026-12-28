@@ -366,7 +366,92 @@
          native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
          disarmFenceWatch();
          if(fenceTimer)fenceTimer->cancelTimeout();
-@@ -2184,10 +2198,14 @@
+@@ -2151,7 +2165,84 @@
+ #endif
+     }
+ #endif
++#if defined(NATIVE_LEGACY_CLEAR_SWAP_QUEUE) && NATIVE_LEGACY_CLEAR_SWAP_QUEUE
++    // macOS 27.3+: slot 470 is are_timings_enabled() (const predicate called even while the swap queue is active,
++    // e.g. from disp_has_no_clients_gated) and slot 471 is clear_up_swap_queue_gated() (called on timeout/cancel).
++    // Never wipe pending swap or multi-layer state from are_timings_enabled().
++    bool are_timings_enabled() const override {
++        return false;
++    }
++    void clear_up_swap_queue_gated() override {
++        // pong: swap_wait_gated also calls this with a display in good order, when its client was interrupted or woken three times. Only a
++        // frame that waited 5 s is a time-out, or one that is not on the list and could never have been shown.
++        const OriginalLegacySwapRequest *head=pendingSwapRequest();
++        if(head && (!isValidated(head) || sinceValidated(head)>=5000000))PongVsync::counts.timeouts.add();
++        PongVsync::counts.cleared.add();
++        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
++        disarmFenceWatch();
++        if(fenceTimer)fenceTimer->cancelTimeout();
++        if(latchTimer)latchTimer->cancelTimeout();
++        if(latchRequest && phase1){Phase1Write update;obsInc(4);}
++        latchRequest=nullptr;pendingSlot=-1;pendingE1={};
++        vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
++        clearStaged();
++        for(auto &tk:takenSwaps)tk={};
++        scanReturn.reset();
++        snapshotPin.cancelPendingWork();
++        fenceFor=nullptr;fenceTarget=0;fenceTarget1=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;
++        hasBackendLayout=false;
++        for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
++        gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;timedKickDeferred=false;
++        IOMobileFramebufferLegacy::clear_up_swap_queue_gated();
++    }
++#endif
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
++    void cancelSwapRequest(OriginalLegacySwapRequest *request,void *queue,uint32_t reason) override {
++        PongVsync::counts.aborted.add();   // pong
++        static uint32_t sCancelLog;
++        const long qoff=queue?long(reinterpret_cast<const uint8_t *>(queue)-reinterpret_cast<const uint8_t *>(this)):-1;
++        const bool isLatch=(request && request==latchRequest);
++        bool queued=false;
++        for(const OriginalLegacySwapRequest *r=pendingSwapRequest();request && r;r=queuedAfter(r))queued=queued || r==request;
++        const bool isFence=(request && request==fenceFor);
++        const bool isStaged=(request && request==stagedRequest);
++        const bool inVal=(request && isValidated(request));
++        uint32_t sid=0;
++        uint8_t cprev=0;
++        if(request) {
++            const auto *rb=reinterpret_cast<const uint8_t *>(request);
++            memcpy(&sid,rb+1140,4);
++            cprev=rb[1738];
++        }
++        if(isLatch && qoff==8200 && queued) {
++            if(sCancelLog<32) {
++                IOLog("Pong GOP cancelSwap #%u DEFER: sid=%u reason=%u qoff=%ld isLatch=1 queued=1 isFence=%u isStaged=%u inVal=%u c=%u lr=%p\n",
++                      sCancelLog,sid,reason,qoff,unsigned(isFence),unsigned(isStaged),unsigned(inVal),unsigned(cprev),__builtin_return_address(0));
++            }
++            ++sCancelLog;
++            // Balance the caller's unconditional release() after slot 465 so latchTick() completes and retires it.
++            reinterpret_cast<const OSObject *>(request)->retain();
++            return;
++        }
++        if(sCancelLog<32) {
++            IOLog("Pong GOP cancelSwap #%u: sid=%u reason=%u qoff=%ld isLatch=%u queued=%u isFence=%u isStaged=%u inVal=%u c=%u lr=%p\n",
++                  sCancelLog,sid,reason,qoff,unsigned(isLatch),unsigned(queued),unsigned(isFence),unsigned(isStaged),unsigned(inVal),unsigned(cprev),__builtin_return_address(0));
++        }
++        ++sCancelLog;
++        bool needKick=false;
++        if(isFence) {
++            disarmFenceWatch();
++            if(fenceTimer)fenceTimer->cancelTimeout();
++            fenceFor=nullptr;fenceTarget=0;fenceTarget1=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
++            if(!latchRequest && !gpuRequest){transferred=false;needKick=true;}
++        }
++        if(isStaged)clearStaged();
++        if(request) {
++            removeValidated(request);
++        }
++        IOMobileFramebufferLegacy::cancelSwapRequest(request,queue,reason);
++        if(needKick && pendingSwapRequest())kickSwapQueue();
++    }
+     // macOS: the family calls this slot (notify_swap_done_gated) as the current swap completes. Its swap info goes to the clients
+     // that asked for it (swap_info_notify_dispatch_gated, which calls doSwapInfoNotify per request) unless notifications are held,
+     // then the held ones go first. Layout and words as the virtual-machine display fills them: swap ID, then the family's swap time,
+@@ -2184,10 +2275,14 @@
          const unsigned char *swap=nullptr;memcpy(&swap,self+kLegacyCurrentSwap,sizeof(swap));
          uint32_t dropped=0;
          if(swap)memcpy(&dropped,swap+kRequestDropReasons,4);
@@ -385,7 +470,7 @@
          }
          SwapInfo &info=swapInfo[swapInfoWrite];
          info={};info.swapID=swapID;
-@@ -2213,11 +2231,16 @@
+@@ -2213,11 +2308,16 @@
      IOReturn doSwapInfoNotify(void *request,const void *blob) override {
          auto r=static_cast<unsigned char *>(request);
          auto info=static_cast<const SwapInfo *>(blob);
@@ -403,7 +488,7 @@
              if(!(mask>>word&1))continue;
              const uint64_t value=word==1?((last && info->words[0]>=last)?(info->words[0]-last):0):info->words[word];
              const unsigned need=mask>>31?2:1;
-@@ -2226,18 +2249,29 @@
+@@ -2226,18 +2326,29 @@
              else args[count++]=value;
          }
          native_legacy_c2_stats[5]=native_legacy_c2_stats[5]+1;
@@ -437,7 +522,7 @@
      }
      // Classic OSAsyncReference64 is the only type-3 transport NativeLegacyDisplay implements;
      // base IOMobileFramebufferLegacy::finfo_support_io_shared_queue (slot 461) returns true and
-@@ -2292,6 +2326,18 @@
+@@ -2292,6 +2403,18 @@
      }
  #endif
      bool validateSwap(const OriginalLegacySwapRequest *request) override {
@@ -456,7 +541,7 @@
          // Qualified original request fields are packed; use memcpy for each
          // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface
          // with real original backing memory covering srcRect and dstRect inside
-@@ -2347,6 +2393,10 @@
+@@ -2347,6 +2470,10 @@
                  reason=5;accepted=true;
              }
          }
@@ -467,7 +552,7 @@
          if(accepted){
  #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
              handOffConsole();
-@@ -2355,6 +2405,10 @@
+@@ -2355,6 +2482,10 @@
              else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}
              addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
          else removeValidated(request);
@@ -478,7 +563,7 @@
          native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
      }
      // The original slot-188 caller passes a uint32_t output and consumes an
-@@ -2455,6 +2509,7 @@
+@@ -2455,6 +2586,7 @@
      // physical size comes only from the provider's dot pitch; without one it is left out, as no panel size is known here.
      bool publishDisplayAttributes(uint32_t width,uint32_t height) {
          unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
@@ -486,7 +571,7 @@
          uint8_t timingData[80]={};
          uint32_t hTotal=width+160,vTotal=height+23;
          auto word=[&](unsigned offset,uint32_t value){memcpy(timingData+offset,&value,4);};
-@@ -2551,6 +2606,7 @@
+@@ -2551,6 +2683,7 @@
          for(unsigned i=38;i<54;++i)edid[i]=0x01;   // no standard timings
          // Detailed timing: the derived reduced-blanking timing of publishDisplayAttributes (blanking 160 x 23, sync 32 x 6, front 48 x 3).
          unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;
@@ -494,7 +579,7 @@
          const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;
          uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;if(clock>0xffff)clock=0xffff;
          uint8_t *d=edid+54;
-@@ -2618,12 +2674,13 @@
+@@ -2618,12 +2751,13 @@
      // disable Metal GPU cloning and require an AppleM2Scaler device, freezing the built-in screen when mirroring.
      uint32_t colorRemapMode=0;
      IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
@@ -509,7 +594,7 @@
      // No gamma or color-matrix hardware: the scanout is the surface as given. By default (legacy-hw-color=1),
      // accept gamma and color-matrix calls with kIOReturnSuccess (as Apple's virtual-machine display does):
      // returning kIOReturnUnsupported causes macOS WindowServer to log "IOMFB was not able to set accessibility
-@@ -2640,10 +2697,19 @@
+@@ -2640,10 +2774,19 @@
          }
          return cached!=0;
      }
