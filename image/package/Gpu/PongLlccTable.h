@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * The system cache in front of the DRAM (LLCC v2.1, 4 MB): which parts of it we use, and the register words for them.
  * Numbers: the slice table of this chip in the phone's stock kernel (cape_data) and in Linux (sm8450_data), which agree for
- * every slice named here. No hardware access; also built by notes/llcc/tests. */
+ * every slice named here. No hardware access; tests/power checks them on the Mac. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

@@ -8,8 +8,8 @@
  * register goes through pong_mem_register(). Voltages are not named; the firmware picks them for the clock, as for the GPU.
  *
  * Nothing is sent before the first start. Off gives back what was in force before: the bootloader's vote. Its request still
- * stands in the command words of the slots, and the clocks are what it says (2026-12-22: 1987 MHz asked, the latency of
- * level 4 measured). kern.pong_memvote_read=1 asks the hardware instead, once and before the first vote. Without either, off
+ * stands in the command words of the slots, and the clocks are what it says (1987 MHz asked, the latency of level 4
+ * measured). kern.pong_memvote_read=1 asks the hardware instead, once and before the first vote. Without either, off
  * votes level 4. Nothing below that is ever asked for with the high floor (kern.pong_memvote_floor=0).
  *
  * It fails closed: any request that is refused, or not answered in 100 ms, turns the service off, and nothing is sent again
@@ -100,10 +100,10 @@ static void rsc_set(uint32_t at,uint32_t v) {           // and see it there
 }
 
 /* When is a request over? The slot idle and all commands "done" is not enough: the words of the request before it look the
- * same, and a thread that loses the CPU right behind the trigger never sees the slot busy (2026-12-22, after 1731 requests).
+ * same, and a thread that loses the CPU right behind the trigger never sees the slot busy (seen after 1731 requests).
  * The proof is the one that Linux goes by in tcs_tx_done(): with the slot's bit in IRQ_ENABLE, a completion sets its bit in
  * IRQ_STATUS, and that stays until it is acknowledged. So the bit is seen clear before the trigger and set after it. With the
- * bit in IRQ_ENABLE off, as it was here before, IRQ_STATUS says nothing (seen on the phone). The interrupt itself reaches
+ * bit in IRQ_ENABLE off, IRQ_STATUS says nothing (seen on the phone). The interrupt itself reaches
  * nobody: ArmCpu.cpp turns off all lines of the GIC at boot and nobody has asked for this one, SPI 5. */
 static bool rsc_rest(void) {                            // Idle and done: over, or not begun
     bool all=rsc_load(pong_tcs(mv.tcs.slot,PongTcsIdle))!=0;

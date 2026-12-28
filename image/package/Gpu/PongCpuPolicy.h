@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * CPU clock of the three EPSS domains: the fused table, and which of its rows to ask for. Numbers only, no hardware and no
- * kernel calls here, so that tests/host.c can run all of it on the Mac. */
+ * kernel calls here, so that tests/power can run all of it on the Mac. */
 #ifndef PONG_CPU_POLICY_H
 #define PONG_CPU_POLICY_H
 #include <stdbool.h>

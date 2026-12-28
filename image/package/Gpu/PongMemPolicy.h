@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * Memory votes: the arithmetic of Linux's bcm-voter.c, the levels, which of them the CPU needs, and the registers that may be
- * touched. Numbers only, no hardware and no kernel calls here, so that tests/host.c can run all of it on the Mac. */
+ * touched. Numbers only, no hardware and no kernel calls here, so that tests/power can run all of it on the Mac. */
 #ifndef PONG_MEM_POLICY_H
 #define PONG_MEM_POLICY_H
 #include "PongCpuPolicy.h"
