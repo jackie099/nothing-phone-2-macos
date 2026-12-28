@@ -47,8 +47,17 @@ struct Program {
     std::deque<std::vector<uint8_t>> in;                         // under m
     std::map<uint32_t,Surface> surfaces;                         // under m; the kernel reads and writes them while the program lives
     std::map<std::string,Stream> streams;
-    std::atomic<bool> gone{false},dropped{false}; bool deaf=false,mute=false; size_t most_messages=1000000; int held_surfaces=0; uint64_t next_request=1; uint32_t next_surface=1; unsigned lists=0,empty_lists=0,encoders=0;
+    std::atomic<bool> gone{false},dropped{false}; bool deaf=false,mute=false; size_t most_messages=1000000; int held_surfaces=0; uint64_t next_request=1; uint32_t next_surface=1; unsigned lists=0,empty_lists=0,encoders=0,capable=0,incapable=0;
     std::vector<std::vector<uint8_t>> *record=nullptr;
+    void ask_capability(const uint8_t *uuid,uint32_t codec)
+    {
+        std::vector<uint8_t> b(256);
+        Writer w(b.data(),256);
+        w.header(cc("dcap"),Request,uuid,next_request++);
+        w.s32(cc(",cod"),int32_t(codec));
+        b.resize(w.size());
+        send(b);
+    }
     bool send(const std::vector<uint8_t> &b,const uint32_t *ids=nullptr,unsigned n=0)
     {
         Header h;
@@ -206,6 +215,14 @@ void Program::handle(void)
         while (next(rest,a)) {}
         CHECK(!rest.n,"atoms do not fill the message");
         if (h.type==cc("decs") || h.type==cc("encs")) {Param l;CHECK(param(msg,h.type==cc("decs") ? cc(",dec") : cc(",enc"),l) && l.value.n>40,"list");lists++;empty_lists+=l.value.n<60;continue;}
+        if (h.type==cc("dcap")) {
+            int32_t e=1;Param l;
+            CHECK(paramS32(msg,cc(",err"),e),"no error number");
+            const bool has=param(msg,cc(",dca"),l);
+            CHECK(e ? !has : has && memmem(l.value.p,l.value.n,"VTPerProfileSupport",19) && memmem(l.value.p,l.value.n,"VTMaxDecodeLevel",16),"what we can: error %d",e);
+            ++(e ? incapable : capable);
+            continue;
+        }
         if (h.type==cc("+enc") || h.type==cc("esta") || h.type==cc("efrm")) {int32_t e=0;paramS32(msg,cc(",err"),e);CHECK(e<0,"an encoder was not refused");encoders++;continue;}
         const auto i=streams.find(key(h.uuid));
         if (i==streams.end()) continue;

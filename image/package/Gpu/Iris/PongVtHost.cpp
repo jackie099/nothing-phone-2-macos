@@ -487,6 +487,26 @@ void decoders(struct vt_client *c,const Header &h,bool any)             // decs,
     w.u32(cc(",ver"),6);
     if (w.ok()) vt_os_send(c->port,message_scratch,w.size());
 }
+// dcap: how much of a codec we can. AVFoundation asks before it calls a film playable; without an answer it says no, though it would play.
+// VideoToolbox asks only for HEVC, whose decoders on Apple's chips differ. Profiles 1 and 2 are Main and Main 10, a level is 30 times its number.
+void capabilities(struct vt_client *c,const Header &h,Bytes m)
+{
+    enum {Level=186};                                           // 6.2, as Linux has it for this decoder (iris_hfi_gen2.c)
+    int32_t codec=0;
+    if (!enabled || !paramS32(m,cc(",cod"),codec) || uint32_t(codec)!=cc("hvc1")) {status(c,h.type,h.uuid,h.request,NoProperty);return;}
+    Plist &p=list_scratch;
+    p.clear();
+    const int profiles[]={p.integer(1),p.integer(2)},names[]={p.string("1"),p.string("2")};
+    const int limit_names[]={p.string("VTIsHardwareAccelerated"),p.string("VTMaxDecodeLevel"),p.string("VTMaxPlaybackLevel")};
+    const int limit_values[]={p.boolean(true),p.integer(Level),p.integer(Level)},limits=p.dict(limit_names,limit_values,3);
+    const int each[]={limits,limits};
+    const int fields[]={p.string("VTSupportedProfiles"),p.string("VTPerProfileSupport")},values[]={p.array(profiles,2),p.dict(names,each,2)};
+    Writer w(message_scratch,sizeof message_scratch);
+    w.header(h.type,Reply,h.uuid,h.request);
+    w.s32(cc(",err"),Ok);
+    w.plist(cc(",dca"),p,p.dict(fields,values,2));
+    if (w.ok()) vt_os_send(c->port,message_scratch,w.size());
+}
 void create(struct vt_client *c,const Header &h)
 {
     Session *s=find(c,h.uuid);
@@ -737,6 +757,7 @@ bool vt_message(struct vt_client *c,const uint8_t *bytes,uint32_t n,const uint32
     switch (h.type) {
     case cc("decs"): decoders(c,h,enabled);break;
     case cc("encs"): decoders(c,h,false);break;
+    case cc("dcap"): capabilities(c,h,m);break;
     case cc("+dec"): create(c,h);break;
     case cc("dset"): case cc("dmul"): status(c,h.type,h.uuid,h.request,Ok);break;
     case cc("dsup"): case cc("dcop"): property(c,h,m);break;

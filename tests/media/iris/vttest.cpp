@@ -162,6 +162,9 @@ static void play(void)
         for (const uint32_t t : {cc("+enc"),cc("esta"),cc("efrm")}) p.send(p.message(t,Request,stream(p,1).uuid,3));
         turn(3);
         CHECK(p.encoders==3 && seen.sessions==sessions,"%u encoder messages refused",p.encoders);
+        p.ask_capability(stream(p,1).uuid,cc("hvc1"));p.ask_capability(stream(p,1).uuid,cc("avc1"));
+        turn(3);
+        CHECK(p.capable==1 && p.incapable==1,"what we can: %u answers, %u refusals",p.capable,p.incapable);
         Stream &s=stream(p,1);
         const unsigned n=k.w>1920 ? 10 : 30;
         for (unsigned i=0;i<n;i++) {
