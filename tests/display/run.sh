@@ -30,6 +30,9 @@ one() {
     local z d t
     case $1 in
     model) job model 60 python3 -IB "$here/dpu/model.py" "$PKG" "$here/ref/NativeLegacyDisplay.cpp" ;;
+    swaps) d=$W/swaps; mkdir "$d"
+        python3 -IB "$here/dpu/swaps.py" "$PKG" "$here/ref/NativeLegacyDisplay.cpp" "$d" &&
+        build "$d/test" c++20 -I"$here/dpu" -I"$here/ref" "$d/swaps.cpp" && job swaps 60 "$d/test" ;;
     touch) d=$W/touch; mkdir "$d"
         python3 -IB "$here/touch/gen.py" "$PKG" "$d" &&
         build "$d/test" c++17 -I"$PKG/Ufs" -I"$PKG/Usb" -I"$d" -I"$d/Touch" -I"$here/touch" "$here/touch/test-touch.cpp" ;;
@@ -49,7 +52,7 @@ export -f build job one
 all() { tr ' ' '\n' | nice -n 15 xargs -n1 -P4 bash -c 'one "$1"' _; }
 
 # The two that others wait for come first, then the longest.
-echo touch sim1 sim2 model {test,climb,sysctls,plan,clock,ltpo,hidpi}-{1,2} | all || exit 1
+echo touch sim1 sim2 model swaps {test,climb,sysctls,plan,clock,ltpo,hidpi}-{1,2} | all || exit 1
 if [ -n "${FULL-}" ]; then fuzz=$(echo sim1:fuzz,{1,2,3} sim2:fuzz,{4,5,6}); else fuzz="sim1:fuzz,1 sim2:fuzz,2"; fi
 echo touch:{soft{0,1,2},cuts} sim{1,2}:{joined,keys} $fuzz touch:{input,dma,contexts,steps} \
     sim{1,2}:faults,{rollback,sleep,error,stuck,wake} | sed 's/,/+/g' | all || exit 1
