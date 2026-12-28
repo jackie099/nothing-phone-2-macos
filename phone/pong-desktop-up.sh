@@ -44,12 +44,8 @@ fi
 sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
 # A new group key of the Wi-Fi goes in beside the old one on the live link; without this every renewal costs a new join (notes/next/wifi-rekey).
 sysctl -w kern.pong_wifi_rekey=1 >/dev/null 2>&1
-# Hardware video decoder for every program (notes/next/iris): firmware from root's own directory, then the connection to VideoToolbox.
-F=/private/var/root/.pong-iris/vpu20_4v.mbn; video=none
-if [ -r $F ] && [ ! -f /private/var/tmp/pong-video.pause ] && [ "$(sysctl -n kern.pong_vt 2>/dev/null)" = 0 ]; then
-  sysctl -w kern.pong_iris_upload=1 >/dev/null 2>&1 && [ -c /dev/pongiris ] && cat $F > /dev/pongiris; sysctl -w kern.pong_iris_upload=0 >/dev/null 2>&1
-  sysctl -w kern.pong_vt=1 >/dev/null 2>&1; video=$(sysctl -n kern.pong_vt)
-fi
+# Hardware video decoder: on since cron started (pong-video-up.sh), or now.
+/usr/local/libexec/pong-video-up.sh; video=$(sysctl -n kern.pong_vt 2>/dev/null || echo none)
 sens=none
 if [ -x /private/var/root/.pong-sensors/bin/pong-sensors ] && [ "$(sysctl -n kern.pong_slpi 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/pong-sensors.pause ]; then
   n=0; while [ "$(sysctl -n kern.pong_adsp)" != 5 ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done
