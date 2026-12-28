@@ -1,4 +1,4 @@
-Measurement run (Astra rounds 6-7): bounded boot records, printed by pong-ramlog through pong_note (which leaves the
+Bounded boot records, printed by pong-ramlog through pong_note (which leaves the
 pong-quiet clock alone) from the 1 s timer at half the pong-wdt span and 10 s before its end, and at a pong reset when
 the timer did not just print (never in the panic path). Records: per-name exec/exit counts for a fixed list of 20
 names (WindowServer, loginwindow, Setup Assistant, Language Chooser, mdmclient, unixnu-absentd, digest-service,
@@ -52,7 +52,7 @@ owner job org.unixnu.pong-health.
 +}
 +
 +/*
-+ * pong (UniXNU-pong pong-bootcount.patch): bounded records for the measurement run, always on, printed only by
++ * pong: bounded boot records, always on, printed only by
 + * pong-ramlog (osfmk/console/serial_console.c) through pong_note, which leaves the pong-quiet clock alone.
 + *  - Every image activation and every exit whose p_comm is in pong_count_names updates one record: counts, first/last
 + *    time in ms of mach_absolute_time, last exec PID, last exit PID with its wait status and exit reason. Approximate:

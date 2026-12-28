@@ -1,8 +1,8 @@
 pong: keep the RAM log when a graphics console disables console output (vc-text=0, display handoff).
 gc_enable(FALSE)/gc_pause set disableConsoleOutput, and _cnputs, console_write and console_write_unbuffered then
-return before _cnputc, the only RAM-log hook: the ring and the quiet timer went silent and pong-quiet reset at 122 s
-(root2i, 2026-12-20). The two sinks now feed the RAM log once per character; console_write keeps the normal queue
-and drain (Astra round 10: no direct writer racing the RAM-log cursor) and drops only interrupt-disabled callers,
+return before _cnputc, the only RAM-log hook: the ring and the quiet timer went silent and pong-quiet reset the
+phone. The two sinks now feed the RAM log once per character; console_write keeps the normal queue
+and drain (no direct writer racing the RAM-log cursor) and drops only interrupt-disabled callers,
 where console_io_allowed() would panic. No change while the flag is clear (vc-text=1 never sets it).
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c

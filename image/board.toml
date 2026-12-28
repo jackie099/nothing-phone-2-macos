@@ -1,15 +1,11 @@
 schema_version = 2
 
 # Nothing Phone (2), codename pong: Qualcomm SM8475 (Snapdragon 8+ Gen 1), 12 GB RAM, 1080x2412 panel.
-# Stage 1 of the macOS 27.3 port (notes/macos-pong-plan.md in the owner's project): a kernel that builds and
-# prelinks, for a RAM-only first boot whose goal was the kernel console on the panel (vc-text=1; recovery option, see notes: baseline is vc-text=0 since root2j).
-#
-# SAFETY: Android's userdata (sda13) is never touched. [userdata] below names sda14 `pmos` only, which the owner
-# allowed to be overwritten with the macOS root (2026-12-20). Whole-pmos layout v2. PmosGate confines READ(10) to sda14.
-# Only explicitly opted-in, provisioned Data may use WRITE(10) FUA within [24983552,60864512).
+# SAFETY: Android's userdata (sda13) is never touched. [userdata] below names sda14 `pmos` only, which holds the macOS
+# root. Whole-pmos layout v2. PmosGate confines READ(10) to sda14. Only explicitly opted-in, provisioned Data may use
+# WRITE(10) FUA within [24983552,60864512).
 
-# READ-ONLY UFS ROOT VARIANT (uefi/UniXNU-pong-root; md0 + probe board stays in uefi/UniXNU-pong). Boots the owner-signed
-# SHNGROOT v2 image in sda14 `pmos` (owner OK 2026-12-20 to wipe pmos; RAM boot r21 read it byte-exact).
+# Boots the owner-signed SHNGROOT v2 image in sda14 `pmos`, read-only.
 # "userdata" is UniXNU's geometry key: here it is pmos ONLY (LBA 18692096..60884986, 4 KiB). Firmware stays RAM-only.
 # The numbers of one 256 GB phone.
 # [userdata]
@@ -28,13 +24,12 @@ kit = "pong"
 
 [arch]
 # 16 KiB CPU pages (with 4 KiB GPU SMMU pages), the mode the reference macOS port runs. Arm's manuals for the A510,
-# A710 and X2 list the 16 KiB granule (ID_AA64MMFR0_EL1.TGran16), but it has not been read on our phone yet:
-# DarwinBoot logs TGran16 before kernel entry; check it on the first boot (a 4 KiB defconfig is the fallback).
+# A710 and X2 list the 16 KiB granule (ID_AA64MMFR0_EL1.TGran16); DarwinBoot logs it before kernel entry.
 page_size = 16384
 
 [components]
-# Platform expert, GIC/timer, the prelinker and the UEFI loader. Display binding, input, GPU, USB and
-# Wi-Fi come in later stages; each needs an SM8475 implementation first.
+# Platform expert, GIC/timer, the prelinker and the UEFI loader. Input, GPU, USB and Wi-Fi are built by the
+# build-pong-*.py archives below.
 # SoftwareAES: the IOAESAccelerator AppleImage4 waits for (embedded through build-pong-aes.py, see [kernel.embedded_components]).
 # GopFramebuffer: NativeLegacyDisplay over the firmware GOP scanout (embedded through build-pong-display.py).
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES", "VerifiedRoot", "VirtioMmioBlock", "RamBlock",
@@ -64,7 +59,7 @@ archives = [
   "build-pong-hid.py",
   "build-pong-gpu.py",
   "build-pong-wifi.py",
-  # Read-only UFS root (package/Ufs/NativeUfs.cpp + sheng source-storage classes, Astra's root draft): SHNGROOT v2 in
+  # Read-only UFS root (package/Ufs/NativeUfs.cpp + sheng source-storage classes): SHNGROOT v2 in
   # sda14, owner-verified windows OS/SystemOS/App published read-only. VirtioMmioBlock: headers only, no VirtIO device.
   "component:VirtioMmioBlock",
   "build-pong-storage.py root",
@@ -90,8 +85,8 @@ config = "pong"
 dsc = "Platforms/Nothing/pongPkg/pong.dsc"
 fd = "Build/pongPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 # uefi-pong's MuPatches, applied to UniXNU's Mu basecore feed ({edk2}, cfb9372) for the build and reverted after.
-# All five apply there; AsmMacroLib (one .text section for all assembly functions) is left out, as in the Pong UEFI
-# that RAM-booted on this phone on 2026-12-19.
+# AsmMacroLib (one .text section for all assembly functions) applies there too but is left out, as in the Pong UEFI
+# that boots on this phone.
 patches = [
   "Resources/MuPatches/Auth-Service.patch",
   "Resources/MuPatches/Boot-Manager.patch",
@@ -142,30 +137,28 @@ title = "macOS 27.3"
 trust_cache_sha256 = ["002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6"]
 # Owner-signed root policy headers (VROOTB01), built by build-pong-storage.py root.
 root_policies = "{tree}/build/pong-storage/root-policies.bin"
-# Boot menu wait: 1 s (owner 2026-12-22, was 5).
+# Boot menu wait in seconds.
 timeout = 1
 # The first memory node of dts/pong.dts (the low 2 GiB window), as on the reference port; the kernel's own window
 # is darwinboot-memory-size below, allocated by DarwinBoot from the UEFI map (RamManagerDxe maps the SMEM RAM
 # partitions, including the 9 GiB bank at 0x840000000).
 dram_size = "0x80000000"
 # Eight CPUs, verified UFS root, gated persistent Data with RAM fallback.
-# ignition_level=0: dyld's libignition (in launchd, pid 1) stopped after its argument dump on r10 with the default level
-# 5, waiting on boot cryptexes a RAM root does not have; the md0 root carries standalone dylibs (scripts/ram-root).
-# pong-systrace=1: launchd's syscalls and Mach traps into the RAM log (r11 stopped there with ignition_level=0 too).
-# dyld_flags=8: dyld skips libignition (bit 3, as the fuxi and uke ports found). libignition's ignition_blob sysctl
-# waits for AppleImage4, which waits without a timeout for an IOAESAccelerator nobody provides here (r12 systrace).
-# dyld reads the flags from the commpage only; pong-dyld-flags-commpage.patch publishes the boot-arg there (r14).
-# r17: dyld_flags=8 dropped again. The embedded SoftwareAES (build-pong-aes.py) provides the IOAESAccelerator, so
-# libignition runs as on a real Mac; put dyld_flags=8 back to skip it if it blocks.
+# pong-systrace=1: launchd's syscalls and Mach traps into the RAM log.
+# No dyld_flags=8 (bit 3: dyld skips libignition). libignition's ignition_blob sysctl waits for AppleImage4, which waits
+# without a timeout for an IOAESAccelerator: the embedded SoftwareAES (build-pong-aes.py) provides it, so libignition
+# runs as on a real Mac. Put dyld_flags=8 back to skip it if it blocks: dyld reads the flags from the commpage only,
+# pong-dyld-flags-commpage.patch publishes the boot-arg there.
 # armcpu-self-ipi=1: XNU ignores IPIs to a core until that core took one (SIGPdisabled); ArmCpu sends each core a
 # self-IPI as Apple's CPU driver does (sheng and diting boot with it). use_contiguous_hint=0 as on sheng and mondrian.
 # No uefi-watchdog=1: pong's firmware has no watchdog partner for it. DarwinBoot refuses a command line over 1000 bytes.
 # Unattended debug loop (patches/xnu-12377/pong-ramlog.patch; tools/pong-try.sh + tools/pong-xnu-log.py read the result):
 # pong-ramoops=0x85200000: console copies (8 rings per zone) in Android's ramoops console + pmsg zones, shown by
 #   Android's next boot in /sys/fs/pstore; pong-dload-off=1: download mode cleared at init (crash dumps here are
-#   encrypted, so md_UEFI_LOG / pong-ramlog is no use); pong-wdt=180: Gunyah watchdog (bite 32 s after the last pet;
-#   pets from console output, then from a 1 s timer) and a reset 600 s after arming (180 until root2 reached loginwindow); pong-quiet=75: reset
-#   after 75 s without console output; pong-panic-reset=8: reset 8 s after a panic.
+#   encrypted, so md_UEFI_LOG / pong-ramlog is no use); pong-wdt=<s>: Gunyah watchdog (bite 32 s after the last pet;
+#   pets from console output, then from a 1 s timer) and a reset <s> seconds after arming. 31536000, a year: a hard hang
+#   still bites, but there is no deadline; pong-panic-reset=8: reset 8 s after a panic. Not set here: pong-quiet=<s>,
+#   reset after <s> seconds without console output.
 # debug=0x144, not 0x14e: on arm DB_PRT (0x2) and DB_KPRT (0x8) only enable serial output, which without a UART
 # falls back to the framebuffer console (PE_kputc), so every panic character was printed twice. SIP keeps DB_NMI from
 # enabling panic debugging, so panics take kdp_machine_reboot_type (hooked by pong-ramlog.patch).
@@ -173,15 +166,13 @@ dram_size = "0x80000000"
 #   Leave naming to configd. Reserve pong-eth-name for isolated tests without a competing namer.
 #   -timesync_bringup: Apple's IOTimeSyncClockManager boot-arg, its delayed clock lookup sleeps 5 s instead of waiting
 #   for IOKit quiet without a limit (the only effect in the 26C5035r KC).
-# Desktop (main 2026-12-22): pong-wdt=31536000 keeps Gunyah armed and petted every second (a hard hang still bites)
-# but drops the 600 s deadline that reset the phone when the USB host stopped keepalives; pong-quiet removed.
 kernel_args = [
   "apfs-boot-shim=1",
   "native-source-storage=1", "native-ufs-root=1", "data-persist=0", "window-auto=0", "log=0", "pong-systrace=1",
   "-v", "vc-text=0", "cpus=8", "smp=1", "armcpu-edge=1", "armcpu-self-ipi=1", "pong-smp-fix=31", "debug=0x144", "keepsyms=1",
   "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   # A release kernel's behaviour for what the development kernel asks at run time (osfmk/kern/debug.h, KF_*); the code switches among them are
-  # compiled in as off (notes/syscost/xnu), so that this argument rewrites no kernel text. Not the serial console and trace validation bits.
+  # compiled in as off (osfmk/kern in xnu/), so that this argument rewrites no kernel text. Not the serial console and trace validation bits.
   "validation_disables=0x31f6c",
   "pong-ramoops=0x85200000", "pong-wdt=31536000", "timebase-hz=24000000", "timebase-user=1", "pong-panic-reset=8", "pong-dload-off=1",
   "pong-eth=1", "-timesync_bringup",
@@ -210,10 +201,9 @@ owned_memory_excluded_ranges = 128
 unique_chip_id = "required"
 
 [bootimg]
-# Guard on the whole boot image: the largest boot.img ABL has loaded and booted to userspace (root2j, 2026-12-20,
-# abl-logs/20261220-212034; 54,624,256 in root2d-root2i, root2k). Not a hardware limit: fastboot's max-download-size is 805,306,368; ABL's own image limit is unknown.
-# Gate: runtime span <= 56,619,344 (largest accepted, root2e-root2k). pong-size measurements: firmware/README.md.
-# 2026-12-22: all three guards + 4,091,904 bytes for the apps' prebuilt shaders; the largest image that has really booted is in notes/macos-pong-plan.md.
+# Guard on the whole boot image. Not a hardware limit: fastboot's max-download-size is 805,306,368; ABL's own image limit
+# is unknown. The three guards (this one, ramdisk_max_bytes and the gate's runtime span) are the largest image that ABL had
+# loaded, plus 4,091,904 bytes for the apps' prebuilt shaders. Measurements: firmware/README.md.
 max_image_bytes = 58720256
 
 [bootimg.image]
@@ -225,10 +215,9 @@ max_image_bytes = 58720256
 header_version = 4
 embed_ramdisk_in_kernel = true
 ramdisk_compression = "brotli-chunks"
-# Guard on the encoded payload region: the largest one ABL has accepted (root2e-root2i: span 56,619,344 = shim 0x150
-# + FD 3 MiB + 53,473,280). Qualcomm's reference ABL needs the decompressed image_size below its DT boundary
-# (BootLinux.c); pong's value is unknown. The firmware's limits are far above it (Kernel region 256 MiB at 0xA8000000,
-# UniXNURamDiskDxe 256 MiB).
+# Guard on the encoded payload region. The runtime span is shim 0x150 + FD 3 MiB + this region. Qualcomm's reference
+# ABL needs the decompressed image_size below its DT boundary (BootLinux.c); pong's value is unknown. The firmware's
+# limits are far above it (Kernel region 256 MiB at 0xA8000000, UniXNURamDiskDxe 256 MiB).
 ramdisk_max_bytes = 57565184
 
 [package]
@@ -242,8 +231,8 @@ unixnu = "../UniXNU"
 # No Apple PMGR or SEP: report a virtual platform, as the reference port does, so AMFI does not wait for an ApplePMGRNub.
 "vmm-present" = 1
 "sleep-disabled" = 1
-# XNU is built from the xsmall bcm2837 config (CONFIG_VNODES=1024): without this, root2b hit "vnode: table is full
-# 1024 desired" and vnode jetsam killed keybagd and others with 3.4 GB free. 32768 = the sheng macOS 27.3 value.
+# XNU is built from the xsmall bcm2837 config (CONFIG_VNODES=1024): with it "vnode: table is full 1024 desired", and vnode
+# jetsam killed keybagd and others with 3.4 GB free. 32768 = the sheng macOS 27.3 value.
 "kern.maxvnodes" = 32768
 
 [adt.chosen.u32]
@@ -254,7 +243,7 @@ unixnu = "../UniXNU"
 # The Mac produces the packed seed, shim-only addon and matching owner trust bundle.
 # Pass these explicitly. Keep the root windows, volume identifiers and pins.
 remove = ["payload.runtime", "payload.install",
-          # Owner 2026-12-21: full panel, camera hole ignored. Drop the Mac17,11 notch artwork and flags.
+          # Full panel, camera hole ignored: no notch artwork and flags of the Mac17,11.
           # MobileGestalt tests partially-occluded-display by presence, even for a zero value.
           "adt.product.u32.artwork-device-subtype", "adt.product.u32.has-round-cornered-mac-display",
           "adt.product.u32.partially-occluded-display"]

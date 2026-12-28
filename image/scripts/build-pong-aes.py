@@ -24,7 +24,7 @@ FIXTURE = 'b90a887071351683d819434644bc36f782a8fbc4ad5a423c720e3c3e5a1e1f10'
 INIT = '__GLOBAL__sub_I_NativeAES.cpp'
 # AppleImage4's image4_kernel_v2_complete (26C5035r KC, pinned by KC above): sets the userspace cork flag that the
 # security.mac.img4.ignition_blob sysctl polls. com.apple.security.Image4 calls it from Image4::start on a Mac; that
-# kext panics here (no mutable NVRAM, "unable to initialize magazine: 7", r18), so PongSoftwareAES.cpp calls it.
+# kext panics here (no mutable NVRAM, "unable to initialize magazine: 7"), so PongSoftwareAES.cpp calls it.
 IMAGE4_COMPLETE = 0xfffffe0009591364
 KEYSTORE = TREE / 'kits/pong/KeyStore'
 KEYSTORE_INIT = '__GLOBAL__sub_I_NativeKeyStoreEvents.cpp'

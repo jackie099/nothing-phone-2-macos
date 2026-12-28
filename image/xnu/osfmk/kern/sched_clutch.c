@@ -1404,8 +1404,8 @@ int pong_edge_prime_pct = 45;
 int pong_edge_prime_cpu = 7;
 /*
  * One thread that always asks for the X2, however little it ran lately: WindowServer's main thread, which does the work of
- * every frame. By CPU use alone it got the X2 only half a second into a drag, and a short swipe never. If a thread of lower
- * priority runs on the X2 when this one wakes, that thread moves to another core. pong_edge_prime_main=0 turns it off.
+ * every frame. By CPU use alone it got the X2 only half a second into a drag, and a short swipe never. 2 binds it there
+ * (pong_edge_prime_self()), 1 only places it (a thread of lower priority on the X2 moves away), 0 treats it as any other.
  */
 int pong_edge_prime_main = 2;
 _Atomic uint64_t pong_edge_prime_tid;
@@ -3559,10 +3559,6 @@ sched_clutch_thread_group_recommendation_change(struct thread_group *tg, cluster
 
 #endif /* !SCHED_TEST_HARNESS */
 
-#if !__AMP__ && defined(__arm64__)
-extern bool sched_smp_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason);
-#endif /* !__AMP__ && __arm64__ */
-
 const struct sched_dispatch_table sched_clutch_dispatch = {
 	.sched_name                                     = "clutch",
 	.init                                           = sched_clutch_init,
@@ -3583,13 +3579,8 @@ const struct sched_dispatch_table sched_clutch_dispatch = {
 	.processor_runq_count                           = sched_clutch_runq_count,
 	.processor_bound_count                          = sched_clutch_processor_bound_count,
 	.multiple_psets_enabled                         = TRUE,
-#if !__AMP__ && defined(__arm64__)
-	.avoid_processor_enabled                        = TRUE,
-	.thread_avoid_processor                         = sched_smp_thread_avoid_processor,
-#else /* __AMP__ || !__arm64__ */
 	.avoid_processor_enabled                        = FALSE,
 	.thread_avoid_processor                         = NULL,
-#endif /* __AMP__ || !__arm64__ */
 	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
 	.cpu_init_completed                             = NULL,
 	.thread_eligible_for_pset                       = NULL,

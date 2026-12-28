@@ -1,16 +1,15 @@
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
-@@ -995,8 +995,12 @@
+@@ -995,8 +995,11 @@
  			}
  
  #if XNU_TARGET_OS_OSX && defined(__arm64__)
 -			// The disk isn't found - have the user pick from System Recovery.
 -			(void)IOSetRecoveryBoot(BSD_BOOTFAIL_MEDIA_MISSING, NULL, true);
 +			/*
-+			 * pong, stage 2: a RAM-only test with no root volume. The macOS path writes boot-command=recover-system
-+			 * to NVRAM and reboots, which would also wipe the kernel console on the panel. Keep waiting instead.
-+			 * Drop this patch once the board has a root volume.
++			 * pong: the macOS path writes boot-command=recover-system to NVRAM and reboots, which would also wipe the
++			 * kernel console on the panel. Keep waiting instead.
 +			 */
 +			IOLog("pong: no root device yet; recovery boot disabled, still waiting\n");
  #elif XNU_TARGET_OS_IOS || XNU_TARGET_OS_XR

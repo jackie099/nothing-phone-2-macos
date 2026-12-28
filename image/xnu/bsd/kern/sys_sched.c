@@ -475,7 +475,7 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);     /* mach
 extern bool pong_edge_control(int which, uint32_t value);
 extern size_t pong_edge_report(char *buf, size_t size);
 extern _Atomic uint32_t pong_edge_e_buckets;
-extern int pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_cpu;
+extern int pong_edge_spill, pong_edge_overflow, pong_edge_prime, pong_edge_prime_pct, pong_edge_prime_main, pong_edge_prime_cpu;
 
 static LCK_GRP_DECLARE(pong_edge_lck_grp, "pong_edge");
 static LCK_MTX_DECLARE(pong_edge_mtx, &pong_edge_lck_grp);
@@ -527,7 +527,6 @@ SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_
     "pong Cortex-X2 first for 0 nobody 1 heavy UI threads 2 heavy threads of default QoS and above");
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_pct, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_pct, 0,
     "pong percent of a core that makes a thread heavy");
-extern int pong_edge_prime_main;
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_main, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_main, 0,
     "pong WindowServer's main thread: 0 like any thread, 1 placed on the Cortex-X2, 2 bound to it");
 SYSCTL_INT(_kern, OID_AUTO, pong_edge_prime_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &pong_edge_prime_cpu, 0,
