@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
- * Pong (Nothing Phone (2), SM8475) live USB debug console for the macOS 27.3 bring-up.
+ * Pong (Nothing Phone (2), SM8475) live USB debug console.
  *
  * Adapted from UniXNU-pong 3b0cf3e drivers/PongUsb/PongUsbDevice.h (BSD-2-Clause-Patent, see LICENSE): its DWC3
  * device-mode CDC ACM function, control-request handling and endpoint/TRB programming. Left out: the iOS usbmux and
  * iPhone descriptors, the GPL eUSB2/NXP repeater bring-up (PongUsbPhy.h), RPMh votes, the battery-manager cable
- * session, the UEFI handoff record and the PMIC/IMEM reboot targets.
+ * session and the UEFI handoff record.
  *
- * What this board does instead (notes/macos-pong-plan.md, "USB console (pong-usb session)"):
- *  - Retains the firmware PHY and selects UTMI as PIPE in QSCRATCH (Linux dwc3-qcom.c). Touches the controller only when GCC shows its power domain and
- *    every clock the register interface needs running (an MMIO load on a gated controller is not bounded).
+ * What this board does instead:
+ *  - Retains the firmware PHY and selects UTMI as PIPE in QSCRATCH (Linux dwc3-qcom.c). Touches the controller only
+ *    when GCC shows its power domain and every clock the register interface needs running (an MMIO load on a gated
+ *    controller is not bounded).
  *  - DMA: 64 KiB physically contiguous kernel memory with explicit cache maintenance (as the UFS root transport; no
  *    second, non-cacheable alias of managed pages), behind an exact SMMU stream match for SID 0 (dwc3 iommus =
  *    <&apps_smmu 0x0 0x0>) in a bypass context bank, planned and configured with the UFS transport's SmmuTakeover.h
@@ -16,8 +17,8 @@
  *  - VBUS: no PMIC driver; the session-valid override (dwc3-qcom vbus_override) is set once: the phone was booted
  *    with `fastboot boot` over this cable.
  *  - Log source: validated copies of pong-ramlog.patch's Android ramoops copies (0x85200000, "PNG2" ring, XOR-masked bytes).
- *  - Commands: help, status, replay, keepalive, run (only with pong-run=1), "reset now" (PSCI warm reset).
- *    "reboot rec|fastboot" stay disabled: they write a PMIC/IMEM reboot target (needs the owner's OK).
+ *  - Commands: help, status, replay, keepalive, run (only with pong-run=1), "reset now" (PSCI warm reset) and
+ *    "reboot fastboot" (PongSpmi below).
  *
  * pong-usb=<mode>: 0/absent off; 1 select UTMI, observe, reset at +300 s; 2 guarded takeover, reset if no attach by +255 s.
  */
@@ -51,10 +52,10 @@ extern "C" unsigned long gPhysBase, gPhysSize;
 namespace PongUsb {
 #include "../Ufs/SmmuTakeover.h"
 
-// ---- log copy (boot 1, 2026-12-20) ---------------------------------------------------------------------------
-// The RAM console ring keeps only the last ~262 KB, and launchd's console lines overwrite the early boot well before
-// the 600 s pong-wdt reset, so the state dump printed at probe time never reaches pstore. Every PongUSB line is also
-// kept here (first 16 KiB) and printed again late in the boot (replayDump), inside the window the ring retains.
+// ---- log copy ------------------------------------------------------------------------------------------------
+// The RAM console ring keeps only the last ~262 KB, so later console lines overwrite the state dump of the probe before
+// a reset can carry it to pstore. Every PongUSB line is also kept here (first 16 KiB) and printed again late in the
+// boot (replayDump).
 static char dumpLog[16384];
 static unsigned dumpLogUsed;
 static bool clipped, sealed;
@@ -928,14 +929,14 @@ static void dumpGcc() {
         "hsphy-bcr=%x usb3phy-bcr=%x ahb2phy-bcr=%x\n",
         gcc.r(kGccUsbBcr), gdsc, master, sleep, utmi, gcc.r(kGccPhyAux), cfg, aggre, eref,
         xoref, gcc.r(kGccHsPhyBcr), gcc.r(kGccUsb3PhyBcr), gcc.r(kGccAhb2PhyBcr));
-  // Conservative first probe. Require both the stock PHY and mainline wrapper references.
+  // Both the stock PHY's and the mainline wrapper's references have to run.
   powered = (gdsc >> 31) && gdsc != ~0u && !(gdsc & 1) && cbcrOn(master) && cbcrOn(utmi) &&
             cbcrOn(sleep) && cbcrOn(eref) && cbcrOn(xoref) && votedOn(cfg) && votedOn(aggre) &&
             !(gcc.r(kGccUsbBcr) & 1) && !(gcc.r(kGccHsPhyBcr) & 1) && !(gcc.r(kGccAhb2PhyBcr) & 1);
 }
 // sm8475-nothing-pong.dts: HS only, qcom,select-utmi-as-pipe-clk.
 // dwc3-qcom.c dwc3_qcom_select_utmi_clk: posted RMW, 100..1000 us, RMW,
-// 100..1000 us, release disable. Accept only boot1b or its final state.
+// 100..1000 us, release disable. Accept only the state the firmware leaves (4) or the final one.
 constexpr uint32_t kPipeDis = 1u << 8, kPipeSel = (1u << 0) | (1u << 3);
 static bool selectUtmi() {
   uint32_t general = qscratch.r(kQsGeneralCfg);
@@ -1040,7 +1041,7 @@ static bool dumpPhy() {
          (fb & 255) == 0x90 && (div & 255) == 1 && !(test & 0x40) && fsel != ~0u && (fsel & 1);
 }
 
-// ---- shared read-only preflight, mode 2 takeover ------------------------------------------------------------------------------------------
+// ---- shared read-only preflight, mode 2 takeover -------------------------------------------------------------
 static bool refuse(const char *why) {
   IOLog("PongUSB: takeover refused: %s\n", why);
   return false;
@@ -1402,7 +1403,7 @@ static void worker(void *, wait_result_t) {
   unsigned shell = 0;
   runEnabled = mode == 2 && PE_parse_boot_argn("pong-run", &shell, sizeof shell) && shell == 1;
   if (runEnabled) IOLog("PongUSB: root debug commands enabled on this USB port\n");
-  if (mode == 1) nextReplay = 2; // Original diagnostic schedule starts at +240 s.
+  if (mode == 1) nextReplay = 2; // Starts at +240 s.
   if (mode == 2) decision = "read gate refused";
   IOLog("PongUSB: mode %u: state dump%s\n", mode, mode == 2 ? ", then controller takeover if every check passes" : "");
   IOLog("PongUSB: XNU physbase=%lx physsize=%lx\n", gPhysBase, gPhysSize);

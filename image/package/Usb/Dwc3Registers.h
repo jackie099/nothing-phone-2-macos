@@ -176,4 +176,4 @@
 #define DWC3_DCFG_DEVADDR(n)      (((n) & 0x7Fu) << 3)
 #define DWC3_DCFG_DEVADDR_MASK    (0x7Fu << 3)
 
-#endif // NABU_DWC3_REGS_H
+#endif // PONG_DWC3_REGISTERS_H
