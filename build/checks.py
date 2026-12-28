@@ -185,7 +185,13 @@ def addon_size(layout):
 def boot(text, before, now):
     """test-boot.py proves with the exact length that it runs on the whole staged blob. The V2 bundle is another one than merge7p's, so the length is
     too: it comes from layout.json, not from the blob, and the same rule must give merge7p's number for merge7p's layout."""
-    return swap(text, (f'assert(blob.size()=={addon_size(before)});', f'assert(blob.size()=={addon_size(now)});'))
+    return swap(text,
+                (f'assert(blob.size()=={addon_size(before)});', f'assert(blob.size()=={addon_size(now)});'),
+                # The accelerator hangs below a node "sgx" since it has a name for System Information.
+                ('std::string plugin,registered;int count=0;', 'std::string plugin,registered,name;int count=0;IOService *parent=nullptr;'),
+                ('bool attach(IOService *){return true;}', 'bool attach(IOService *to){parent=to;return true;}'),
+                (' void registerService(){registered=plugin;', ' bool setProperty(const char *,int,int){return true;} void setName(const char *n){name=n;}\n void registerService(){registered=plugin;'),
+                (' assert(installed==v2&&', ' assert(accelerator.parent->name=="sgx"&&accelerator.parent->count==1&&accelerator.parent->parent==&device);\n assert(installed==v2&&'))
 
 
 def dev5(text):
