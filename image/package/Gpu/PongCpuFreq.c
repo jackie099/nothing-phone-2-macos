@@ -66,6 +66,10 @@ static struct {
 } cf={.error="none"};
 static struct pong_cpu_rule rule=pong_cpu_default;
 static unsigned domains=(1u<<PongCpuDomains)-1;
+// Low Power Mode of macOS, passed on by pong-desktop-up.sh. Name, values and limits are UniXNU-sheng's (ShengPowerPolicy.h, CpuFreqSnapshot.h):
+// the big cores stay below 1.6 and 1.8 GHz (here 1555 and 1766 MHz), where the last MHz do not yet cost voltage. The small ones are not limited.
+static unsigned power_mode;     // 0 automatic, 1 low power, 2 high power (here the same as 0)
+static const uint32_t low_power_khz[PongCpuDomains]={UINT32_MAX,1600000,1800000};
 
 static bool epss_load(unsigned d,uint32_t offset,uint32_t *value) {
     return pong_epss_phys(d,offset,false) && cf.read[d] && !pong_gpu_ld32(cf.read[d]+offset,value);
@@ -165,7 +169,9 @@ static unsigned cpufreq_step(void) {
     bool quiet=true;
     for(unsigned d=0;d<PongCpuDomains;d++) {
         const struct pong_cpu_table *t=&cf.table[d];
-        const unsigned most=cf.mode==2 || cf.cap[d]>t->top?t->top:cf.cap[d],cool=pong_heat_cap(d,t->khz,t->top),cap=cool<most?cool:most;
+        unsigned most=cf.mode==2 || cf.cap[d]>t->top?t->top:cf.cap[d];
+        if(power_mode==1)while(most && t->khz[most]>low_power_khz[d])most--;
+        const unsigned cool=pong_heat_cap(d,t->khz,t->top),cap=cool<most?cool:most;
         uint32_t row;
         if(!epss_load(d,PongEpssPerf,&row)) {cpufreq_stop("load");return 0;}
         if(row!=cf.asked[d]) {cpufreq_stop("somebody else changed the request");return 0;}
@@ -284,6 +290,7 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_cpufreq_stats, CTLTYPE_STRING | CTLFLAG_RD | C
 
 static const struct { unsigned *value,least,most; } cpufreq_knob[]={
     {&domains,0,(1u<<PongCpuDomains)-1},{&rule.fill,30,90},{&rule.hold,0,5000},{&rule.touch,0,10000},{&rule.frames,0,100},{&rule.idle,0,100},
+    {&power_mode,0,2},
 };
 static int sysctl_pong_cpufreq_knob SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1)
@@ -305,3 +312,4 @@ KNOB(pong_cpufreq_hold_ms,2,"Time without need before the clock comes down");
 KNOB(pong_cpufreq_touch_ms,3,"Full clock for this long after the last touch report");
 KNOB(pong_cpufreq_frames,4,"Lowest clock while the screen moves without a finger, percent");
 KNOB(pong_cpufreq_idle,5,"Lowest clock while the screen is on, percent");
+KNOB(unixnu_power_mode,6,"0 automatic, 1 low power: lower limit for the clocks of the big cores, 2 high power");

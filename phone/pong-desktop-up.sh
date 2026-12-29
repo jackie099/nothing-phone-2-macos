@@ -60,6 +60,15 @@ if pgrep -x "Assistive Control" >/dev/null; then
 fi
 # A new group key of the Wi-Fi goes in beside the old one on the live link; without this every renewal costs a new join (notes/next/wifi-rekey).
 sysctl -w kern.pong_wifi_rekey=1 >/dev/null 2>&1
+# Low Power Mode (System Settings, Battery): macOS tells its own programs, on a Mac Apple's power controller limits the clocks; here this line does.
+if sysctl -n kern.unixnu_power_mode >/dev/null 2>&1; then
+  ( N=com.apple.system.lowpowermode; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+    while :; do
+      [ "$(notifyutil -g $N | awk '{print $2}')" = 1 ] && m=1 || m=0
+      [ "$(sysctl -n kern.unixnu_power_mode)" = $m ] || sysctl -w kern.unixnu_power_mode=$m
+      notifyutil -1 $N || sleep 60
+    done ) </dev/null >/dev/null 2>&1 &
+fi
 # Hardware video decoder: on since cron started (pong-video-up.sh), or now.
 /usr/local/libexec/pong-video-up.sh; video=$(sysctl -n kern.pong_vt 2>/dev/null || echo none)
 sens=none

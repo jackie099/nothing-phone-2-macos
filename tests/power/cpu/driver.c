@@ -149,8 +149,25 @@ static void limits(void) {
     passes(11000);assert(row(0)==5 && row(1)==6 && row(2)==6);
     assert(!set(0) && row(2)==18);
 }
+/* Low Power Mode: the small cores as before, the big ones with everything busy, with a finger and with frames below the limit; off, all at once. */
+static void low_power(void) {
+    const int on=1,off=0,high=2,wrong=3;
+    firmware(0);assert(!set(2));
+    for(int c=0;c<CpuCount;c++)load[c]=1;
+    passes(200);assert(row(0)==13 && row(1)==16 && row(2)==19);
+    root=0;assert(call(sysctl_pong_cpufreq_knob,6,&on)==EPERM);root=1;
+    assert(call(sysctl_pong_cpufreq_knob,6,&wrong)==EINVAL && !call(sysctl_pong_cpufreq_knob,6,&on));
+    pass(8);assert(row(0)==13 && cf.table[1].khz[row(1)]==1555200 && cf.table[2].khz[row(2)]==1766400);
+    for(int i=0;i<40;i++) {pong_gpu_touch_at=clock_now;pong_edge_frames++;pass(8);assert(cf.table[1].khz[row(1)]==1555200 && cf.table[2].khz[row(2)]==1766400);}
+    assert(!set(1));pass(8);assert(cf.table[2].khz[row(2)]==1766400);assert(!set(2));
+    memset(load,0,sizeof load);passes(2000);assert(row(0)==3 && !row(1) && !row(2));   // at rest 35 percent of the limit
+    for(int c=0;c<CpuCount;c++)load[c]=1;
+    assert(!call(sysctl_pong_cpufreq_knob,6,&high));pass(8);assert(row(1)==16 && row(2)==19);
+    assert(!call(sysctl_pong_cpufreq_knob,6,&off) && !set(0));
+}
 int main(void) {
     temperatures();
+    low_power();
     for(unsigned per_core=0;per_core<2;per_core++) {
         const unsigned words=per_core?8:3;
         firmware(per_core);
