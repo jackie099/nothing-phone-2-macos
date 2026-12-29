@@ -253,6 +253,20 @@ static void scenario() {
     assert(reports.size()>before && reports.back()[1]==2);
     puts("PASS drag across the wake stays swallowed until all fingers lift");
 
+    // Two test fingers: both in every report, first where they start, last where they end, and lifted together.
+    before=reports.size();
+    assert(!pong_touch_inject("pair 500 900 100 300 580 1500 980 2411 300")); IOSleep(50);
+    {
+        const auto at=[&](const vector<uint8_t> &r, unsigned i) { return make_pair(r[3+6*i]|r[4+6*i]<<8,r[5+6*i]|r[6+6*i]<<8); };
+        const auto &first=reports[before], &end=reports[reports.size()-2], &last=reports.back();
+        assert(reports.size()>before+8 && first[61]==2 && end[61]==2 && last[61]==2 && first[1]==3 && first[7]==3 && last[1]==2 && last[7]==2);
+        assert(first[2]!=first[8] && at(first,0)==make_pair(500,900) && at(first,1)==make_pair(580,1500));
+        assert(at(end,0)==make_pair(100,300) && at(end,1)==make_pair(980,2411));
+    }
+    for (const char *bad : {"pair 1 2 3 4 5 6 7 8","pair 1 2 3 4 5 6 7 8 9 10","pair 1 2 3 4 5 6 1080 8 100","pair 1 2 3 4 5 6 7 2412 100","pair 1 2 3 4 5 6 7 8 3001"})
+        assert(pong_touch_inject(bad)==EINVAL);
+    puts("PASS two test fingers");
+
     // Finger already down when the key is pressed: lifted for macOS, no wake.
     down({1,{{1,700,900}}}); IOSleep(100);
     press(100); IOSleep(1000); out();

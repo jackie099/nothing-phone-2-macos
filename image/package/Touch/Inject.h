@@ -4,10 +4,11 @@
 #pragma once
 extern "C" bool pong_touch_input_ready(void);
 namespace PongTouch::Inject {
-enum Action { Down, Move, Up, Tap, Drag };
+enum Action { Down, Move, Up, Tap, Drag, Pair };
 struct Command {
   Action action;
   unsigned x,y,toX,toY,ms;
+  unsigned x2,y2,toX2,toY2; // Pair: the second finger
 };
 static bool parse(const char *s, Command &c) {
   if (!strcmp(s,"up")) { c.action=Up; return true; }
@@ -15,20 +16,24 @@ static bool parse(const char *s, Command &c) {
   else if (!strncmp(s,"move ",5)) { c.action=Move; s+=5; }
   else if (!strncmp(s,"tap ",4)) { c.action=Tap; s+=4; }
   else if (!strncmp(s,"drag ",5)) { c.action=Drag; s+=5; }
+  else if (!strncmp(s,"pair ",5)) { c.action=Pair; s+=5; }
   else return false;
-  unsigned *fields[]={&c.x,&c.y,&c.toX,&c.toY,&c.ms};
-  const unsigned limits[]={Berlin::Width-1,Berlin::Height-1,Berlin::Width-1,Berlin::Height-1,3000};
-  for (unsigned i=0;i<(c.action==Drag?5u:2u);++i) {
+  // pair X1 Y1 TO-X1 TO-Y1 X2 Y2 TO-X2 TO-Y2 MS
+  unsigned *one[]={&c.x,&c.y,&c.toX,&c.toY,&c.ms}, *two[]={&c.x,&c.y,&c.toX,&c.toY,&c.x2,&c.y2,&c.toX2,&c.toY2,&c.ms};
+  unsigned **fields=c.action==Pair ? two : one;
+  const unsigned count=c.action==Pair ? 9 : c.action==Drag ? 5 : 2;
+  for (unsigned i=0;i<count;++i) {
     if (i && *s++!=' ') return false;
+    const unsigned limit=fields[i]==&c.ms ? 3000 : i&1 ? Berlin::Height-1 : Berlin::Width-1;
     if (*s<'0' || *s>'9') return false;
     unsigned v=0;
     do {
       v=v*10+unsigned(*s++-'0');
-      if (v>limits[i]) return false;
+      if (v>limit) return false;
     } while (*s>='0' && *s<='9');
     *fields[i]=v;
   }
-  return !*s && (c.action!=Drag || c.ms>=16);
+  return !*s && (count==2 || c.ms>=16);
 }
 
 enum State : unsigned { Free, Filling, Pending, Running, Abandoned, Done };
@@ -102,16 +107,19 @@ struct Gesture {
       finish(ok?0:EIO);
       return;
     }
-    unsigned x=cmd.x,y=cmd.y;
-    if (cmd.action==Drag) {
+    Berlin::Frame frame={1,{{0,cmd.x,cmd.y}}};
+    if (cmd.action==Drag || cmd.action==Pair) {
       const uint64_t all=cmd.ms*1000ull;
       uint64_t t=clockUs()-beganUs;
       if (t>all) t=all;
-      x=unsigned((cmd.x*(all-t)+cmd.toX*t)/all);
-      y=unsigned((cmd.y*(all-t)+cmd.toY*t)/all);
+      const auto at=[all,t](unsigned from, unsigned to) { return unsigned((from*(all-t)+to*t)/all); };
+      frame.point[0]={0,at(cmd.x,cmd.toX),at(cmd.y,cmd.toY)};
+      if (cmd.action==Pair) {
+        frame.count=2;
+        frame.point[1]={1,at(cmd.x2,cmd.toX2),at(cmd.y2,cmd.toY2)};
+      }
       ending=t==all;
     }
-    Berlin::Frame frame={1,{{0,x,y}}};
     if (!sender.submit(frame)) {
       expires=now;
       lift(sender);
