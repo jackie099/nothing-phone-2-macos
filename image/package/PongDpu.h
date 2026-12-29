@@ -39,7 +39,7 @@ static struct {
     // Compressed front buffers.
     Counter decoder,pairs,paired,unpaired,unfit,packedMaps,packedFlips,packedErrors,packedDark,lastPacked;
     // Pictures larger than the panel.
-    Counter shrunk,resizes,refills,shrinkFaults,shrinkSize,shrinkNow,image,differ,differOff,differWant,differGot;
+    Counter shrunk,resizes,refills,shrinkFaults,shrinkSize,shrinkNow,image,differ,differOff,differWant,differGot,mdpCfg,pllL,pllAlpha;
 } stats;
 // Sticky first failure until a new survey. Keep the stage and the final
 // sample together even when the GOP recovery immediately polls again.
@@ -91,11 +91,15 @@ static void quiet();
 struct Driver;
 // kern.pong_dpu_scale: 1 the pipe's scaler shows pictures larger than the panel, 0 the CPU shrinks and copies them.
 static unsigned scaling=1;
+// What the pipe's clock ran at in the last survey, zero: unknown, no larger pictures. Before the first survey nothing is shown,
+// but the climb there starts with steady frames that could be: ask no question of the clock yet.
+static unsigned mdpHz=~0u;
+static unsigned clockNow() {return __atomic_load_n(&mdpHz,__ATOMIC_RELAXED);}
 // The size of a surface that the pipe can show on the whole panel, zero for every other.
 static unsigned shape(uint64_t w,uint64_t h) {
     if(w==PongMode::Width && h==PongMode::Height)return raster();
     const unsigned size=w<=65535 && h<=65535?sizeOf(unsigned(w),unsigned(h)):0;
-    return raster()==Full && shrinks(size) && __atomic_load_n(&scaling,__ATOMIC_RELAXED)?size:0;
+    return raster()==Full && shrinks(size,clockNow()) && __atomic_load_n(&scaling,__ATOMIC_RELAXED)?size:0;
 }
 extern "C" int pong_dpu_scale(int v) {
     if(v<0)return int(__atomic_load_n(&scaling,__ATOMIC_RELAXED));
@@ -107,9 +111,9 @@ extern "C" int pong_dpu_scale_format(char *buf,size_t capacity) {
     const auto &s=stats;
     const unsigned size=s.shrinkSize.get();
     return snprintf(buf,capacity,"on=%d now=%u src=%ux%u flips=%u resizes=%u refills=%u faults=%u mdpMHz=%u needMHz=%u needMBs=%u "
-        "image=%x differ=%u off=%x want=%x got=%x",pong_dpu_scale(-1),s.shrinkNow.get(),wide(size),high(size),s.shrunk.get(),s.resizes.get(),
-        s.refills.get(),s.shrinkFaults.get(),MdpHz/1000000,unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000),
-        s.image.get(),s.differ.get(),s.differOff.get(),s.differWant.get(),s.differGot.get());
+        "cfg=%x pll=%x,%x image=%x differ=%u off=%x want=%x got=%x",pong_dpu_scale(-1),s.shrinkNow.get(),wide(size),high(size),s.shrunk.get(),s.resizes.get(),
+        s.refills.get(),s.shrinkFaults.get(),clockNow()==~0u?0:clockNow()/1000000,unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000),
+        s.mdpCfg.get(),s.pllL.get(),s.pllAlpha.get(),s.image.get(),s.differ.get(),s.differOff.get(),s.differWant.get(),s.differGot.get());
 }
 // Compressed (UBWC) front buffers. The GPU driver may draw a surface of WindowServer into a compressed companion, and names
 // it here by the surface's first physical page. The flip then shows the companion. The surface itself is stale from then on:
@@ -465,7 +469,7 @@ struct Surface {
 struct Look {unsigned addr,row,fmt,unpack,op,meta,metaRow,ubwc,fetch,size;};
 struct Driver {
     Look latched,firm; // latched last, and the firmware's
-    Map gcc,cc,mdss,dsi,smmu;
+    Map gcc,cc,pll,mdss,dsi,smmu;
     Route route;
     Tables table;
     IOBufferMemoryDescriptor *owner;
@@ -491,6 +495,16 @@ struct Driver {
         }
         if(log) IOLog("pong-dpu: gcc=%x gdsc=%x ahb=%x mdp=%x byte=%x pclk=%x vsync=%x\n",g,p,a,m,b,h,v);
         return ok || reject(Clock);
+    }
+    // Reads only, and of the PLL's page only these two words. What it finds decides about larger pictures and nothing else.
+    void speed() {
+        unsigned cmd=0,cfg=0,l=0,alpha=0;
+        bool ok=cc.read(0xec,cmd) && cc.read(0xf0,cfg);
+        if(ok && answers(cfg) && mdpSource(cfg)==1)ok=pll.open(0xaf00000,0x4000) && pll.read(0x10,l) && pll.read(0x14,alpha);
+        const unsigned hz=ok?mdpRunsAt(cmd,cfg,l,alpha):0;
+        stats.mdpCfg.set(cfg);stats.pllL.set(l);stats.pllAlpha.set(alpha);
+        __atomic_store_n(&mdpHz,hz,__ATOMIC_RELAXED);
+        IOLog("pong-dpu: mdpHz=%u cmd=%x cfg=%x l=%x alpha=%x%s\n",hz,cmd,cfg,l,alpha,hz?"":" unknown clock, no scaler");
     }
     // All offsets below are MDP-relative. MDSS starts 4 KiB earlier.
     bool rd(unsigned off,unsigned &v) {return mdss.read(0x1000+off,v);}
@@ -896,6 +910,7 @@ struct Driver {
            !mdss.open(0xae00000,0x3c000) || !dsi.open(0xae94000,0x4000) ||
            !smmu.open(0x15000000,0x100000))return reject(Alloc);
         if(!clocks(true))return false;
+        speed();
         unsigned rev,ctrl,top,active,refresh,tear,tc,engine,en,flush,tot,comp,mux,height,mask,init,irq,status;
         if(!mdss.read(0,rev) || !dsi.read(4,ctrl) || !dsi.read(0x5c,tot) || !dsi.read(0x2a8,comp) ||
            !rd(Ctl+0x14,top) || !rd(Ctl+0xfc,active) || !rd(Ctl+0x18,flush) ||

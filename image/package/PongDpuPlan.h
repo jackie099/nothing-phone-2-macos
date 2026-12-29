@@ -43,17 +43,33 @@ static inline unsigned raster() {return PongMode::zoom()==1?Full:Half;}
 // Linux dpu_plane.c, _dpu_plane_calc_clk and _dpu_plane_calc_bw, with the factors of dpu_8_1_sm8450.h (105 and 120 %). Our
 // panel has 2412+38 lines and 120 Hz at most. It is a command mode panel: a picture must be written no slower than the panel
 // scans it out, and that is the same number. Linux rounds the ratio of the heights down to 1 in the bandwidth, this does not.
-constexpr unsigned Lines=2450, Hz=120, MdpHz=500000000, Largest=sizeOf(1600,3574);
+constexpr unsigned Lines=2450, Hz=120, Largest=sizeOf(1600,3574);
 constexpr uint64_t PipeRate=4500000000;     // stock-cape.dts qcom,sde-max-per-pipe-bw-kbps
 constexpr uint64_t mdpClock(unsigned size) {
     const uint64_t plain=uint64_t(1080)*Lines*Hz;
     return (high(size)>2412?plain*high(size)/2412:plain)*105/100;
 }
 constexpr uint64_t mdpRate(unsigned size) {return uint64_t(wide(size))*4*Lines*Hz*high(size)/2412*120/100;}
-constexpr bool shrinks(unsigned size) {
+constexpr bool within(unsigned size) {
     return size!=Full && wide(size)>=1080 && high(size)>=2412 && wide(size)<=wide(Largest) && high(size)<=high(Largest) &&
-        mdpClock(size)<=MdpHz && mdpRate(size)<=PipeRate;
+        mdpRate(size)<=PipeRate;
 }
+constexpr bool shrinks(unsigned size,unsigned mdpHz) {return within(size) && mdpClock(size)<=mdpHz;}
+// What the pipe's clock runs at, from the words of its root clock (dispcc-sm8450.c, disp_cc_mdss_mdp_clk_src) and of
+// DISP_CC_PLL0. Linux clk-rcg2.c: divider in half steps, sources of disp_cc_parent_map_5. clk-alpha-pll.c: L in the low 16
+// bits, 16 bits of fraction. Zero: unknown. That is another source, a clock that is off or has a setting which it doesn't
+// use yet (update, dirty), words of zeros or ones, and more than the 600 MHz that no display clock of this chip reaches.
+constexpr unsigned Xo=19200000, MdpMost=600000000;
+constexpr bool answers(unsigned v) {return v && v!=~0u;}
+constexpr unsigned mdpSource(unsigned cfg) {return cfg>>8&7;}
+constexpr unsigned mdpRunsAt(unsigned cmd,unsigned cfg,unsigned l,unsigned alpha) {
+    const unsigned halves=cfg&31?(cfg&31)+1:2;
+    if((cmd&(1u<<31|1u<<4|1)) || !answers(cfg) || mdpSource(cfg)>1)return 0;
+    if(mdpSource(cfg) && (!answers(l) || !answers(alpha) || !(l&65535)))return 0;
+    const uint64_t from=mdpSource(cfg)?(uint64_t(Xo)*((l&65535)<<16|(alpha&65535)))>>16:Xo, hz=from*2/halves;
+    return hz<=MdpMost?unsigned(hz):0;
+}
+static_assert(mdpRunsAt(0,0x105,0x4e,0x2000)==500000000);
 // How much of a slot a picture may take. For the mode's own raster it stays what it was before the slots grew.
 static inline unsigned room(unsigned size) {return (size==raster()?PlainBytes:SlotBytes)-4*Page;}
 // UBWC 4.0, 32-bit pixels: a byte of flags for each tile of 16x4 pixels, then the tiles in rows of 4 lines.
@@ -90,7 +106,7 @@ struct Route {
 };
 static inline bool allowedSurface(uint64_t pitch,uint64_t bytes,uint64_t allocation,unsigned size=raster()) {
     const unsigned row=wide(size)*4, most=size==Half?3072:row+800;
-    return (size==raster() || (raster()==Full && shrinks(size))) && pitch>=row && pitch<=most && !(pitch&3) &&
+    return (size==raster() || (raster()==Full && within(size))) && pitch>=row && pitch<=most && !(pitch&3) &&
            pitch*high(size)<=allocation && allocation<=bytes && bytes<=room(size);
 }
 inline bool validRun(uint64_t pa,uint64_t n) {
@@ -150,7 +166,7 @@ constexpr bool sameWords() {
     for(unsigned i=0;i<Fields;i++)if(scaler(i,Half)!=Scale[i].value)return false;
     return true;
 }
-static_assert(sameWords() && shrinks(sizeOf(1280,2858)) && shrinks(sizeOf(1344,3002)) && shrinks(Largest));
+static_assert(sameWords() && within(sizeOf(1280,2858)) && within(sizeOf(1344,3002)) && within(Largest));
 // SRC_IMG_SIZE. Linux never writes it, UniXNU does on DPU 9 (ShengDpu9Backend.cpp), next to SRC_SIZE. Ours holds what the
 // firmware left for its own picture, so it goes along with a larger one, and back with it. Nothing else touches it.
 constexpr unsigned ImageSize=0x004;
