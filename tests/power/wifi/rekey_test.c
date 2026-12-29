@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /* The station of the driver, as built, against a fake access point (after UniXNU's tests/sta_sim.c) and a model of the radio's key slots.
+ * Twice: the broadcasts in CCMP, and in TKIP as in a mixed WPA/WPA2 network.
  * All keys, names and addresses are made up here. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,19 +34,23 @@ unsigned nw_wifi_rekey, nw_wifi_rekey_test;
 /* ---- the access point ---- */
 static const u8 AP[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 }, STA[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
 static const char *SSID = "made-up", *PASS = "not a real one";
-static const u8 RSN[22] = { 48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0 };
-static struct { u8 pmk[32], ptk[48], next[48], anonce[32], snonce[32], gtk[4][16]; int idx; u64 rc; } ap;
+static int tkip; static u8 RSN[22] = { 48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0 };
+static struct { u8 pmk[32], ptk[48], next[48], anonce[32], snonce[32], gtk[4][32]; int idx; u64 rc; } ap;
 
 /* ---- the radio: what set_key left in it ---- */
-static struct { u8 key[16]; int on, sets, clears; } slot[4];
+#define GROUP (tkip ? 32 : 16)   /* the group key: with TKIP two MIC keys behind it, the access point's sending one first */
+#define KDE (8 + GROUP)
+static struct { u8 key[32]; int on, sets, clears; } slot[4];
+static int holds(int i, const u8 *k) { return slot[i].on && !memcmp(slot[i].key, k, 16) && (!tkip || (!memcmp(slot[i].key + 24, k + 16, 8) && !memcmp(slot[i].key + 16, k + 24, 8))); }
 static int fail_set, lost, done = -1, delivered, auto_ack = 1, m4_pending;
 static struct { unsigned n, info, dlen; u64 rc; u8 frame[200]; } sent;   /* the last EAPOL frame of the station */
 static int op_setkey(struct ieee80211_hw *hw, enum set_key_cmd cmd, struct ieee80211_vif *v, struct ieee80211_sta *s, struct ieee80211_key_conf *k) {
   int i = k->keyidx; CHECK(!(k->flags & IEEE80211_KEY_FLAG_PAIRWISE) == !!i && !!s == !i, "slot 0 is the pairwise key's");
+  CHECK(cmd != SET_KEY || (i && tkip ? k->cipher == WLAN_CIPHER_SUITE_TKIP && k->keylen == 32 && k->iv_len == 8 && k->icv_len == 4 : k->cipher == WLAN_CIPHER_SUITE_CCMP && k->keylen == 16 && k->iv_len == 8 && k->icv_len == 8), "cipher and lengths of slot %d", i);
   if (cmd != SET_KEY) { CHECK(slot[i].on, "cleared slot %d was set", i); slot[i].on = 0; slot[i].clears++; return 0; }
   g_ms += 3; if (fail_set) { fail_set--; return -EINVAL; }
   CHECK(!slot[i].on || memcmp(slot[i].key, k->key, 16), "slot %d: the same key is never installed twice", i);
-  memcpy(slot[i].key, k->key, 16); slot[i].on = 1; slot[i].sets++; return 0; }
+  memcpy(slot[i].key, k->key, k->keylen); slot[i].on = 1; slot[i].sets++; return 0; }
 
 static void rx(struct sk_buff *skb, u32 flags) { struct ieee80211_rx_status *st = IEEE80211_SKB_RXCB(skb); memset(st, 0, sizeof *st); st->freq = 2437; st->signal = -47; st->flag = flags; nw_sta_rx(skb); kfree_skb(skb); }
 static void mgmt(u16 stype, const void *body, unsigned n) {
@@ -61,9 +66,9 @@ static int mcast(int idx, u64 pn) {
   int before = delivered; struct sk_buff *skb = alloc_skb(200, 0); struct ieee80211_hdr *h = skb_put_zero(skb, 26);
   h->frame_control = cpu_to_le16(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA | IEEE80211_FCTL_FROMDS | IEEE80211_FCTL_PROTECTED);
   memset(h->addr1, 0xff, 6); memcpy(h->addr2, AP, 6); memcpy(h->addr3, AP, 6);
-  u8 iv[8] = { pn, pn >> 8, 0, 0x20 | idx << 6, pn >> 16, pn >> 24, pn >> 32, pn >> 40 }; skb_put_data(skb, iv, 8);
+  u8 iv[8] = { pn, pn >> 8, 0, 0x20 | idx << 6, pn >> 16, pn >> 24, pn >> 32, pn >> 40 }; if (tkip) { iv[0] = pn >> 8; iv[1] = (iv[0] | 0x20) & 0x7f; iv[2] = pn; } skb_put_data(skb, iv, 8);
   skb_put_data(skb, "\xaa\xaa\x03\0\0\0\x08\x06" "ARP", 11);
-  rx(skb, slot[idx].on && !memcmp(slot[idx].key, ap.gtk[idx], 16) ? RX_FLAG_DECRYPTED | RX_FLAG_MIC_STRIPPED | RX_FLAG_ICV_STRIPPED : 0);
+  rx(skb, holds(idx, ap.gtk[idx]) ? RX_FLAG_DECRYPTED | RX_FLAG_MIC_STRIPPED | RX_FLAG_ICV_STRIPPED : 0);
   return delivered - before; }
 static void eapol_in(const u8 *f, unsigned n, int encrypted) {
   struct sk_buff *skb = alloc_skb(700, 0); struct ieee80211_hdr *h = skb_put_zero(skb, 26);
@@ -84,8 +89,9 @@ static unsigned frame(u8 *f, unsigned info, u64 rc, const u8 *nonce, u64 rsc, co
   if (n) aes_wrap(ptk + 16, kd, n, f + 99);
   if (ptk) { u8 h[20]; nw_hmac_sha1(ptk, 16, f, total, h); memcpy(f + 81, h, 16); }
   return total; }
-static unsigned gtk_kde(u8 *kd, int idx, const u8 *key) { static const u8 t[] = { 0xdd, 22, 0, 0x0f, 0xac, 1 }; memcpy(kd, t, 6); kd[6] = idx; kd[7] = 0; memcpy(kd + 8, key, 16); return 24; }
-static void new_gtk(int idx) { arc4random_buf(ap.gtk[idx], 16); }
+static unsigned gtk_kde(u8 *kd, int idx, const u8 *key) { static const u8 t[] = { 0xdd, 0, 0, 0x0f, 0xac, 1 }; memcpy(kd, t, 6); kd[1] = KDE - 2; kd[6] = idx; kd[7] = 0; memcpy(kd + 8, key, GROUP); return KDE; }
+static unsigned pad(u8 *kd, unsigned n) { kd[n] = 0xdd; return (n + 8) & ~7u; }
+static void new_gtk(int idx) { arc4random_buf(ap.gtk[idx], 32); }
 static void group_msg(int idx, u64 rc, u64 rsc) { u8 f[600], kd[64]; unsigned n = gtk_kde(kd, idx, ap.gtk[idx]); eapol_in(f, frame(f, 0x1382, rc, 0, rsc, ap.ptk, kd, n), 1); }
 static void derive(const u8 *an, const u8 *sn, u8 *ptk) {
   u8 d[76]; memcpy(d, AP, 6); memcpy(d + 6, STA, 6); int a = memcmp(an, sn, 32) < 0; memcpy(d + 12, a ? an : sn, 32); memcpy(d + 44, a ? sn : an, 32);
@@ -93,13 +99,13 @@ static void derive(const u8 *an, const u8 *sn, u8 *ptk) {
 static int mic_ok(const u8 *ptk) { u8 c[200], h[20]; memcpy(c, sent.frame, sent.n); memset(c + 81, 0, 16); nw_hmac_sha1(ptk, 16, c, sent.n, h); return !memcmp(h, sent.frame + 81, 16); }
 static void msg1(unsigned info, int encrypted) { u8 f[600]; eapol_in(f, frame(f, info, ++ap.rc, ap.anonce, 0, 0, 0, 0), encrypted); }
 static void msg3(int idx, u64 rsc, int encrypted) {
-  u8 f[600], kd[64] = { 0 }; memcpy(kd, RSN, 22); unsigned n = 22 + gtk_kde(kd + 22, idx, ap.gtk[idx]); kd[n] = 0xdd; n = 48; eapol_in(f, frame(f, 0x13ca, ++ap.rc, ap.anonce, rsc, ap.next, kd, n), encrypted); }
+  u8 f[600], kd[72] = { 0 }; memcpy(kd, RSN, 22); unsigned n = pad(kd, 22 + gtk_kde(kd + 22, idx, ap.gtk[idx])); eapol_in(f, frame(f, 0x13ca, ++ap.rc, ap.anonce, rsc, ap.next, kd, n), encrypted); }
 
 /* ---- the driver's operations ---- */
 static void op_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *c, struct sk_buff *skb) {
   struct ieee80211_hdr *h = (void *)skb->data;
   if (ieee80211_is_auth(h->frame_control)) mgmt(IEEE80211_STYPE_AUTH, "\0\0\2\0\0\0", 6);
-  else if (ieee80211_is_assoc_req(h->frame_control)) { mgmt(IEEE80211_STYPE_ASSOC_RESP, "\x11\x04\0\0\x01\xc0", 6); arc4random_buf(ap.anonce, 32); msg1(0x8a, 0); }
+  else if (ieee80211_is_assoc_req(h->frame_control)) { const u8 *e = cfg80211_find_ie(WLAN_EID_RSN, skb->data + 28, skb->len - 28); CHECK(e && !memcmp(e, RSN, 22), "the ciphers we ask for"); mgmt(IEEE80211_STYPE_ASSOC_RESP, "\x11\x04\0\0\x01\xc0", 6); arc4random_buf(ap.anonce, 32); msg1(0x8a, 0); }
   else if (skb->protocol == cpu_to_be16(ETH_P_PAE)) {
     const u8 *k = skb->data + 34; sent.n = skb->len - 34; memcpy(sent.frame, k, sent.n); sent.info = k[5] << 8 | k[6]; sent.dlen = k[98]; sent.rc = be64(k + 9);
     CHECK(!ieee80211_has_protected(h->frame_control) == (C.state != NW_STA_UP), "encrypted on a live link, in the clear before");
@@ -119,11 +125,11 @@ static void join(int mode) {
   nw_wifi_disconnect(); spin(5); nw_wifi_rekey = mode; for (int i = 0; i < 4; i++) CHECK(!slot[i].on, "slot %d empty after the link", i);
   memset(slot, 0, sizeof slot); beacon(); done = -1; lost = 0; auto_ack = 1; m4_pending = 0; new_gtk(1); new_gtk(2); new_gtk(3); ap.idx = 1; ap.rc = 100 + arc4random_uniform(1000);
   static int joins; if (joins++) nw_wifi_connect_pmk((const u8 *)SSID, strlen(SSID), 0, ap.pmk); else nw_wifi_connect((const u8 *)SSID, strlen(SSID), 0, PASS, strlen(PASS));
-  spin(20); CHECK(sent.info == 0x10a && sent.dlen == 22, "message 2");
+  spin(20); CHECK(sent.info == 0x10a && sent.dlen == 22 && !memcmp(sent.frame + 99, RSN, 22), "message 2 says the same ciphers as the association");
   memcpy(ap.snonce, sent.frame + 17, 32); derive(ap.anonce, ap.snonce, ap.next); CHECK(mic_ok(ap.next), "MIC of message 2");
   msg3(1, 50, 0); CHECK(sent.info == 0x30a && mic_ok(ap.next) && !slot[0].sets && !slot[1].sets, "message 4 before the keys"); spin(20);
   memcpy(ap.ptk, ap.next, 48);
-  CHECK(done == NW_RES_OK && C.state == NW_STA_UP && slot[0].sets == 1 && slot[1].sets == 1 && !memcmp(slot[0].key, ap.ptk + 32, 16) && !memcmp(slot[1].key, ap.gtk[1], 16), "joined");
+  CHECK(done == NW_RES_OK && C.state == NW_STA_UP && slot[0].sets == 1 && slot[1].sets == 1 && !memcmp(slot[0].key, ap.ptk + 32, 16) && holds(1, ap.gtk[1]), "joined");
   CHECK(!mcast(1, 50) && mcast(1, 51) && !mcast(1, 51) && mcast(1, 60) && !mcast(1, 52) && !mcast(2, 900), "group frames start behind the RSC"); sent.info = 0; }
 static void off(void) {
   join(0); new_gtk(2); group_msg(2, ++ap.rc, 7); CHECK(lost == 1 && C.state == NW_STA_IDLE && !sent.info && !slot[2].sets, "switch off: a group key ends the link");
@@ -133,14 +139,14 @@ static void off(void) {
 static void group(void) {
   int base = N(Group), same = N(Same);
   join(1); CHECK(!C.pmk_kept && !be64(C.pmk), "the PMK is not kept");
-  group_msg(2, ++ap.rc, 0x010203040506); CHECK(!lost && slot[2].sets == 1 && !memcmp(slot[2].key, ap.gtk[2], 16) && slot[1].sets == 1 && slot[0].sets == 1, "one new key at the other index");
+  group_msg(2, ++ap.rc, 0x010203040506); CHECK(!lost && slot[2].sets == 1 && holds(2, ap.gtk[2]) && slot[1].sets == 1 && slot[0].sets == 1, "one new key at the other index");
   CHECK(sent.info == 0x302 && sent.rc == ap.rc && !sent.dlen && mic_ok(ap.ptk), "message 2 of 2");
   CHECK(mcast(1, 61) && !mcast(2, 0x010203040506) && mcast(2, 0x010203040507) && mcast(1, 62) && !mcast(1, 62), "old and new key count for themselves");
   /* the same key again: answered, not installed, counters stay */
   sent.info = 0; group_msg(2, ++ap.rc, 0); CHECK(sent.info == 0x302 && sent.rc == ap.rc && slot[2].sets == 1 && N(Same) == same + 1 && !mcast(2, 0x010203040507) && mcast(2, 0x010203040508), "repeated key");
   /* a replayed message, and one with a bad MIC, which must not move the counter */
   sent.info = 0; new_gtk(1); group_msg(1, ap.rc, 0); group_msg(1, ap.rc - 1, 0); CHECK(!sent.info && slot[1].sets == 1 && N(Replayed) >= 2, "replayed message");
-  u8 f[600], kd[80]; unsigned n = gtk_kde(kd, 1, ap.gtk[1]), t = frame(f, 0x1382, ++ap.rc, 0, 5, ap.ptk, kd, n);
+  u8 f[600], kd[88]; unsigned n = gtk_kde(kd, 1, ap.gtk[1]), t = frame(f, 0x1382, ++ap.rc, 0, 5, ap.ptk, kd, n);
   for (unsigned i = 0; i < t; i++) for (int b = 0; b < 8; b += 7) { f[i] ^= 1 << b; eapol_in(f, t, 1); f[i] ^= 1 << b; }
   CHECK(!sent.info && slot[1].sets == 1 && !lost && N(BadMic) > 100, "every damaged byte is refused");
   /* short: each length in a buffer of just that size */
@@ -148,7 +154,7 @@ static void group(void) {
   CHECK(!sent.info && slot[1].sets == 1 && !lost, "short messages");
   eapol_in(f, t, 1); CHECK(sent.info == 0x302 && slot[1].sets == 2 && !slot[1].clears && !lost && mcast(1, 6) && mcast(2, 0x010203040600), "the good one, over the key of two renewals ago");
   /* many in a row, reserved index and install bits, an IGTK entry and padding beside the key */
-  for (int i = 0; i < 40; i++) { int idx = 2 - i % 2; new_gtk(idx); memset(kd, 0, sizeof kd); static const u8 igtk[] = { 0xdd, 28, 0, 0x0f, 0xac, 9, 4 }; memcpy(kd, igtk, 7); n = 30; n += gtk_kde(kd + n, idx, ap.gtk[idx]); kd[n] = 0xdd; n = 56;
+  for (int i = 0; i < 40; i++) { int idx = 2 - i % 2; new_gtk(idx); memset(kd, 0, sizeof kd); static const u8 igtk[] = { 0xdd, 28, 0, 0x0f, 0xac, 9, 4 }; memcpy(kd, igtk, 7); n = 30; n = pad(kd, n + gtk_kde(kd + n, idx, ap.gtk[idx]));
     eapol_in(f, frame(f, 0x1382 | (i & 7) << 4, ++ap.rc, 0, i, ap.ptk, kd, n), 1); CHECK(!lost && mcast(idx, i + 1) && !mcast(idx, i), "renewal %d", i); }
   CHECK(N(Group) == base + 42, "count %u", N(Group) - base);
   /* the index in use: old frames in the queue must not count for the new key */
@@ -159,13 +165,14 @@ static void group_failures(void) {
   u8 f[600], kd[80] = { 0 }; int failed = N(Failed);
 #define DROPS(why, ...) do { join(1); __VA_ARGS__; CHECK(lost == 1 && C.state == NW_STA_IDLE && !sent.info && N(Failed) == ++failed && !C.gtk_key[1] && !C.gtk_key[2] && !slot[0].on && !slot[1].on && !slot[2].on, why); } while (0)
   DROPS("the radio refuses the key", fail_set = 1; group_msg(2, ++ap.rc, 0));
-  DROPS("index 0", gtk_kde(kd, 0, ap.gtk[2]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24), 1));
-  DROPS("the same key at another index", gtk_kde(kd, 2, ap.gtk[1]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24), 1); CHECK(!slot[2].sets, "not installed"));
-  DROPS("no key", memset(kd, 0, 24); kd[0] = 0xdd; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24), 1));
-  DROPS("two keys", gtk_kde(kd, 2, ap.gtk[2]); gtk_kde(kd + 24, 3, ap.gtk[3]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 48), 1));
-  DROPS("a key of another length", gtk_kde(kd, 2, ap.gtk[2]); kd[1] = 21; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24), 1));
-  DROPS("an entry past the end", gtk_kde(kd, 2, ap.gtk[2]); kd[1] = 23; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24), 1));
-  DROPS("wrapped with another key", gtk_kde(kd, 2, ap.gtk[2]); unsigned t = frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 24); f[110] ^= 1; memset(f + 81, 0, 16); u8 h[20]; nw_hmac_sha1(ap.ptk, 16, f, t, h); memcpy(f + 81, h, 16); eapol_in(f, t, 1));
+  DROPS("index 0", gtk_kde(kd, 0, ap.gtk[2]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE), 1));
+  DROPS("the same key at another index", gtk_kde(kd, 2, ap.gtk[1]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE), 1); CHECK(!slot[2].sets, "not installed"));
+  DROPS("no key", memset(kd, 0, KDE); kd[0] = 0xdd; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE), 1));
+  DROPS("two keys", gtk_kde(kd, 2, ap.gtk[2]); gtk_kde(kd + KDE, 3, ap.gtk[3]); eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, 2 * KDE), 1));
+  DROPS("a key of another length", gtk_kde(kd, 2, ap.gtk[2]); kd[1]--; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE), 1));
+  DROPS("a key for the other cipher", tkip = !tkip; unsigned n = gtk_kde(kd, 2, ap.gtk[2]); tkip = !tkip; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, n), 1));
+  DROPS("an entry past the end", gtk_kde(kd, 2, ap.gtk[2]); kd[1]++; eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE), 1));
+  DROPS("wrapped with another key", gtk_kde(kd, 2, ap.gtk[2]); unsigned t = frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, kd, KDE); f[110] ^= 1; memset(f + 81, 0, 16); u8 h[20]; nw_hmac_sha1(ap.ptk, 16, f, t, h); memcpy(f + 81, h, 16); eapol_in(f, t, 1));
   DROPS("no key data", eapol_in(f, frame(f, 0x1382, ++ap.rc, 0, 0, ap.ptk, 0, 0), 1));
   join(1); spin(20); CHECK(C.state == NW_STA_UP, "and it joins again");
   /* well signed, random key data of every length: no access outside the buffers, and either a drop or a good key */
@@ -174,10 +181,10 @@ static void group_failures(void) {
 static void start_pairwise(void) {
   arc4random_buf(ap.anonce, 32); sent.info = 0; msg1(0x28a, 1); CHECK(sent.info == 0x30a && sent.dlen == 22 && !m4_pending, "message 2, not taken for message 4"); memcpy(ap.snonce, sent.frame + 17, 32); derive(ap.anonce, ap.snonce, ap.next); CHECK(mic_ok(ap.next) && !mic_ok(ap.ptk), "signed with the new key"); }
 static void pairwise(void) {
-  int pairs = N(Pair), same = N(Same);
+  int pairs = N(Pair), same = N(Same), plain = N(Plain);
   join(1); arc4random_buf(ap.anonce, 32); msg1(0x8a, 1); CHECK(!sent.info && !lost, "only group keys allowed");
   join(3); auto_ack = 0; CHECK(C.pmk_kept, "PMK kept");
-  arc4random_buf(ap.anonce, 32); msg1(0x8a, 0); CHECK(!sent.info && N(Plain) == 1 && C.hs_stage == 4, "message 1 in the clear"); ap.rc--;
+  arc4random_buf(ap.anonce, 32); msg1(0x8a, 0); CHECK(!sent.info && N(Plain) == plain + 1 && C.hs_stage == 4, "message 1 in the clear"); ap.rc--;
   start_pairwise(); u8 first[32]; memcpy(first, ap.snonce, 32);
   sent.info = 0; msg1(0x28a, 1); CHECK(sent.info == 0x30a && !memcmp(sent.frame + 17, first, 32), "repeated message 1: the same nonce");
   sent.info = 0; group_msg(2, ++ap.rc, 0); CHECK(sent.info == 0x302 && mic_ok(ap.ptk) && slot[2].sets == 1, "a group key meanwhile, still under the old key");
@@ -205,6 +212,13 @@ static void provoke(void) {
   nw_wifi_rekey_test = 3; spin(2); CHECK(sent.info == 0xb0a && sent.rc > rc && mic_ok(ap.ptk) && !m4_pending, "request for a handshake");
   nw_wifi_disconnect(); spin(5); sent.info = 0; nw_wifi_rekey_test = 2; spin(2); CHECK(!sent.info, "only on a live link"); nw_wifi_scrub(); }
 #endif
+/* What stays refused: broadcasts in WEP or without a cipher, and a network that has nothing better than TKIP for our own frames. */
+static void refused(void) {
+  static const struct { int group, pair, key; } bad[] = { { 1, 4, 2 }, { 5, 4, 2 }, { 0, 4, 2 }, { 7, 4, 2 }, { 2, 2, 2 }, { 4, 2, 2 }, { 2, 5, 2 }, { 2, 4, 1 }, { 2, 4, 8 } };
+  u8 good[22]; memcpy(good, RSN, 22);
+  for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) { nw_wifi_disconnect(); spin(5); RSN[7] = bad[i].group; RSN[13] = bad[i].pair; RSN[19] = bad[i].key; g_nbss = 0; beacon(); done = -1; sent.info = 0;
+    nw_wifi_connect_pmk((const u8 *)SSID, strlen(SSID), 0, ap.pmk); spin(20); CHECK(done == NW_RES_UNSUPPORTED && !sent.info && C.state == NW_STA_IDLE, "ciphers %d %d %d: %d", bad[i].group, bad[i].pair, bad[i].key, done); }
+  memcpy(RSN, good, 22); g_nbss = 0; }
 
 int main(void) {
   lx_plat = &plat; lx_root_init();
@@ -215,9 +229,12 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32);
   nw_sta_ready(hw); spin(5); beacon(); nw_sta_scan_done(false);
-#define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(off);
+#define RUN(t) do { int c = checks; t(); printf("PASS %s %-15s %d checks\n", tkip ? "TKIP" : "CCMP", #t, checks - c); } while (0)
+  for (tkip = 0; tkip < 2; tkip++) {
+    nw_wifi_disconnect(); spin(5); RSN[7] = tkip ? 2 : 4; g_nbss = 0;
+    RUN(off);
 #ifndef OLD
-  RUN(group); RUN(group_failures); RUN(pairwise); RUN(provoke);
+    RUN(group); RUN(group_failures); RUN(pairwise); RUN(provoke);
 #endif
+    RUN(refused); }
   return 0; }

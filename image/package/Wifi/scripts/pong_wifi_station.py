@@ -84,8 +84,8 @@ void nw_wifi_disconnect(void) {
     source += """
 void nw_wifi_scrub(void){
  memset(&g_req,0,sizeof g_req);memset(&g_join,0,sizeof g_join);
- if(C.ptk_key)memset(C.ptk_key->key,0,16);
- for(int i=1;i<4;i++)if(C.gtk_key[i])memset(C.gtk_key[i]->key,0,16);
+ if(C.ptk_key)memset(C.ptk_key->key,0,32);
+ for(int i=1;i<4;i++)if(C.gtk_key[i])memset(C.gtk_key[i]->key,0,32);
  memset(&C,0,sizeof C);
 }
 """
@@ -96,13 +96,29 @@ void nw_wifi_scrub(void){
         i=source.index(a)
         j=source.index(b,i)
         source=source[:i]+body+source[j:]
-    # The firmware does the CCMP data plane. Enforce the matching RSN
-    # suites and reject open requests, 64-byte aliases, and disabled bands.
+    # The radio encrypts and decrypts. Our own frames are always CCMP: enforce the
+    # matching RSN suites and reject open requests, 64-byte aliases, and disabled bands.
+    # A mixed WPA/WPA2 network sends its broadcasts in TKIP, for its oldest stations.
+    # They are taken; a network with nothing better for our own frames is not.
     replace('plen > 64 || (pass && plen < 8)','!pass || plen > 63 || plen < 8')
     span('if (end - p < 2) return -1; p += 2;', '  if (end - p < 2) return -1; unsigned n',
-         '''if (end-p<6 || p[0]!=1 || p[1] || memcmp(p+2,OUI_RSN,3) || p[5]!=4) return -1;
+         '''if (end-p<6 || p[0]!=1 || p[1] || memcmp(p+2,OUI_RSN,3) || (p[5]!=4 && p[5]!=2)) return -1;
   p+=6;
 ''')
+    replace('/* ---- frames out ---- */', '''/* The group cipher of the network we join: TKIP or CCMP, and our RSN element for it, the same in the association and in message 2. */
+static int group_tkip(void) { const u8 *e = find_rsn(C.ap.ie, C.ap.ie_len); return e && e[1] >= 6 && e[7] == 2; }
+static unsigned group_len(void) { return group_tkip() ? 32 : 16; }
+enum { OwnRsn = 22 };
+static void own_rsn(u8 *out) {
+  static const u8 rsn[OwnRsn] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0 };
+  memcpy(out, rsn, sizeof rsn); if (group_tkip()) out[7] = 2; }
+
+/* ---- frames out ---- */''')
+    span('  if (C.secure) {   /* RSN: version 1,', '  if (g_ht_ie_len) skb_put_data', '  if (C.secure) own_rsn(skb_put(skb, OwnRsn));\n')
+    replace('install_key(0, C.gtk_idx, C.gtk, 16)', 'install_key(0, C.gtk_idx, C.gtk, C.gtk_len)')
+    # The access point names its own sending MIC key first, Linux ours.
+    replace('memcpy(kc->key, key, len);', '''memcpy(kc->key, key, len);
+  if (!pairwise && group_tkip()) { kc->cipher = WLAN_CIPHER_SUITE_TKIP; kc->icv_len = 4; memcpy(kc->key + 16, key + 24, 8); memcpy(kc->key + 24, key + 16, 8); }''')
     replace('if (!ch) return -ENODEV;', 'if (!ch || (ch->flags & IEEE80211_CHAN_DISABLED)) return -ENODEV;')
     replace('if (!best || b->signal > best->signal) best = b;',
             '''if (!is_valid_ether_addr(b->bssid) || b->freq>=5925 || !(b->caps&WLAN_CAPABILITY_PRIVACY)) continue;
@@ -151,7 +167,7 @@ void nw_wifi_scrub(void){
     replace('  C.hs_stage = 4;', '  lx_log(6,"wifi: PTK and GTK installed");memset(C.pmk,0,sizeof C.pmk);memset(C.gtk,0,sizeof C.gtk);\n  C.hs_stage = 4;')
     replace('lx_free(kc); return r;', 'memset(kc->key,0,len);lx_free(kc); return r;')
     for key in ('C.ptk_key','C.gtk_key'):
-        replace('lx_free('+key+');','memset('+key+'->key,0,16);lx_free('+key+');')
+        replace('lx_free('+key+');','memset('+key+'->key,0,32);lx_free('+key+');')
     replace('  if (notify_lost) {', '''  memset(C.pmk,0,sizeof C.pmk);memset(C.ptk,0,sizeof C.ptk);memset(C.gtk,0,sizeof C.gtk);
   if (notify_lost) {''')
     replace('  skb_put_data(skb, e, len);', '  skb->mark=1; skb_put_data(skb, e, len);')
@@ -200,9 +216,9 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     # the PMK only while a new handshake is allowed to need it.
     replace('struct ieee80211_key_conf *ptk_key, *gtk_key;', 'struct ieee80211_key_conf *ptk_key, *gtk_key[4]; u8 next_ptk[48]; int pmk_kept; u64 group_hold;')
     replace('  if (pairwise) { C.ptk_key = kc; } else { C.gtk_key = kc; }', '''  struct ieee80211_key_conf **slot = pairwise ? &C.ptk_key : &C.gtk_key[idx], *old = *slot;
-  *slot = kc; if (old) { memset(old->key,0,16); lx_free(old); }''')
-    replace('    if (C.gtk_key) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key)) { lx_plat->halt(); return; } memset(C.gtk_key->key,0,16);lx_free(C.gtk_key); C.gtk_key = 0; }',
-            '    for (int i = 1; i < 4; i++) if (C.gtk_key[i]) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key[i])) { lx_plat->halt(); return; } memset(C.gtk_key[i]->key,0,16);lx_free(C.gtk_key[i]); C.gtk_key[i] = 0; }')
+  *slot = kc; if (old) { memset(old->key,0,32); lx_free(old); }''')
+    replace('    if (C.gtk_key) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key)) { lx_plat->halt(); return; } memset(C.gtk_key->key,0,32);lx_free(C.gtk_key); C.gtk_key = 0; }',
+            '    for (int i = 1; i < 4; i++) if (C.gtk_key[i]) { if (g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key[i])) { lx_plat->halt(); return; } memset(C.gtk_key[i]->key,0,32);lx_free(C.gtk_key[i]); C.gtk_key[i] = 0; }')
     replace('data, 76, C.ptk, 384)', 'data, 76, C.state == NW_STA_UP ? C.next_ptk : C.ptk, 384)')
     replace('static void sign(struct eapol_key *k,', 'static void sign(const u8 *kck, struct eapol_key *k,')
     replace('nw_hmac_sha1(C.ptk, 16, (const u8 *)k, total, h)', 'nw_hmac_sha1(kck, 16, (const u8 *)k, total, h)')

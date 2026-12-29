@@ -1,4 +1,5 @@
-/* WPA2-Personal, RSN descriptor v2. No open/legacy fallback.
+/* WPA2-Personal, RSN descriptor v2. No open/legacy fallback. In a mixed WPA/WPA2
+ * network only the broadcasts come in TKIP, see group_tkip in pong_wifi_station.py.
  * Renewals on a live link: a new group key goes in beside the one in use,
  * a new four-way handshake replaces the pairwise key once the access point
  * has message 4. An installed key is never installed again, so no live
@@ -25,8 +26,9 @@ static int differs(const u8 *x,const u8 *y,unsigned len){
   while(len--)diff|=*x++ ^ *y++;
   return diff!=0;
 }
-static u64 packet_number(const u8 *iv){
-  return (u64)iv[0]|(u64)iv[1]<<8|(u64)iv[4]<<16|(u64)iv[5]<<24|
+/* TKIP has the lowest byte third, after a byte that repeats the second. */
+static u64 packet_number(const u8 *iv,int tkip){
+  return (u64)iv[tkip?2:0]|(u64)iv[tkip?0:1]<<8|(u64)iv[4]<<16|(u64)iv[5]<<24|
          (u64)iv[6]<<32|(u64)iv[7]<<40;
 }
 /* The access point goes on with the old group key until every station has the
@@ -35,13 +37,14 @@ static int group_valid(struct sk_buff *skb,unsigned hl){
   if(skb->len<hl+8||hl<24)return 0;
   const u8 *iv=skb->data+hl;
   unsigned idx=iv[3]>>6;
-  if(!C.gtk_key[idx]||!(iv[3]&0x20)||iv[2])return 0;
+  int tkip=group_tkip();
+  if(!C.gtk_key[idx]||!(iv[3]&0x20)||(!tkip&&iv[2]))return 0;
   if(C.group_hold&&idx==(unsigned)C.gtk_idx){
     if(lx_now_ms()<C.group_hold)return 0;
     C.group_hold=0;
   }
   unsigned tid=(skb->data[0]&0x80)?(skb->data[24]&15):16;
-  u64 pn=packet_number(iv);
+  u64 pn=packet_number(iv,tkip);
   if(pn<=group_pn[idx][tid]){rekeys[RekeyOldFrames]++;
     if(rekeys[RekeyOldFrames]<=10)lx_log(4,"wifi: old group frame, index %u tid %u number %u, have %u, current index %u",idx,tid,(unsigned)pn,(unsigned)group_pn[idx][tid],(unsigned)C.gtk_idx);
     return 0;}
@@ -54,7 +57,7 @@ static void set_group_pn(unsigned idx,const u8 *rsc){
   for(int j=5;j>=0;j--)pn=pn<<8|rsc[j];
   for(int i=0;i<17;i++)group_pn[idx][i]=pn;
 }
-/* The unwrapped key data of message 3 or of a group message: one 16 byte
+/* The unwrapped key data of message 3 or of a group message: one
  * group key, and no RSN element but the one of the scan. Returns the key's
  * index byte, a reserved byte and the key. Our RSN element does not offer
  * management frame protection, so there is no IGTK to take. */
@@ -69,7 +72,7 @@ static const u8 *group_kde(const u8 *kd,unsigned len,int *match){
       *match=1;
     }
     if(tag==221&&sz>=4&&!memcmp(kd+i+2,OUI_RSN,3)&&kd[i+5]==1){
-      if(found||sz!=22||!(kd[i+6]&3))return 0;
+      if(found||sz!=6+group_len()||!(kd[i+6]&3))return 0;
       found=kd+i+6;
     }
     i+=sz+2;
@@ -88,7 +91,7 @@ static int renew_group(const u8 *kde,const u8 *rsc){
     return 0;
   }
   u64 start=lx_now_ms();
-  int r=install_key(0,idx,key,16);
+  int r=install_key(0,idx,key,group_len());
   if(r)return r;
   rekeys[RekeyMs]=lx_now_ms()-start;
   set_group_pn(idx,rsc);
@@ -108,13 +111,12 @@ static void renewal_failed(void){
 }
 /* Messages 2 and 4, the answer to a group message and our own requests. */
 static void reply(const u8 *kck,unsigned info,const u8 *replay,int with_rsn){
-  static const u8 rsn[]={WLAN_EID_RSN,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-  u8 buf[sizeof(struct eapol_key)+sizeof rsn]={0};
+  u8 buf[sizeof(struct eapol_key)+OwnRsn]={0};
   struct eapol_key *o=(void *)buf;
-  unsigned n=with_rsn?sizeof rsn:0;
+  unsigned n=with_rsn?OwnRsn:0;
   o->ver=2;o->type=3;o->desc=2;o->len[1]=sizeof *o-4+n;
   o->info[0]=info>>8;o->info[1]=info;memcpy(o->replay,replay,8);
-  if(n){memcpy(o->nonce,C.snonce,32);o->datalen[1]=n;memcpy(o->data,rsn,n);}
+  if(n){memcpy(o->nonce,C.snonce,32);o->datalen[1]=n;own_rsn(o->data);}
   sign(kck,o,sizeof *o+n);
   send_eapol(o,sizeof *o+n);
 }
@@ -187,7 +189,7 @@ static void handle_eapol(const u8 *p,unsigned len,int decrypted){
   }
   if(C.hs_stage==1){
     if(!up){
-      memcpy(C.gtk,kde+2,16);C.gtk_len=16;C.gtk_idx=kde[0]&3;
+      C.gtk_len=group_len();memcpy(C.gtk,kde+2,C.gtk_len);C.gtk_idx=kde[0]&3;
       set_group_pn(C.gtk_idx,k->rsc);
     }
     C.hs_stage=3;C.m4_done=0;C.m4_at=lx_now_ms();
@@ -227,10 +229,10 @@ static void pairwise_tick(u64 now){
 static void rekey_test(unsigned what){
   if(C.state!=NW_STA_UP||C.hs_stage!=4)return;
   if(what==1){
-    u8 kde[18]={0};
+    u8 kde[2+32]={0};
     static const u8 rsc[8];
     int used=C.gtk_idx;
-    kde[0]=used==1?2:1;PongWifiRandom(kde+2,16);
+    kde[0]=used==1?2:1;PongWifiRandom(kde+2,group_len());
     int r=renew_group(kde,rsc);
     memset(kde,0,sizeof kde);
     if(r)renewal_failed();else C.gtk_idx=used;

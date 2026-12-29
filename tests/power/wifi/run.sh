@@ -1,5 +1,5 @@
 #!/bin/bash
-# wifi/run.sh: joins and leaves, received aggregates, waits under load, link counters, key renewal, and the restart after a dead firmware with
+# wifi/run.sh: joins and leaves, mixed WPA/WPA2 networks, received aggregates, waits under load, link counters, key renewal, and the restart after a dead firmware with
 # Bluetooth's part in it. The driver as its build makes it, made-up networks and keys only. After each test, mistakes that it has to notice.
 # V=1: with the log of every test.
 # The driver is built from an older Linux port that is not in this repository (the build host has it in the track's folders legacy and linux).
@@ -79,6 +79,14 @@ job "wrong: channel of the reception" wrong join 's/  return own;/  return heard
 job "wrong: a disabled channel" wrong join 's/!ch\|\|\(ch->flags&IEEE80211_CHAN_DISABLED\)/!ch/'
 job "wrong: strength from beside" wrong join 's/  if \(b\.freq != st->freq/  if (0/'
 job "wrong: every join a ghost" wrong join 's/__atomic_exchange_n\(&nw_wifi_ghost,0u,__ATOMIC_ACQ_REL\)/nw_wifi_ghost/'
+job "wrong: MIC keys as they come" wrong rekey 's/memcpy\(kc->key \+ 16, key \+ 24, 8\); memcpy\(kc->key \+ 24, key \+ 16, 8\);//'
+job "wrong: a TKIP key as CCMP" wrong rekey 's/kc->cipher = WLAN_CIPHER_SUITE_TKIP;//'
+job "wrong: TKIP numbers as CCMP" wrong rekey 's/int tkip=group_tkip\(\);/int tkip=0;/'
+job "wrong: always asks for CCMP" wrong rekey 's/if \(group_tkip\(\)\) out\[7\] = 2;//'
+job "wrong: half a group key" wrong rekey 's/C\.gtk_len=group_len\(\)/C.gtk_len=16/'
+job "wrong: a key of either length" wrong rekey 's/sz!=6\+group_len\(\)/(sz!=22\&\&sz!=38)/'
+job "wrong: broadcasts in any cipher" wrong rekey 's/ \|\| \(p\[5\]!=4 && p\[5\]!=2\)//'
+job "wrong: our own frames in TKIP" wrong rekey 's/if \(!ccmp \|\| !psk\)/if (!psk)/'
 job "wrong: short action frames" wrong "" 's/if\(n<2\)\{ba_counts\[BaBad\]\+\+;return;\}//'
 job "wrong: no answer" wrong "" 's/  back_frame\(body,sizeof body\);\n\}\n(\/\* An action)/}\n$1/'
 job "wrong: old window not closed" wrong "" 's/      ba_stop\(tid,0\);\n      struct/      struct/'

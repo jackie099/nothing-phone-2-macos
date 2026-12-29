@@ -168,7 +168,7 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(v.queued || v.started)return EBUSY;
  auto a=reinterpret_cast<const Target *>(p+(n==592?12:16));
  if(!a->length || a->length>32)return EINVAL;
- // Only WPA2 Personal. The station independently validates RSN and CCMP.
+ // Only WPA2 Personal. The station validates the RSN element itself: CCMP for our frames, CCMP or TKIP for broadcasts.
  if(a->cipher==10 && a->bytes>=8 && a->bytes<=63){
   for(unsigned i=0;i<a->bytes;i++)
    if(a->credential[i]<32 || a->credential[i]>126)return EINVAL;
@@ -211,7 +211,8 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  case Caps:{
   note(AirCaps);
   uint8_t caps[12]={};
-  const unsigned bits[]={2,3,9,10,14,17,19,22,46};
+  // 1 is TKIP: without it macOS refuses a mixed WPA/WPA2 network by itself (-3903). 13, WPA, stays off: no network that has only that.
+  const unsigned bits[]={1,2,3,9,10,14,17,19,22,46};
   for(unsigned bit:bits)caps[bit/8]|=uint8_t(1u<<(bit%8));
   return bytes(caps,sizeof caps);
  }
