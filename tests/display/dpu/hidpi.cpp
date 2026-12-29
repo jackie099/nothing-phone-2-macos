@@ -61,7 +61,7 @@ static uint32_t crc(uint32_t c,uint32_t v){
 }
 static unsigned channel(uint32_t v,unsigned c){return (v>>(8*c))&255;}
 
-static void raster(){
+static void rasters(){
     using namespace PongMode;
     assert(zoom()==ZOOM && asked==1 && Width==W && Height==H && scale()==2/ZOOM && W/scale()==540 && H/scale()==1206);
     assert(zoom()==ZOOM && asked==1); // once per boot
@@ -261,5 +261,5 @@ static void larger(){
 }
 int main(){
     argument=ZOOM==PongMode::DefaultZoom?-1:ZOOM; // the default needs no argument
-    raster();copies();snapshots();budget();larger();
+    rasters();copies();snapshots();budget();larger();
 }
