@@ -18,8 +18,13 @@ typedef struct {
     unsigned stall_on_fault, continue_after_fault; /* Each 0 or 1. */
     /* 1: the bank's TTBR0 is switched among several lower-region tables, each with its own ASID (one table per GPU process, set by
      * ArmSmmu4KWriteContextTtbr0 or by the device itself): a readback then holds whichever table is installed, so TTBR0 and, with no
-     * upper region, TTBR1 (the ASID alone) are not compared; every other register still is. 0 keeps the exact comparison. */
+     * upper region, TTBR1 (of which only empty_upper is) are not compared; every other register still is. 0 keeps the exact comparison. */
     unsigned ttbr0_switched;
+    /* Without an upper region: the physical address of a page of zeros that stays the caller's for good, or 0. TTBR1 then points there and
+     * TCR gives the upper walk the lower region's size and attributes. EPD1 alone does not stop upper walks: the Adreno CP clears it when it
+     * switches TTBR0. A shader's stray access with address bit 48 set then walks a table at physical address 0, which is no memory of
+     * ours: on the SM8475 the secure world stops the whole phone. With the page of zeros it is a translation fault like any other. */
+    uint64_t empty_upper;
 } ArmSmmu4KContextConfig;
 typedef struct {
     uint32_t cbar, cba2r, tcr, tcr2, mair0, mair1, sctlr, reserved_zero;

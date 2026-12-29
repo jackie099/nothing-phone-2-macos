@@ -83,6 +83,8 @@ IOReturn NativeAdrenoGpuContext::bringUpStreams(const ArmSmmu4KIo *io,unsigned b
         step(Prepare);
         const uint64_t aperture=UINT64_C(1)<<input_bits_;
         status=smmu_.prepare(&tables_,0,0,aperture,size_t(aperture/4096),bank,asid,1000,report->output_bits,input_bits_);
+        /* The upper half of the address space has no tables, and the zero page is what an empty one looks like. */
+        if(!status)smmu_.configHandle()->empty_upper=zero_page_.spans()[0].physical;
     }
     if(!status) {
         step(Program);

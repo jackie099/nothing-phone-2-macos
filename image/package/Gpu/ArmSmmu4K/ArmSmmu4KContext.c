@@ -37,6 +37,8 @@ ArmSmmu4KStatus ArmSmmu4KEncodeContext(const ArmSmmu4KContextConfig *c,
     const ArmSmmu4KConfig *basis=c->lower?c->lower:c->upper;
     if(basis->output_bits>pa || (c->lower && c->lower->input_bits>va) ||
         (c->upper && (c->upper->input_bits>va || c->upper->output_bits!=basis->output_bits)))return ArmSmmu4KUnsupported;
+    if(c->empty_upper && (c->upper || (c->empty_upper&4095) || c->empty_upper>>basis->output_bits ||
+        c->empty_upper==c->lower_tables->root_physical))return ArmSmmu4KArgument;
     if(c->lower && c->upper) {
         const ArmSmmu4KResult *a=c->lower_tables,*b=c->upper_tables;
         if(a->root_physical==b->root_physical)return ArmSmmu4KOverlap;
@@ -49,11 +51,14 @@ ArmSmmu4KStatus ArmSmmu4KEncodeContext(const ArmSmmu4KContextConfig *c,
     if(c->lower)v.tcr|=walk|(64-c->lower->input_bits);
     else v.tcr|=1u<<7; /* EPD0 */
     if(c->upper)v.tcr|=(walk|(64-c->upper->input_bits))<<16;
-    else v.tcr|=1u<<23; /* EPD1 */
+    else {
+        v.tcr|=1u<<23; /* EPD1 */
+        if(c->empty_upper)v.tcr|=(walk|(64-basis->input_bits))<<16;
+    }
     v.tcr2=(7u<<15)|(1u<<4)|(unsigned)width_code(basis->output_bits);
     v.ttbr0=(uint64_t)c->asid<<48;v.ttbr1=v.ttbr0;
     if(c->lower)v.ttbr0|=c->lower_tables->root_physical;
-    if(c->upper)v.ttbr1|=c->upper_tables->root_physical;
+    v.ttbr1|=c->upper?c->upper_tables->root_physical:c->empty_upper;
     v.mair0=0xff44;v.mair1=0;
     v.sctlr=0x1067|(c->stall_on_fault<<7)|(c->continue_after_fault<<8);
     v.reserved_zero=0;
@@ -76,14 +81,15 @@ ArmSmmu4KStatus ArmSmmu4KValidateContextReadback(const ArmSmmu4KContextConfig *c
      * caller's exclusive lease. Only 1 -> 0 is accepted. */
     const uint32_t asidpne_clear=expected.sctlr&~observed->sctlr&UINT32_C(0x1000);
     /* TCR.EPD1 (bit 23) is written 1 without an upper region but reads 0 once the Adreno CP switched TTBR0 itself (CP_SMMU_TABLE_UPDATE:
-     * the firmware enables both walks, as for Linux's split tables with the kernel in TTBR1). The device's addresses all lie in the
-     * lower region, so an upper walk is never asked for. Only 1 -> 0, only for a switched TTBR0 without an upper region. */
+     * the firmware enables both walks, as for Linux's split tables with the kernel in TTBR1). The device's own addresses all lie in the
+     * lower region; a stray one may not, which is what empty_upper is for. Only 1 -> 0, only for a switched TTBR0 without an upper region. */
     const uint32_t epd1_clear=c->ttbr0_switched && !c->upper?expected.tcr&~observed->tcr&UINT32_C(0x800000):0;
     if(expected.cbar!=observed->cbar || expected.cba2r!=observed->cba2r ||
         ((expected.tcr^observed->tcr)&~epd1_clear) || ((expected.tcr2^observed->tcr2)&~tbi_set) ||
         expected.mair0!=observed->mair0 || expected.mair1!=observed->mair1 ||
         ((expected.sctlr^observed->sctlr)&~asidpne_clear) || observed->reserved_zero ||
         (!c->ttbr0_switched && expected.ttbr0!=observed->ttbr0) ||
-        ((!c->ttbr0_switched || c->upper) && expected.ttbr1!=observed->ttbr1))return ArmSmmu4KStateMismatch;
+        ((!c->ttbr0_switched || c->upper) && expected.ttbr1!=observed->ttbr1) ||
+        (c->empty_upper && (observed->ttbr1&UINT64_C(0x0000fffffffff000))!=c->empty_upper))return ArmSmmu4KStateMismatch;
     return ArmSmmu4KSuccess;
 }

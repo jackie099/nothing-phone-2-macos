@@ -65,21 +65,21 @@ static int
 sysctl_pong_gpu_ttbr SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-    unsigned v[17]={0};
-    char text[8]={0},msg[320];
+    unsigned v[20]={0};
+    char text[8]={0},msg[384];
     if (req->newptr) {
         if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
         if (req->newlen==0 || req->newlen>=sizeof text) return EINVAL;
         const int error=SYSCTL_IN(req,text,req->newlen);
         if (error) return error;
         if ((text[0]!='1' && text[0]!='2') || (text[1] && text[1]!='\n')) return EINVAL;
-        if (native_adreno_table_mode((unsigned)(text[0]-'0'),v,17)) return EIO;
+        if (native_adreno_table_mode((unsigned)(text[0]-'0'),v,20)) return EIO;
         return 0;
     }
     if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof msg);
-    if (native_adreno_table_mode(0,v,17)) return ENXIO;
-    const int n=snprintf(msg,sizeof msg,"%u by=%s switches gpu=%u cpu=%u vms=%u peak=%u made=%u freed=%u err=%x step=%x aperture=%x/%x check=%x steps=%x/%x/%x/%x/%x",
-        v[0],v[0]==2?"gpu":"cpu",v[1],v[2],v[5],v[6],v[3],v[4],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16]);
+    if (native_adreno_table_mode(0,v,20)) return ENXIO;
+    const int n=snprintf(msg,sizeof msg,"%u by=%s switches gpu=%u cpu=%u vms=%u peak=%u made=%u freed=%u err=%x step=%x aperture=%x/%x check=%x steps=%x/%x/%x/%x/%x tcr=%x ttbr1=%08x%08x",
+        v[0],v[0]==2?"gpu":"cpu",v[1],v[2],v[5],v[6],v[3],v[4],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19]);
     if (n<0 || (size_t)n>=sizeof msg) return EIO;
     return SYSCTL_OUT(req,msg,(size_t)n+1);
 }

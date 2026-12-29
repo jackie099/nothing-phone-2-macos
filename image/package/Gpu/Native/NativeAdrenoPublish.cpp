@@ -254,9 +254,8 @@ static uint64_t clientWindowBytes(uint32_t input_bits)
 /* The board's qcom_scm_set_gpu_smmu_aperture result ([0] availability, [1] the call's x0: 0 is success); [2] the CP switch check's
  * status, [3] the table mode in use. */
 extern "C" {volatile uint32_t native_adreno_cp_aperture[4];
-/* The CP switch check: the bank's image (NativeAdrenoGpuContext::observeContext) before the switch [0..7] and after it [8..15], and the
- * kit status of each [16], [17]; a fault the switch left latched: FAR lo, hi, FSYNR0 [18..20] and the status after clearing it [21]. */
-volatile uint32_t native_adreno_cp_image[22];
+/* The bank's registers after checkCpSwitch's switch: TCR, TTBR1 hi, lo. */
+volatile uint32_t native_adreno_cp_image[3];
 /* The newest 8 GPU restarts: [0] sequence, [1..2] time (us), [3] the fence it hung on, [4] status, [5] jobs replayed, [6] stranded << 0 | guilty << 1 | SMMU fault << 2,
  * [7] why the second ring was given up (0 not). */
 volatile uint32_t native_adreno_recover_log[8][12];volatile uint32_t native_adreno_recover_log_count;
@@ -2260,6 +2259,7 @@ static IOReturn checkCpSwitch()
     if(!freed)freed=g.context->destroyVm(space);
     /* Every later table operation proves the bank's registers (TTBR0 aside): the switch must not have changed another one. */
     if(!status && !freed && g.context->observeContext(&kit,image))status=kIOReturnNotPermitted;
+    native_adreno_cp_image[0]=image[1];native_adreno_cp_image[1]=image[5];native_adreno_cp_image[2]=image[4];
     return status?status:freed;
 }
 static IOReturn writeTable(void *cookie,uint64_t ttbr0) {return static_cast<NativeAdrenoGpuContext *>(cookie)->writeTtbr0(ttbr0);}
@@ -2283,10 +2283,10 @@ static IOReturn setTableModeLocked(unsigned mode)
     native_adreno_cp_aperture[3]=g.submit->tableMode();
     return status;
 }
-/* kern.pong_gpu_ttbr: mode 0 only reads. out: the mode, the switch counters, the aperture's answers and the check's steps. */
+/* kern.pong_gpu_ttbr: mode 0 only reads. out: the mode, the switch counters, the aperture's answers, the check's steps, and TCR and TTBR1 (hi, lo) after it. */
 extern "C" int native_adreno_table_mode(unsigned mode,unsigned *out,unsigned count)
 {
-    if(!g.lock || !g.submit || !g.context || !g.service || count<17)return 1;
+    if(!g.lock || !g.submit || !g.context || !g.service || count<20)return 1;
     int rc=0;
     IOLockLock(g.lock);
     if(mode && mode!=g.submit->tableMode()) {
@@ -2298,6 +2298,7 @@ extern "C" int native_adreno_table_mode(unsigned mode,unsigned *out,unsigned cou
     for(unsigned i=0;i<8;++i)out[1+i]=native_adreno_table_switches[i];
     for(unsigned i=0;i<3;++i)out[9+i]=native_adreno_cp_aperture[i];
     for(unsigned i=0;i<5;++i)out[12+i]=native_adreno_cp_check[i];
+    for(unsigned i=0;i<3;++i)out[17+i]=native_adreno_cp_image[i];
     IOLockUnlock(g.lock);
     return rc;
 }
