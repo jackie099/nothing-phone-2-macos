@@ -7,6 +7,9 @@ PATH=/usr/sbin:/usr/bin:/bin:/sbin
 [ "$1" = locked ] || exec /usr/bin/lockf -k -s -t 0 /private/var/run/pong-up.lock "$0" locked  # one of the two scripts at a time
 LOG=/private/var/log/pong-desktop-up.log; S=/private/var/root/.pong-desktop-up
 [ -f /private/var/tmp/pong-desktop-up.pause ] && exit 0
+# Apple's push service gets no certificate for a phone without an Apple serial number. Each try (about one a minute) leaves its keys in this file and writes all of it
+# 14 times: 4.6 MB after eleven days, 1 GB an hour. While there is no certificate in it, start it afresh; the service makes a new one by itself.
+A=/Library/Keychains/apsd.keychain; [ "$(stat -f %z $A 2>/dev/null || echo 0)" -gt 60000 ] && security dump-keychain $A 2>/dev/null > $S.keys && grep -q "^class" $S.keys && ! grep -q "^class: 0x80001000" $S.keys && rm -f $A; rm -f $S.keys
 b=$(sysctl -n kern.bootsessionuuid); [ "$(cat $S 2>/dev/null)" = "$b" ] && exit 0
 # First what needs no screen: it makes the start itself faster.
 if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
