@@ -79,8 +79,8 @@ Unplug; `sysctl kern.pong_usb_host=0` over Wi-Fi or in Terminal; the time limit;
 
 1. An image with `pong_usb_host=1` and `pong-active=1`: in `kernel_args` of `board.toml` and in `expected_args` of
    `scripts/verify-pong-root-image.py` (30 bytes; 911 of 1000 are in use).
-   Both files as `tools/pong-loop get desk45d` gives them, not from here: the build prepares them. Ready: `usbhost3-1229185852` (29 December, 18:59,
-   with the other port's sturdier repeater start).
+   Both files as `tools/pong-loop get desk45d` gives them, not from here: the build prepares them. Ready: `usbhost4-1229193659` (29 December, 19:37,
+   = works-2026-12-29i, with the other port's sturdier repeater start).
 2. First `pong-active=1` alone, without anything of USB: `pmset -a disablesleep 1`, then `docs/upstream-kernel.md`. It wakes power management of
    all of I/O Kit; there is no way back from a sleep of the whole system.
 3. Wi-Fi ssh open, Mac cable in, switch at 0: `sysctl kern.pong_usb_host_status` must say `port=device connector=computer 5V=from-outside`.
