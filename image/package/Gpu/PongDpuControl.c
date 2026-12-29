@@ -127,3 +127,28 @@ static int sysctl_pong_dpu_scale_stats SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_scale_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_dpu_scale_stats, "A", "Pong scaled picture counters");
+extern int pong_dpu_colour(int);
+static int sysctl_pong_colour SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    int value = pong_dpu_colour(-1);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    return value < 0 ? EINVAL : pong_dpu_colour(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_colour, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_colour, "I", "Night Shift and colour filters: 1 the display controller applies them, 0 nothing does");
+extern int pong_dpu_colour_format(char *, size_t);
+static int sysctl_pong_colour_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char line[640];
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(line));
+    int n = pong_dpu_colour_format(line,sizeof(line));
+    if (n < 0 || (size_t)n >= sizeof(line)) return EOVERFLOW;
+    return SYSCTL_OUT(req, line, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_colour_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_colour_stats, "A", "Pong colour matrix, as macOS sent it and as the panel gets it");

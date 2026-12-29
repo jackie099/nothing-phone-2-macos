@@ -52,7 +52,7 @@ export -f build job one
 all() { tr ' ' '\n' | nice -n 15 xargs -n1 -P4 bash -c 'one "$1"' _; }
 
 # The two that others wait for come first, then the longest.
-echo touch sim1 sim2 model swaps {test,climb,sysctls,plan,scale,clock,ltpo,hidpi}-{1,2} | all || exit 1
+echo touch sim1 sim2 model swaps {test,climb,sysctls,plan,scale,clock,ltpo,hidpi,colour}-{1,2} | all || exit 1
 if [ -n "${FULL-}" ]; then fuzz=$(echo sim1:fuzz,{1,2,3} sim2:fuzz,{4,5,6}); else fuzz="sim1:fuzz,1 sim2:fuzz,2"; fi
 echo touch:{soft{0,1,2},cuts} sim{1,2}:{joined,keys} $fuzz touch:{input,dma,contexts,steps} \
     sim{1,2}:faults,{rollback,sleep,error,stuck,wake} | sed 's/,/+/g' | all || exit 1

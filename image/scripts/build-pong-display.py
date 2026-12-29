@@ -38,7 +38,7 @@ PROBES = ['PongLegacyDisplayProbe.cpp']
 # unit (appended to the build copy) so each definition is checked against the driver's extern "C" declaration.
 ABSENT = 'PongDisplayAbsent.cpp'
 VSYNC = ['PongVsync.patch', 'PongVsync.h', 'PongVsync.inc', 'PongScale.patch', 'PongMode.h', 'PongScanout.h', 'PongSnap.patch', 'PongSnap.h',
-         'PongDpu.h', 'PongDpuPlan.h', 'PongLtpo.h', 'PongSmmu.h']
+         'PongDpu.h', 'PongDpuPlan.h', 'PongColour.h', 'PongLtpo.h', 'PongSmmu.h']
 # Two additional nonvirtual Legacy methods from the same digest-pinned KC.
 VSYNC_BINDINGS = {'_pong_vsync_note_vbl': 0xfffffe000ac2e59c,
                   '_pong_vsync_mark_state': 0xfffffe000ac26990}
@@ -301,9 +301,10 @@ def fixture():
     require(abi['kernelcache_sha256'] == KC and int(abi['collection_slide'], 16) == 0x1f000000000
             and int(abi['instance_size'], 16) == 0x23a0 and len(abi['slots']) == 483 and abi['base_slots'] == 272
             and abi['abi'] == 'macos' and abi['build'] == '26C5035r' and not abi['leaves'], 'wrong collection or class layout')
-    # With these four names the table is Chengdong-pong's (4a7b85c). The file stays as verify-legacy-fixture.py checks it on the build host;
+    # With the last four names the table is Chengdong-pong's (4a7b85c). setMatrix() is IOMobileFramebuffer::set_matrix(). The file stays as verify-legacy-fixture.py checks it on the build host;
     # header() checks that each name has the diversity of its slot. 367 is protection_bits(), 465 abort_swap_gated().
     for slot, old, new, symbol, prototype in (
+            (309, 'opaque309', 'setMatrix', ['opaque309_106289', 'EjPA3_A3_Ky'], 'IOReturn setMatrix(uint32_t,const uint64_t (*)[3][3])'),
             (367, 'opaque367', 'protectionBits', None, 'uint64_t protectionBits()'),
             (465, 'opaque465', 'cancelSwapRequest', ['opaque465_28772', 'EP25OriginalLegacySwapRequestPvj'],
              'void cancelSwapRequest(OriginalLegacySwapRequest *,void *,uint32_t)'),

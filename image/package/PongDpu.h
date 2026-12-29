@@ -5,6 +5,7 @@
 #include "PongSmmu.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "PongDpuPlan.h"
+#include "PongColour.h"
 extern "C" {
 int pong_touch_ld32(uintptr_t,uint32_t *);
 int pong_touch_ld64(uintptr_t,uint64_t *);
@@ -114,6 +115,78 @@ extern "C" int pong_dpu_scale_format(char *buf,size_t capacity) {
         "cfg=%x pll=%x,%x image=%x differ=%u off=%x want=%x got=%x",pong_dpu_scale(-1),s.shrinkNow.get(),wide(size),high(size),s.shrunk.get(),s.resizes.get(),
         s.refills.get(),s.shrinkFaults.get(),clockNow()==~0u?0:clockNow()/1000000,unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000),
         s.mdpCfg.get(),s.pllL.get(),s.pllAlpha.get(),s.image.get(),s.differ.get(),s.differOff.get(),s.differWant.get(),s.differGot.get());
+}
+// What macOS wants the panel's colours to be. WindowServer sends it from its own thread ahead of the frame it belongs to.
+namespace Colour {
+static IOLock *lock;
+static PongColour::Wish wish=PongColour::Nothing;
+static PongColour::Matrix asked=PongColour::Plain;
+static Counter calls,changes,bad,ready,mixer,left,on;
+static unsigned off;    // kern.pong_colour=0
+static bool enter() {
+    IOLock *p=__atomic_load_n(&lock,__ATOMIC_ACQUIRE);
+    if(!p) {
+        IOLock *fresh=IOLockAlloc();
+        if(!fresh)return false;
+        if(__atomic_compare_exchange_n(&lock,&p,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))p=fresh;
+        else IOLockFree(fresh);
+    }
+    IOLockLock(p);
+    return true;
+}
+static PongColour::Matrix wanted() {
+    if(__atomic_load_n(&off,__ATOMIC_RELAXED) || !calls.get() || !enter())return PongColour::Plain;
+    const PongColour::Matrix m=asked;
+    IOLockUnlock(lock);
+    return m;
+}
+}
+template<typename F> static int pong_dpu_wish(F change) {
+    if(!Colour::enter())return kIOReturnNoMemory;
+    change(Colour::wish);
+    Colour::asked=PongColour::carried(Colour::wish);
+    IOLockUnlock(Colour::lock);
+    Colour::calls.add();
+    return kIOReturnSuccess;
+}
+// Night Shift.
+extern "C" int pong_dpu_matrix(uint32_t place,const uint64_t (*m)[3][3]) {
+    if(place!=PongColour::Place || !m)return kIOReturnUnsupported;
+    return pong_dpu_wish([&](PongColour::Wish &w) {for(unsigned i=0;i<9;i++)w.night[i]=int64_t((*m)[i/3][i%3]);});
+}
+// Greyscale and the other colour filters: three offsets, nine factors, three offsets. WindowServer leaves the offsets zero. No
+// matrix: no filter. An error would make WindowServer try again with every frame.
+extern "C" int pong_dpu_filter(const void *matrix) {
+    const int64_t *from=matrix?static_cast<const int64_t *>(matrix)+3:PongColour::Nothing.filter;
+    return pong_dpu_wish([&](PongColour::Wish &w) {for(unsigned i=0;i<9;i++)w.filter[i]=from[i];});
+}
+// Invert colours, alone (1) or in grey (4).
+extern "C" int pong_dpu_remap(uint32_t mode) {
+    return pong_dpu_wish([&](PongColour::Wish &w) {w.inverse=mode==1 || mode==4;});
+}
+extern "C" int pong_dpu_colour(int v) {
+    if(v<0)return !__atomic_load_n(&Colour::off,__ATOMIC_RELAXED);
+    if(v>1)return EINVAL;
+    __atomic_store_n(&Colour::off,unsigned(!v),__ATOMIC_RELAXED);
+    return 0;
+}
+// Factors in ten-thousandths: as macOS sent them, and as the controller gets them.
+extern "C" int pong_dpu_colour_format(char *buf,size_t capacity) {
+    PongColour::Wish w=PongColour::Nothing;
+    PongColour::Matrix c=PongColour::Plain;
+    if(Colour::enter()) {w=Colour::wish;c=Colour::asked;IOLockUnlock(Colour::lock);}
+    size_t n=0;
+    auto print=[&](int more) {if(more>0)n+=size_t(more);if(n>capacity)n=capacity;};
+    print(snprintf(buf,capacity,"use=%d ready=%u mixers=%x left=%x calls=%u changes=%u on=%u bad=%u inverse=%u",pong_dpu_colour(-1),
+        Colour::ready.get(),Colour::mixer.get(),Colour::left.get(),Colour::calls.get(),Colour::changes.get(),Colour::on.get(),
+        Colour::bad.get(),unsigned(w.inverse)));
+    for(unsigned k=0;k<30;k++) {
+        static const char *const names[]={" night="," filter="," carried="," add="};
+        const unsigned i=k%9;
+        const int v=k<18?int(((k<9?w.night:w.filter)[i]>>16)*10000/65536):k<27?(int(c.word[3*(i%3)+i/3]<<14)>>14)*10000/32768:int(c.add[i]*10000/PongColour::One);
+        print(snprintf(buf+n,capacity-n,"%s%d",i?i%3?",":"/":names[k/9],v));
+    }
+    return n<capacity?int(n):-1;
 }
 // Compressed (UBWC) front buffers. The GPU driver may draw a surface of WindowServer into a compressed companion, and names
 // it here by the surface's first physical page. The flip then shows the companion. The surface itself is stale from then on:
@@ -469,7 +542,10 @@ struct Surface {
 struct Look {unsigned addr,row,fmt,unpack,op,meta,metaRow,ubwc,fetch,size;};
 struct Driver {
     Look latched,firm; // latched last, and the firmware's
-    Map gcc,cc,pll,mdss,dsi,smmu;
+    Map gcc,cc,pll,mdss,dsi,smmu,dspp;
+    PongColour::Matrix painted; // in the matrix behind the mixer, unless unsure
+    bool tints,unsure;
+    unsigned flushing;
     Route route;
     Tables table;
     IOBufferMemoryDescriptor *owner;
@@ -905,6 +981,46 @@ struct Driver {
         stats.other.set(mask);
         return !mask;
     }
+    // The matrix behind the mixer is ours if mixer 0 alone makes the picture and the firmware left the block unused.
+    void colours() {
+        unsigned mixers=0,left=0,v;
+        bool ok=dspp.open(PongColour::Base,PongColour::Length);
+        for(unsigned i=0;i<6;i++)if((ok=ok && rd(Ctl+(i==5?0x24:4*i),v)) && v)mixers|=1u<<i;
+        for(unsigned i=0;i<PongColour::Words;i++)if((ok=ok && dspp.read(PongColour::Pcc+4*i,v)) && v && (i<4 || i>12))left|=1u<<i;
+        tints=ok && mixers==1 && !left;
+        painted=PongColour::Plain;unsure=false;
+        Colour::ready.set(tints);Colour::mixer.set(mixers);Colour::left.set(left);Colour::on.set(0);
+        IOLog("pong-dpu: colour matrix ready=%u mixers=%x left=%x\n",unsigned(tints),mixers,left);
+    }
+    // Shadow words: they take effect together with the frame whose flush names them.
+    bool paint(bool plain) {
+        flushing=Flush[index];
+        if(!tints)return true;
+        const PongColour::Matrix want=plain?PongColour::Plain:Colour::wanted();
+        if(!unsure && want==painted)return true;
+        unsure=true;
+        const bool on=!(want==PongColour::Plain);
+        for(unsigned i=0;on && i<12;i++)if(!tint(PongColour::Add+4*i,i<3?want.add[i]:want.word[i-3]))return false;
+        if(!tint(0,on))return false;
+        if(!mdss.put(0x1000+Ctl+PongColour::FlushPart,PongColour::PartPcc))
+            return miss(Write,mdp(Ctl+PongColour::FlushPart),PongColour::PartPcc,0,Store);
+        painted=want;
+        flushing|=PongColour::FlushDspp;
+        return true;
+    }
+    bool tint(unsigned off,unsigned v) {
+        off+=PongColour::Pcc;
+        return dspp.put(off,v) || miss(Write,dspp.pa+off,v,0,Store);
+    }
+    // After the frame: the block's words, read once for each change.
+    void painting() {
+        if(flushing==Flush[index])return;
+        const bool on=!(painted==PongColour::Plain);
+        bool ok=dspp.is(PongColour::Pcc,on);
+        for(unsigned i=0;on && i<12;i++)ok=dspp.is(PongColour::Pcc+PongColour::Add+4*i,i<3?painted.add[i]:painted.word[i-3]) && ok;
+        if(!ok)Colour::bad.add();
+        unsure=false;Colour::on.set(on);Colour::changes.add();
+    }
     bool survey(unsigned pitch) {
         if(!gcc.open(0x134000,0x4000) || !cc.open(0xaf08000,0x4000) ||
            !mdss.open(0xae00000,0x3c000) || !dsi.open(0xae94000,0x4000) ||
@@ -941,6 +1057,7 @@ struct Driver {
         if((rev!=Cape && rev!=Waipio) || (rev==Cape && active!=0x10000) ||
            flush || mask!=2 || !same(Ctl+0xec,0) ||
            !same(Ctl+0xf0,0))reject(Path);
+        colours();
         index=4;
         for(unsigned i=0;i<8;i++) {
             unsigned p=i<4?Vig[i]:0x24000+(i-4)*0x2000;
@@ -1083,7 +1200,7 @@ struct Driver {
         stats.flush.set(flush);stats.irq.set(irq);stats.rdLine.set(rdptr&65535);stats.wrLine.set(wr&65535);
         stats.dsiStatus.set(status);stats.startBit.set(start&1);
         if(status>>31)return miss(DsiFault,dsi.pa+8,0,status,Fault);
-        if(flush&~Flush[index])return miss(Foreign,mdp(FlushReg),0,flush,Changed);
+        if(flush&~(Flush[index]|flushing))return miss(Foreign,mdp(FlushReg),0,flush,Changed);
         return true;
     }
     unsigned mdp(unsigned off) const {return mdss.pa+0x1000+off;}
@@ -1222,7 +1339,7 @@ struct Driver {
             if(!manual)return miss(Auto,mdp(AutoReg),1,stats.liveAuto.get());
         }
         __asm__ volatile("dsb sy" ::: "memory");
-        if(!mdss.put(0x1000+FlushReg,Flush[index]))return miss(Write,mdp(FlushReg),Flush[index],0,Store);
+        if(!mdss.put(0x1000+FlushReg,flushing))return miss(Write,mdp(FlushReg),flushing,0,Store);
         if(!cape())return boundary();
         __asm__ volatile("dsb sy" ::: "memory");
         outstanding=true;
@@ -1319,7 +1436,8 @@ struct Driver {
         if(other && (!word(0x30,l.fmt) || !word(0x34,l.unpack) || !word(0x38,l.op) || !word(0x24,l.row) || !word(0x28,l.metaRow) ||
                      !word(0x44,l.ubwc) || !word(0x48,l.fetch) || !word(0x138,1u<<31)))return false;
         if((other || l.meta) && !word(0x1c,l.meta))return false;
-        if(!word(0x14,l.addr) || !submit() || !verifyLatch(l))return false;
+        if(!paint(!small) || !word(0x14,l.addr) || !submit() || !verifyLatch(l))return false;
+        painting();
         latched=l;imaged=larger;
         if(layout && larger)compare(l);
         if(!undo && !healthy())return false;

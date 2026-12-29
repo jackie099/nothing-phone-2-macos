@@ -93,7 +93,8 @@ static unsigned timestampRate;
 static std::map<uint64_t,uint64_t> r;
 static std::vector<unsigned> writes;
 static constexpr unsigned AutoPort=M+Intf+0x2b4,TePort=M+Intf+0x288,GoPort=M+Ctl+0x1c,
- FlushPort=M+Ctl+0x18,PP=M+0x14,Ack=M+0x18;
+ FlushPort=M+Ctl+0x18,PP=M+0x14,Ack=M+0x18,Pcc=0xae56700,DsppPort=M+Ctl+0x13c,DsppBit=1u<<29;
+static struct {bool on;unsigned add[3],word[9];} shownColour; // what the panel gets, taken over with a frame like the address
 static bool xfer,lostPP,oldPP,missPulse,stickyStart;
 static unsigned until;
 static bool (*fifo)(uintptr_t,unsigned);
@@ -134,6 +135,12 @@ static void setTime(uint64_t t){
     if(activeAddress==Gop || activeAddress==Alias)
        assert(activeWidth==Full && activePitch==4320);
     else assert(((activeWidth==SizeOf && activePitch==FrameRow) || (largeSize && activeWidth==largeSize && activePitch==largeRow)) && r[C]==(ignoreHint?0x27:Enable));
+    if(r[FlushPort]&DsppBit) {
+        assert(r[DsppPort]==0x10);r[DsppPort]=0;
+        shownColour.on=r[Pcc]&1;
+        for(unsigned i=0;i<9;i++)shownColour.word[i]=unsigned(r[Pcc+0x10+4*i]);
+        for(unsigned i=0;i<3;i++)shownColour.add[i]=unsigned(r[Pcc+4+4*i]);
+    }
     r[FlushPort]=0;
  }
  if(cape && automatic && frame!=prev)r[PP]|=0x100;
@@ -165,19 +172,20 @@ int pong_touch_st32(uintptr_t a,unsigned v){
  if(fifo && a>=D && a<D+0x1000)return fifo(a,v)?0:1;
  assert(!quietNow());
  assert((a>=P && a<P+0x1000 && pipeWord(a-P)) || (a>=C && a<C+4096 && bankWord(a-C)) ||
-        (a==FlushPort && v==1) || (a==Ack && v==0x100) || (a==GoPort && v==1) ||
+        (a==FlushPort && (v==1 || v==(1|DsppBit))) || (a==DsppPort && v==0x10) ||
+        (a==Pcc && v<2) || (a>=Pcc+0x10 && a<Pcc+0x34 && !(v>>18)) || (a>Pcc && a<Pcc+0x10 && !(v>>16)) || (a==Ack && v==0x100) || (a==GoPort && v==1) ||
         (a==AutoPort && (v==0x80000001 || v==1)) || (a==TePort && (v==0x180042 || v==0x80042)));
  if(a<C)assert(!inDcs);
  writes.push_back(unsigned(a));if(a==stall){stall=0;return 1;}
  if(a==Ack) {if(!oldPP)r[PP]&=~v;return 0;}
  if(r[M-4096]==Cape){
-   if(a==GoPort)assert(r[FlushPort]==1 && !xfer && r[AutoPort]==1 && r[TePort]==0x180042 && !(r[PP]&0x100));
+   if(a==GoPort)assert((r[FlushPort]&~uint64_t(DsppBit))==1 && !xfer && r[AutoPort]==1 && r[TePort]==0x180042 && !(r[PP]&0x100));
    if(a==AutoPort && v==1)assert(r[TePort]==0x80042);
    if(a==AutoPort && v!=1)assert(activeAddress==Gop && !xfer && !r[GoPort] && !r[FlushPort]);
-   if(a>=P && a<P+4096)assert(r[AutoPort]==1 && !xfer && !r[GoPort]);
+   if((a>=P && a<P+4096) || (a>=Pcc && a<Pcc+0x90) || a==DsppPort)assert(r[AutoPort]==1 && !xfer && !r[GoPort]);
  }
  if(a==C && !(v&1))assert(activeAddress==Gop);
- if(a>=P && a<P+4096)assert(!r[M+Ctl+0x18]);
+ if((a>=P && a<P+4096) || (a>=Pcc && a<Pcc+0x90) || a==DsppPort)assert(!r[M+Ctl+0x18]);
  if(a==C && ignoreHint)v&=~0x1000u;
  if(a==inject){inject=0;corrupt=unsigned(a);}
  if(a==abortAfterStore){abortAfterStore=0;abortOnce=unsigned(a);}
@@ -223,7 +231,7 @@ struct IOMemoryMap:OSObject{
 static IOMemoryMap boot;
 using IOByteCount=uint64_t;using IOOptionBits=unsigned;
 enum{kIOMapAnywhere,kIOMapInhibitCache,kIODirectionInOut,kIOMemoryPhysicallyContiguous,kIOMemoryMapperNone,
- kIOReturnSuccess=0,kIOMapReadOnly,kIOMapDefaultCache,kernel_task};
+ kIOReturnSuccess=0,kIOReturnUnsupported=0x2c7,kIOReturnNoMemory=0x2bd,kIOMapReadOnly,kIOMapDefaultCache,kernel_task};
 struct IOMemoryDescriptor:OSObject{
  IOMemoryMap view;
  unsigned wired=0;uint64_t pa=0x808000000;
@@ -390,6 +398,7 @@ static void reset(bool cmd=true,unsigned rate=60) {
  r[S]=0x210406;r[S+0x20]=0x4c017e71;r[S+0x24]=0x6000004b;r[S+0x28]=0x5111;
  r[S+0x800]=0x80000000;r[S+0xc00]=73;r[S+0x9c0]=0x800000e0;r[S+0xdc0]=74;
  r[S+0x80c]=0x84022800;r[S+0xc0c]=3;r[S+0x100c]=0x10000;r[S+0x180c]=1;r[C]=0xe0;
+ r[M+Ctl]=0x1000000;shownColour={}; // mixer 0 has a picture, the others none
  setTime(0);
 }
 #include "survey.inc"

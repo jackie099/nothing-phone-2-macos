@@ -594,7 +594,7 @@
      // No gamma or color-matrix hardware: the scanout is the surface as given. By default (legacy-hw-color=1),
      // accept gamma and color-matrix calls with kIOReturnSuccess (as Apple's virtual-machine display does):
      // returning kIOReturnUnsupported causes macOS WindowServer to log "IOMFB was not able to set accessibility
-@@ -2640,10 +2774,19 @@
+@@ -2640,10 +2774,22 @@
          }
          return cached!=0;
      }
@@ -604,14 +604,17 @@
 +        PongVsync::counts.gamma.add();
 +        return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;
 +    }
++    // Night Shift, the colour filters and Invert colours: the matrix of the display controller (PongColour.h).
++    IOReturn setMatrix(uint32_t place,const uint64_t (*matrix)[3][3]) override {return PongDpu::pong_dpu_matrix(place,matrix);}
 +    IOReturn setColorRemapMode(uint32_t mode) override {
 +        PongVsync::counts.remap.add();
-+        colorRemapMode=mode;return kIOReturnSuccess;
++        colorRemapMode=mode;return PongDpu::pong_dpu_remap(mode);
 +    }
      IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}
 -    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
-+    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {
++    IOReturn swapSetColorMatrix(void *matrix,uint32_t function,uint32_t) override {
 +        PongVsync::counts.matrix.add();
++        if(function==2)return PongDpu::pong_dpu_filter(matrix);
 +        return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;
 +    }
  #endif
