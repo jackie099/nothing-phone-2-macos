@@ -123,8 +123,8 @@ static inline bool pong_cpu_moving(struct pong_cpu_screen *s,uint64_t us,uint32_
 /* Permille of the window that a core did not idle. An idle time that ran backwards or outran the window counts as work or as
  * none, never as a huge number. */
 static inline unsigned pong_cpu_busy(uint64_t window,uint64_t idle_before,uint64_t idle_now) {
-    if(!window || idle_now<idle_before)return 1000;
-    const uint64_t idle=idle_now-idle_before;
-    return idle>=window?0:(unsigned)((window-idle)*1000/window);
+    const int64_t idle=(int64_t)(idle_now-idle_before);
+    if(!window || idle<0)return 1000;
+    return (uint64_t)idle>=window?0:(unsigned)((window-(uint64_t)idle)*1000/window);
 }
 #endif

@@ -149,6 +149,7 @@ static void screen(void) {
 static void busy(void) {
     assert(pong_cpu_busy(1000,500,1500)==0 && pong_cpu_busy(1000,500,500)==1000 && pong_cpu_busy(1000,500,750)==750);
     assert(pong_cpu_busy(1000,500,499)==1000 && pong_cpu_busy(1000,500,9999)==0 && pong_cpu_busy(0,1,1)==1000);
+    assert(pong_cpu_busy(1000,100,(uint64_t)-300)==1000 && pong_cpu_busy(1000,(uint64_t)-300,200)==500);  // more waiting for the flash than idle time
     assert(pong_cpu_busy(24000000ull*3600*24*30,0,24000000ull*3600*24*15)==500);  // a month of sleep does not overflow
 }
 int main(void) {

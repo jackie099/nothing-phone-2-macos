@@ -4,7 +4,7 @@
 //   fuzz query           every form of a query request, and each fault at each place of a reading or a switch, in short
 //   fuzz query I N       part I of N of the same faults with every state of the flags and more kinds of chip (ALL=1 ./run.sh)
 //   fuzz run N SEED      N random requests with random faults, everything compared with a reference disk
-//   fuzz turn            who gets the flash next (PongTurn.h)
+//   fuzz turn            who gets the flash next (PongTurn.h) and which commands (PongSlots.h)
 //   fuzz threads SECS    several clients at once (build with -fsanitize=thread)
 #include <algorithm>
 #include <array>
@@ -41,16 +41,19 @@ static_assert(pmos::dataFirst==DATA_FIRST && pmos::dataEnd==DATA_END && pmos::fi
 using IOReturn=int;
 enum { kIOReturnSuccess,kIOReturnNotReady,kIOReturnBadArgument,kIOReturnBusy,kIOReturnIOError,kIOReturnTimeout,kIOReturnError,
        kMicrosecondScale,kIODirectionIn,kIODirectionOut };
-struct IOLock { std::mutex m; std::atomic<bool> held{false}; };
+struct Thread;
+static Thread *current_thread();
+struct IOLock { std::mutex m; std::atomic<bool> held{false}; std::atomic<Thread *> by{nullptr}; };
 static IOLock gate;
-static void IOLockLock(IOLock *l) { l->m.lock(); l->held=true; }
-static void IOLockUnlock(IOLock *l) { l->held=false; l->m.unlock(); }
+static void IOLockLock(IOLock *l) { l->m.lock(); l->held=true; l->by=current_thread(); }
+static void IOLockUnlock(IOLock *l) { l->held=false; l->by=nullptr; l->m.unlock(); }
 static IOLock *IOLockAlloc() { return new IOLock; }
 static IOLock *IOLockGetMachLock(IOLock *l) { return l; }
 // ---- sleeping on an event, with the thread that the sleepers lend their priority to
-struct Thread { std::condition_variable_any wake; const void *event=nullptr; int refs=0; };
+struct Thread { std::condition_variable_any wake; const void *event=nullptr; int refs=0; uint64_t until=0; };
 using thread_t=Thread *;
-enum { LCK_SLEEP_DEFAULT,LCK_WAKE_DEFAULT,THREAD_UNINT,THREAD_AWAKENED };
+enum { LCK_SLEEP_DEFAULT,LCK_WAKE_DEFAULT,THREAD_UNINT,THREAD_AWAKENED,THREAD_TIMED_OUT,THREAD_WAITING,THREAD_CONTINUE_NULL };
+using event_t=const void *;
 static thread_t current_thread() { static thread_local Thread self; return &self; }
 static std::mutex bed; static std::vector<thread_t> sleepers; static std::map<const void *,thread_t> lent;
 static void lck_mtx_sleep_with_inheritor(IOLock *l,int,const void *event,thread_t to,int,uint64_t) {
@@ -71,8 +74,25 @@ static void wakeup_one_with_inheritor(const void *event,int,int,thread_t *woken)
   }
 }
 static void change_sleep_inheritor(const void *event,thread_t to) { std::lock_guard<std::mutex> b(bed); lent[event]=to; }
+static void wakeAll(const void *event) {
+  std::lock_guard<std::mutex> b(bed);
+  for (size_t i=0;i<sleepers.size();) if (sleepers[i]->event==event) {
+    sleepers[i]->event=nullptr; sleepers[i]->wake.notify_all(); sleepers.erase(sleepers.begin()+i);
+  } else ++i;
+}
+static void wakeup_all_with_inheritor(const void *event,int) { wakeAll(event); }
+static void IOLockSleep(IOLock *l,const void *event,int) {
+  std::unique_lock<std::mutex> b(bed);
+  const thread_t me=current_thread();
+  me->event=event; sleepers.push_back(me);
+  IOLockUnlock(l);
+  while (me->event) me->wake.wait(b);
+  b.unlock();
+  IOLockLock(l);
+}
+static void IOLockWakeup(IOLock *l,const void *event,bool) { if (l->by!=current_thread()) abort(); wakeAll(event); }
 static void thread_deallocate(thread_t t) { std::lock_guard<std::mutex> b(bed); if (--t->refs<0) abort(); }
-#include "PongTurn.h"
+#include "PongSlots.h"
 static bool quiet=true;
 static void IOLog(const char *f,...) { if (!quiet) { va_list a; va_start(a,f); vprintf(f,a); va_end(a); } }
 static void *IOMallocZero(size_t n) { return calloc(1,n); }
@@ -80,14 +100,43 @@ static void IOFree(void *p,size_t) { free(p); }
 static const char *PE_boot_args() { return "pong-data-ufs=1 pong-ufs-depth=32 debug=0"; }
 extern "C" { volatile int native_owner_root_accepted=1; }
 static std::atomic<uint64_t> ticks;
-static unsigned hurry=1; // speeds the clock up while a command hangs
+static std::atomic<unsigned> hurry{1}; // speeds the clock up while a command hangs
 static bool frozen;      // a clock that stands still, for the bound on the number of polls
 static uint64_t mach_absolute_time() { return frozen ? ticks.load() : ++ticks; }
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n) { *n=t*52; }
-static uint64_t allowed;
+static void nanoseconds_to_absolutetime(uint64_t n,uint64_t *t) { *t=n/52; }
+static thread_local uint64_t allowed;
 static void clock_interval_to_deadline(unsigned n,unsigned,uint64_t *d) { allowed=n; *d=ticks+uint64_t(n)*19; }
 static void IODelay(unsigned n) { if (!frozen) ticks+=uint64_t(n)*19*hurry; }
 struct Denied { const char *where; };
+// ---- sleeping until the interrupt. The sleeper itself lets the controller go on, and time pass.
+static std::recursive_mutex wire; // the controller and the device: one access at a time
+static unsigned slow; // testThreads: how often it does nothing, so that others can come with their requests
+static void device();
+enum { NSEC_PER_USEC=1000 };
+static void assert_wait_timeout(event_t event,int,unsigned n,unsigned scale) {
+  std::lock_guard<std::mutex> b(bed);
+  const thread_t me=current_thread();
+  if (me->event) abort();
+  me->event=event; me->until=ticks+uint64_t(n)*scale/52; sleepers.push_back(me);
+}
+static void leaveBed(thread_t me) { me->event=nullptr; sleepers.erase(std::remove(sleepers.begin(),sleepers.end(),me),sleepers.end()); }
+static void clear_wait(thread_t t,int) { std::lock_guard<std::mutex> b(bed); leaveBed(t); }
+static void thread_wakeup(event_t event) { wakeAll(event); }
+extern "C" { uint64_t pong_disk_wait[8]; }
+static thread_local int cpuNow=0;
+extern "C" int cpu_number() { return cpuNow; }
+static int thread_block(int) {
+  const thread_t me=current_thread();
+  for (;;) {
+    { std::lock_guard<std::recursive_mutex> l(wire); device(); }
+    IODelay(20);
+    if (slow) std::this_thread::yield();
+    std::lock_guard<std::mutex> b(bed);
+    if (!me->event) return THREAD_AWAKENED;
+    if (frozen || ticks>=me->until) { leaveBed(me); return THREAD_TIMED_OUT; }
+  }
+}
 // ---- the memory service (PongMemVote.c). It only notes the call. Every doorbell needs one in the same request, from the same thread.
 static thread_local bool voted, comparing; // comparing: the read comparison (boot, sysctl) and calls below the request, which do not ask
 static std::atomic<uint64_t> votes, unasked;
@@ -103,18 +152,35 @@ struct UfsHost {
   uintptr_t hc=1, smmu=2, cb=3;
   uint8_t *virt=view;
   uint64_t phys=0x084ffff000ULL, blocks=pmos::capacity;
-  PongTurn turn;
-  bool ready=true, poisoned=false;
+  PongSlots slots;
+  PongFlag ready{true}, poisoned;
   uint64_t writeLba=0;
 };
 static UfsHost gHost;
 static UfsRootDiagnostics gRootDiagnostic;
 static constexpr uint32_t kSmmuFsrFault=0xc00001feU;
+static uint32_t doorbell, status, listLow, listHigh, foreign, enabled;
+#define UNSEEN __attribute__((no_sanitize("thread"))) // looks at the owners without the lock: its own entries cannot change meanwhile
+UNSEEN static bool mine(unsigned pair) { // the caller has this pair of commands, or everything
+  const PongSlots &s=gHost.slots;
+  return s.owner[pair]==current_thread() || s.solo.holder==current_thread();
+}
+static thread_local bool inInterrupt;
+UNSEEN static bool allowedHere() { // registers: whoever has commands, or the statistics with their lock
+  if (inInterrupt || gHost.slots.lock->by==current_thread() || gHost.slots.solo.holder==current_thread()) return true;
+  for (thread_t t : gHost.slots.owner) if (t==current_thread()) return true;
+  return false;
+}
 static bool dirty(size_t line) { return memcmp(view+line,clean+line,64); }
 static int corrupt=-1, corruptSkip; static uint8_t corruptMask; // flips one byte of the descriptors between the two validations, after so many cleans
 static void cacheCivac(const void *p,size_t n) {
   size_t at=(const uint8_t *)p-view, end=at+n;
   REQUIRE(end<=kDmaBytes);
+  if (at<1024) { // the list: no command in these lines may be on its way, and none belongs to anybody else
+    std::lock_guard<std::recursive_mutex> l(wire);
+    REQUIRE(end<=1024 || !doorbell);
+    for (size_t k=at/64;k*64<end && k<PongSlots::Pairs;++k) REQUIRE(!(doorbell>>2*k&3) && mine(unsigned(k)));
+  }
   if (corrupt>=0 && !corruptSkip--) { view[corrupt]^=corruptMask; corrupt=-1; corruptSkip=0; }
   for (at&=~size_t(63);at<end;at+=64) {
     if (dirty(at)) memcpy(dram+at,view+at,64);
@@ -152,9 +218,8 @@ static Disk medium, model;
 struct Command { uint8_t slot,tag; bool out, single; uint64_t lba; uint32_t blocks; std::vector<std::pair<uint32_t,uint32_t>> parts; uint64_t due;
                  bool query=false; uint8_t opcode=0, idn=0; };
 static std::vector<Command> pending;
-static uint32_t doorbell, status, listLow, listHigh, foreign;
 static uint32_t gfsr, fsr;
-static std::atomic<uint64_t> bells, commands, writesSeen, sectorsWritten; static unsigned mostAtOnce, mostBlocks;
+static std::atomic<uint64_t> beside, bells, commands, writesSeen, sectorsWritten; static unsigned mostAtOnce, mostBlocks;
 static std::mt19937_64 rng;
 static uint64_t pick(uint64_t n) { return rng()%n; }
 enum Fault { None,Ocs,Status,Type,Tag,Lun,Flags,Sense,Ehs,Residual,Reply,Hang,Lost,FatalEarly,FatalLate,Smmu,Context,Foreign,Torn,Slow,ShortCopy,FaultCount,
@@ -231,6 +296,7 @@ static void answerQuery(const Command &c,Fault f) {
   if (f!=Lost) memcpy(w+8,&ocs,4);
 }
 
+static int garble=-1; // testCompare: this command of a batch brings a wrong byte
 static void execute(const Command &c,bool torn) {
   uint32_t n=0;
   for (auto [at,len] : c.parts) for (uint32_t k=0;k<len;k+=4096,++n) {
@@ -248,6 +314,7 @@ static void execute(const Command &c,bool torn) {
     }
   }
   REQUIRE(n==c.blocks);
+  if (!c.out && !c.single && c.slot==garble) dram[c.parts[0].first+pick(c.blocks*4096)]^=1<<pick(8);
 }
 static void answer(const Command &c,Fault f) {
   uint8_t *w=dram+32*c.slot, *r=dram+((uint64_t(rd32(w+20))<<32|rd32(w+16))-gHost.phys+kRspOffset);
@@ -276,9 +343,10 @@ static void answer(const Command &c,Fault f) {
 static bool applies(const Command &c) {
   if (c.query) return fault>=QRefused || fault==Ocs || fault==Type || fault==Tag || fault==Lun || fault==Ehs || (fault>=Hang && fault<=Foreign) || fault==Slow;
   if (fault>=QRefused) return false;
+  if (fault==Foreign) return false; // testStray
   if (!c.single) return true;
   switch (fault) {
-  case Smmu: case Context: case Foreign: return false;
+  case Smmu: case Context: return false;
   case Flags: case Sense: case Torn: return c.out;
   default: return true;
   }
@@ -309,18 +377,33 @@ static void finish(size_t k) {
   doorbell&=~(1U<<c.slot);
   status|=1;
 }
-static void device() {
-  if (pending.empty()) return;
+static bool noInterrupt; static std::atomic<uint64_t> interruptsSeen, missed;
+static void (*handler)(void *);
+static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*f)(void *),void *,uint32_t *,uint64_t *) {
+  REQUIRE(line==297 && !edge);
+  if (noInterrupt) return kIOReturnError;
+  handler=f;
+  return kIOReturnSuccess;
+}
+static void device() { // with `wire`
+  if (inInterrupt || (pending.empty() && !(status&enabled&1)) || (slow && pick(slow))) return;
   // Any order, any number at a time, sometimes nothing for a while.
   while (!pending.empty() && pick(3)) {
     size_t before=pending.size();
     finish(pick(before));
     if (pending.size()==before) break;
   }
+  if (!(status&1) || !(enabled&1)) return;
+  if (!pick(50)) { status&=~1U; ++missed; return; } // lost: the sleeper has to look by itself
+  if (!pick(4)) return;                             // late, it stays pending
+  inInterrupt=true; ++interruptsSeen;
+  handler(nullptr);
+  inInterrupt=false;
 }
 static uint32_t read32(uintptr_t base,unsigned reg) {
-  REQUIRE(gHost.turn.holder==current_thread());
-  ++ticks;
+  REQUIRE(allowedHere());
+  if (!frozen) ++ticks;
+  std::lock_guard<std::recursive_mutex> l(wire);
   if (base==2) { REQUIRE(reg==0x48); return gfsr; }
   if (base==3) { REQUIRE(reg==0x58); return fsr; }
   REQUIRE(base==1);
@@ -335,9 +418,10 @@ static uint32_t read32(uintptr_t base,unsigned reg) {
   REQUIRE(!"known register");
   return 0;
 }
+static unsigned countBits(uint32_t v) { return unsigned(__builtin_popcount(v)); }
 static void ringQuery() { // slot 0, the query's own table: exactly one of the 15 requests, nothing else in it, every byte
   static const uint8_t may[15][2]={{1,0},{1,2},{1,7},{3,0x1d},{3,0x1e},{3,0x1f},{5,0x0e},{5,0x0f},{5,0x10},{6,0x0e},{6,0x0f},{6,0x10},{7,0x0e},{7,0x0f},{7,0x10}};
-  const uint32_t *w=reinterpret_cast<const uint32_t *>(dram), want[8]={0x10000000,0,15,0,uint32_t(gHost.phys+6144),uint32_t((gHost.phys+6144)>>32),128|128<<16,256<<16};
+  const uint32_t *w=reinterpret_cast<const uint32_t *>(dram), want[8]={0x11000000,0,15,0,uint32_t(gHost.phys+6144),uint32_t((gHost.phys+6144)>>32),128|128<<16,256<<16};
   REQUIRE(!memcmp(w,want,32) && !memcmp(view,dram,32));
   const uint8_t *u=dram+6144;
   REQUIRE(!memcmp(view+6144,u,1024));
@@ -349,7 +433,7 @@ static void ringQuery() { // slot 0, the query's own table: exactly one of the 1
   REQUIRE(fast>0); // a query's frames cross the same link
   request[5]=q[0]>5 ? 0x81 : 1; request[12]=q[0]; request[13]=q[1]; request[19]=q[0]==1 ? 255 : 0;
   REQUIRE(!memcmp(u,request,32) && pmos::zeros(u+32,992));
-  REQUIRE(allowed==4500000 && status==0);
+  REQUIRE(allowed==4500000 && !(status&~1U) && gHost.slots.solo.holder==current_thread());
   Command c{0,1,false,false,0,0,{},ticks+allowed*19};
   c.query=true; c.opcode=q[0]; c.idn=q[1];
   pending.push_back(c);
@@ -361,24 +445,26 @@ static void ringQuery() { // slot 0, the query's own table: exactly one of the 1
   doorbell=1;
 }
 static void ring(uint32_t bits) {
-  REQUIRE(bits && !doorbell && pending.empty());
-  if (bits==1 && rd32(dram+16)==uint32_t(gHost.phys+6144)) { ringQuery(); return; }
+  REQUIRE(bits && !(doorbell&bits));
+  if (bits==1 && rd32(dram+16)==uint32_t(gHost.phys+6144)) { REQUIRE(!doorbell && pending.empty()); ringQuery(); return; }
+  const size_t others=pending.size();
   REQUIRE(fast>0 || comparing); // the memory is still held fast
   unasked+=!voted;
   ++bells;
-  unsigned n=0;
   for (unsigned slot=0;slot<32;++slot) if (bits>>slot&1) {
-    ++n;
     const uint8_t *w=dram+32*slot;
+    REQUIRE(mine(slot/2));
     REQUIRE(!memcmp(view+32*slot,w,32)); // cleaned
     const uint64_t table=(uint64_t(rd32(w+20))<<32|rd32(w+16))-gHost.phys;
     REQUIRE(table==kUcdOffset || table==kTables+slot*kTableStride);
     const uint32_t dd=rd32(w)>>25&3;
-    REQUIRE((rd32(w)&~(3U<<25))==0x10000000 && (dd==1 || dd==2) && !rd32(w+4) && rd32(w+8)==15 && !rd32(w+12));
+    const bool original=table==kUcdOffset; // alone, and without an interrupt
+    REQUIRE(!original || (bits==1 && !doorbell && gHost.slots.solo.holder==current_thread()));
+    REQUIRE((rd32(w)&~(3U<<25))==(original ? 0x10000000U : 0x11000000U) && (dd==1 || dd==2) && !rd32(w+4) && rd32(w+8)==15 && !rd32(w+12));
     REQUIRE((rd32(w+24)>>16)*4==kRspOffset && (rd32(w+24)&65535)*4==512 && (rd32(w+28)>>16)*4==kPrdtOffset);
     const uint8_t *u=dram+table;
     const unsigned entries=rd32(w+28)&65535;
-    REQUIRE(entries && entries<=4 && !memcmp(view+table,u,32) && !memcmp(view+table+kPrdtOffset,u+kPrdtOffset,16*entries));
+    REQUIRE(entries==1 && !memcmp(view+table,u,32) && !memcmp(view+table+kPrdtOffset,u+kPrdtOffset,16*entries));
     for (unsigned k=0;k<512;k+=64) REQUIRE(!dirty(table+kRspOffset+k)); // the CPU must not write a line back over the answer
     REQUIRE(u[0]==1 && !u[2] && (table==kUcdOffset ? !u[3] : u[3]==slot));
     Command c{uint8_t(slot),u[3],dd==1,table==kUcdOffset,beat(u+18),uint32_t(u[23])<<8|u[24],{},0};
@@ -398,31 +484,34 @@ static void ring(uint32_t bits) {
       const uint64_t at=(uint64_t(rd32(p+4))<<32|rd32(p))-gHost.phys;
       const uint32_t len=rd32(p+12)+1;
       REQUIRE(!rd32(p+8) && len<=262144 && !(len&4095) && !(at&4095));
-      const uint64_t lo=table==kUcdOffset ? kDataOffset : c.out ? kWritePayload : kPayload;
-      REQUIRE(at>=lo && at+len<=lo+(table==kUcdOffset ? kLegacyMax : kDataMax));
+      const uint64_t lo=original ? kDataOffset : c.out ? kWritePayload : kPayload+slot*65536ULL;
+      REQUIRE(at>=lo && at+len<=lo+(original ? kLegacyMax : c.out ? kDataMax : 65536U) && (c.out || at==lo));
       for (uint32_t k=0;k<len;k+=64) REQUIRE(!dirty(at+k));
       if (c.out) REQUIRE(!memcmp(view+at,dram+at,len));
       c.parts.push_back({uint32_t(at),len});
       total+=len;
     }
     REQUIRE(total==c.blocks*4096);
-    // Commands of one doorbell run in any order, so they must not touch the same sector or the same memory.
+    // Whatever is on its way ends in any order, so no two commands may touch the same memory, nor the same sector unless both read.
     for (auto &o : pending) {
-      REQUIRE(o.out==c.out && (o.lba+o.blocks<=c.lba || c.lba+c.blocks<=o.lba));
+      REQUIRE((!o.out && !c.out && size_t(&o-pending.data())<others) || o.lba+o.blocks<=c.lba || c.lba+c.blocks<=o.lba);
       for (auto &a : o.parts) for (auto &b : c.parts) REQUIRE(a.first+a.second<=b.first || b.first+b.second<=a.first);
     }
     pending.push_back(c);
     ++commands;
   }
-  REQUIRE(allowed>=1000000 && allowed<=n*1000000ULL);
-  for (auto &c : pending) c.due=ticks+allowed*19;
-  mostAtOnce=std::max(mostAtOnce,n);
+  REQUIRE(allowed==(bits==1 && rd32(dram+16)==uint32_t(gHost.phys+kUcdOffset) ? 1000000U : 5000000U));
+  for (size_t k=others;k<pending.size();++k) pending[k].due=ticks+allowed*19;
   hurry=fault==Hang || fault==Lost ? 2000 : 1;
-  doorbell=bits;
+  doorbell|=bits;
+  mostAtOnce=std::max(mostAtOnce,countBits(doorbell));
+  if (others) ++beside;
 }
 static void hostWrite(unsigned reg,uint32_t v) {
-  REQUIRE(gHost.turn.holder==current_thread());
+  REQUIRE(allowedHere());
+  std::lock_guard<std::recursive_mutex> l(wire);
   if (reg==0x20) { REQUIRE(v==1); status&=~v; return; }
+  if (reg==0x24) { REQUIRE(v==1 && handler && gHost.slots.solo.holder==current_thread()); enabled=v; return; }
   REQUIRE(reg==0x58);
   ring(v);
 }
@@ -440,7 +529,7 @@ struct IOMemoryDescriptor {
     return n;
   }
   uint64_t writeBytes(uint64_t at,const void *p,uint64_t n) {
-    REQUIRE((gate.held || gHost.turn.holder==current_thread()) && direction==kIODirectionIn && at+n<=bytes.size() && at+n>=at);
+    REQUIRE((gate.held || allowedHere()) && direction==kIODirectionIn && at+n<=bytes.size() && at+n>=at);
     memcpy(bytes.data()+at,p,n);
     return n;
   }
@@ -461,10 +550,13 @@ namespace {
 
 static PongDisk disk;
 static void boot() { // a fresh start on the medium as it is
-  static IOLock turns[2];
-  gHost=UfsHost{}; gHost.turn.lock=&turns[0];
+  static IOLock turns[3];
+  gHost=UfsHost{}; gHost.slots.lock=&turns[0]; gHost.slots.solo.lock=&turns[2];
+  for (IOLock &l : turns) if (l.held) IOLockUnlock(&l);
   pending.clear();
-  doorbell=foreign=gfsr=fsr=0; status=0; fault=None; faulted=false; hurry=1; frozen=false;
+  { std::lock_guard<std::mutex> b(bed); REQUIRE(sleepers.empty()); }
+  handler=nullptr; interruptOn=writing=false; asleep=0;
+  doorbell=foreign=gfsr=fsr=0; status=enabled=0; fault=None; faulted=false; hurry=1; frozen=false;
   listLow=uint32_t(gHost.phys); listHigh=uint32_t(gHost.phys>>32);
   memset(view,0,sizeof view); memset(dram,0,sizeof dram); memset(clean,0,sizeof clean);
   gRootDiagnostic=UfsRootDiagnostics{}; gRootDiagnostic.cap=0x1587031f; // the value read on the phone
@@ -476,8 +568,9 @@ static void boot() { // a fresh start on the medium as it is
   disk=PongDisk{}; disk.turn.lock=&turns[1];
   disk.scratch=(uint8_t *)IOMallocZero(4096);
   comparing=true;
-  REQUIRE(disk.select() && pong_ufs_depth()==32 && !pong_ufs_write());
+  REQUIRE(disk.select());
   comparing=false;
+  REQUIRE(garble>=0 ? !pong_ufs_depth() && !pong_ufs_write() && !interruptOn : pong_ufs_depth()==32 && pong_ufs_write()==8 && interruptOn==!noInterrupt);
 }
 static uint64_t io(IOMemoryDescriptor &b,uint64_t pos,unsigned priority=63) { // NativeRamBlock::pongReadWrite
   voted=false;
@@ -543,32 +636,34 @@ static void testGate() {
   }
   printf("PASS packet: %llu single changed bits refused, %llu requests with arbitrary address and count, accepted only inside\n",(unsigned long long)flips,(unsigned long long)noise);
   // The split: parts in order, none empty, no gap, no overlap, the end exactly the end of the run, payload places the same way.
-  for (uint32_t blocks=1;blocks<=256;++blocks) for (uint32_t slots=1;slots<=32 && slots<=blocks;++slots) {
-    const ReadExtent e={uint32_t(DATA_END-blocks),blocks,slots};
+  for (uint32_t blocks=1;blocks<=256;++blocks) for (uint32_t slots=1;slots<=8;++slots) for (uint32_t at=0;at+slots<=32;at+=2) for (bool out : {true,false}) {
+    if (blocks>slots*(out ? 32 : 16)) continue;
+    const ReadExtent e={uint32_t(DATA_END-blocks),blocks,out ? writeStep(blocks,slots) : 16,at};
+    REQUIRE(e.slots()>=1 && e.slots()<=slots && e.mask()==uint32_t(((1ULL<<e.slots())-1)<<at));
     uint32_t next=0;
-    for (unsigned i=0;i<slots;++i) {
-      REQUIRE(e.start(i)==next && e.size(i) && !(e.size(i)&4095) && writePayload(e,i)==gHost.phys+kWritePayload+next*4096ULL);
-      uint32_t sum=0;
-      for (unsigned j=0;j<e.entries(i);++j) { REQUIRE(e.chunk(i,j) && e.chunk(i,j)<=262144); sum+=e.chunk(i,j); }
-      REQUIRE(sum==e.size(i) && e.entries(i)<=4);
-      next+=e.size(i)/4096;
+    for (unsigned i=0;i<e.slots();++i) {
+      REQUIRE(e.start(i)==next && e.count(i) && e.count(i)<=(out ? 32U : 16U) && e.slot(i)==at+i);
+      REQUIRE(out ? writePayload(e,i)==gHost.phys+kWritePayload+next*4096ULL : e.payload(i)==gHost.phys+kPayload+(at+i)*65536ULL);
+      next+=e.count(i);
     }
     REQUIRE(next==blocks);
   }
-  puts("PASS split: all lengths 1..256 with 1..32 commands");
+  puts("PASS split: all lengths 1..256 with 1..8 commands at every place");
 }
 
 static void testDescriptors() {
   // A byte that changes in the descriptors after the first validation never reaches the doorbell.
   uint64_t caught=0;
   for (unsigned slots : {1U,2U,8U}) for (unsigned i=0;i<slots;++i) {
-    const ReadExtent e={uint32_t(DATA_FIRST),256,slots};
-    const unsigned n=64+16*e.entries(i);
+    boot();
+    const PongSlots::Grant g=gHost.slots.take((slots+1)/2,0); gHost.slots.give(g,0); // the same commands as the request below will get
+    const ReadExtent e={uint32_t(DATA_FIRST),slots*32,writeStep(slots*32,slots),2*g.first};
+    const unsigned n=64+16;
     for (unsigned j=0;j<n;++j) for (unsigned bit=0;bit<8;++bit) {
       boot();
       REQUIRE(!pong_ufs_write_select(slots));
       const uint64_t before=bells;
-      corrupt=j<32 ? 32*i+j : j<64 ? e.table(i)+j-32 : e.table(i)+kPrdtOffset+j-64;
+      corrupt=j<32 ? e.entry(i)+j : j<64 ? e.table(i)+j-32 : e.table(i)+kPrdtOffset+j-64;
       corruptMask=1<<bit;
       IOMemoryDescriptor b; b.bytes.resize(1<<20);
       bool denied=false;
@@ -598,7 +693,7 @@ static int switchBooster(int next) {
   return rc;
 }
 static bool has(const std::string &text,const char *part) { return text.find(part)!=std::string::npos; }
-static void unlockAfterDenial() { gHost.turn.holder=nullptr; mayAsk=maySwitch=flagSwitching=false; corrupt=-1; corruptSkip=0; }
+static void unlockAfterDenial() { gHost.slots.solo.holder=nullptr; gHost.slots.draining=false; gHost.slots.whole=nullptr; mayAsk=maySwitch=flagSwitching=false; corrupt=-1; corruptSkip=0; }
 
 // Chips of different kinds, with what the switch has to answer when nothing goes wrong. By hand, not computed.
 static constexpr unsigned KINDS=15;
@@ -640,9 +735,9 @@ static void diskStopped() { // and stays stopped, whatever is asked
   std::vector<uint8_t> page(4096);
   REQUIRE(rootRead(SDA14_FIRST,1,page.data()) && bells==before);
   fault=None; faulted=false;
-  gHost.turn.take();
-  while (!pending.empty()) finish(0); // much later, into its own table
-  gHost.turn.give();
+  gHost.slots.takeAll();
+  { std::lock_guard<std::recursive_mutex> l(wire); while (!pending.empty()) finish(0); } // much later, into its own table
+  gHost.slots.giveAll();
 }
 static bool stops(Fault f) { return (f<FaultCount && f!=Slow) || f>=QCode; }
 
@@ -686,7 +781,7 @@ static void testQuery() {
   medium.reset(); model.reset();
   for (auto &m : may) if (m[0]>5) {
     boot(); goodChip();
-    gHost.turn.take();
+    gHost.slots.takeAll();
     bool denied=false; QueryAnswer a;
     const uint64_t before=bells;
     try { sendQuery({m[0],m[1]},a); } catch (const Denied &) { denied=true; }
@@ -694,14 +789,14 @@ static void testQuery() {
     unlockAfterDenial();
   }
   boot(); goodChip();
-  gHost.turn.take();
+  gHost.slots.takeAll();
   for (unsigned op=0;op<256;++op) for (unsigned idn=0;idn<256;++idn) if (!listed(op,idn)) {
     QueryAnswer a; const uint64_t before=bells;
     flagSwitching=true;
     REQUIRE(sendQuery({uint8_t(op),uint8_t(idn)},a)==kIOReturnNotReady && a.code==kQueryNotAsked && bells==before);
     flagSwitching=false;
   }
-  gHost.turn.give();
+  gHost.slots.giveAll();
   // One changed bit in the request or in the list entry between the two checks, for every request of a switch on and a switch off.
   uint64_t caught=0;
   for (int next : {1,0}) for (unsigned nth=0;nth<(next ? 17U : 15U);++nth) for (unsigned at=0;at<64;++at) for (unsigned bit=0;bit<8;++bit) {
@@ -957,10 +1052,10 @@ static void testRandom(uint64_t count,uint64_t seed) {
     REQUIRE(bells==before && votes==silent && !memcmp(kept,view,kDmaBytes));
     // The controller may finish them much later. They still write their own data to their own sectors.
     fault=None; faulted=false;
-    gHost.turn.take();
+    gHost.slots.takeAll();
     late+=pending.size();
-    while (!pending.empty()) finish(pick(pending.size()));
-    gHost.turn.give();
+    { std::lock_guard<std::recursive_mutex> l(wire); while (!pending.empty()) finish(pick(pending.size())); }
+    gHost.slots.giveAll();
     settle(false);
     const unsigned w=pong_ufs_write(); (void)w;
     boot();
@@ -1015,15 +1110,84 @@ static void testBounds() {
   boot(); gRootDiagnostic.cap=3; REQUIRE(pong_ufs_write_select(8)==EIO && !pong_ufs_write_select(4));
   boot(); REQUIRE(!pong_ufs_write_select(8)); native_owner_root_accepted=0; IOMemoryDescriptor d; d.bytes.resize(8192); const uint64_t before=bells;
   REQUIRE(!io(d,0) && bells==before); native_owner_root_accepted=1;
-  puts("PASS switch: off by default, refused without health, root trust, survey, slots or read depth");
+  puts("PASS switch: on after the read comparison, refused without health, root trust, survey, slots or read depth");
 }
 
-static void testThreads(unsigned seconds) {
+// A bit in the doorbell that belongs to nobody: whoever gets that command finds it before anything is sent, and the host stops. Requests with
+// other commands go on, because a bit there is what a request of somebody else looks like.
+static void testStray() {
+  for (unsigned slot=0;slot<32;++slot) for (bool out : {false,true}) {
+    medium.reset(); model.reset(); boot();
+    REQUIRE(!pong_ufs_write_select(8));
+    foreign=1U<<slot;
+    const PongSlots::Grant g=gHost.slots.take(4,0); gHost.slots.give(g,0);
+    IOMemoryDescriptor b; b.bytes.resize(8*65536); b.direction=out ? kIODirectionOut : kIODirectionIn;
+    const uint64_t before=bells;
+    const bool hit=g.mask()>>slot&1;
+    REQUIRE((io(b,0)==b.bytes.size())==!hit && gHost.poisoned==hit && bells==before+!hit);
+    REQUIRE(pong_ufs_wb_set(1)==EIO && gHost.poisoned && bells==before+!hit); // needs everything
+  }
+  puts("PASS stray: a command that is still out stops whoever would use it, before the doorbell");
+}
+// One wrong byte from any of the 32 commands in the comparison at the start: no batches at all, and the disk works as it did before them.
+static void testCompare() {
+  medium.reset(); model.reset();
+  for (garble=0;garble<32;++garble) {
+    boot();
+    REQUIRE(ioTime.errors==1 && pong_ufs_write_select(1)==EIO);
+    const uint64_t before=beside, slept=waitTime.sleeps;
+    for (unsigned k=0;k<5;++k) diskWorks();
+    REQUIRE(beside==before && waitTime.sleeps==slept && !pong_ufs_depth());
+  }
+  for (garble=0;garble<8;++garble) { // the same later, when the depth is changed
+    const int bad=garble; garble=-1; boot(); garble=bad;
+    comparing=true; REQUIRE(pong_ufs_select(8)==EIO); comparing=false;
+    REQUIRE(!pong_ufs_depth() && !pong_ufs_write() && ioTime.errors==1);
+    const uint64_t before=commands-bells;
+    for (unsigned k=0;k<5;++k) diskWorks();
+    REQUIRE(commands-bells==before); // one command for each doorbell
+  }
+  garble=-1;
+  puts("PASS comparison: a wrong byte from any command, at the start or later, leaves the one-command path, which works");
+}
+// Interrupts that come late, never, or cannot be had at all: slower, but the same answers.
+static void testInterrupts() {
+  for (bool none : {false,true}) for (unsigned spin : {0U,20U,1000U}) {
+    noInterrupt=none; medium.reset(); model.reset(); boot();
+    REQUIRE(!pong_ufs_spin_select(spin) && pong_ufs_spin()==spin && pong_ufs_spin_select(1001)==EINVAL);
+    const uint64_t slept=waitTime.sleeps, seen=interruptsSeen, late=waitTime.late, lost=missed;
+    for (unsigned k=0;k<300;++k) diskWorks();
+    REQUIRE(waitTime.late-late<=missed-lost); // only what the model has lost ends by the limit, everything else by the wakeup
+    REQUIRE(none ? waitTime.sleeps==slept && interruptsSeen==seen : spin || (waitTime.sleeps>slept && interruptsSeen>seen));
+  }
+  noInterrupt=false; pong_ufs_spin_select(0);
+  // Only what an urgent read sleeps counts as load, for the CPU that goes on with it.
+  medium.reset(); model.reset(); boot();
+  std::vector<uint8_t> out(64*4096);
+  for (unsigned c=0;c<PongTurn::Classes;++c) for (cpuNow=0;cpuNow<8;++cpuNow) {
+    uint64_t before[8], counted=0; memcpy(before,pong_disk_wait,sizeof before);
+    const uint64_t slept=waitTime.sleeps, since=mach_absolute_time();
+    for (unsigned k=0;k<20;++k) REQUIRE(!rootRead(SDA14_FIRST+k*64,64,out.data(),c));
+    const uint64_t all=mach_absolute_time()-since;
+    REQUIRE(waitTime.sleeps>slept);
+    for (int k=0;k<8;++k) { counted+=pong_disk_wait[k]-before[k]; REQUIRE(k==cpuNow || pong_disk_wait[k]==before[k]); }
+    REQUIRE(c==PongTurn::Urgent ? counted>all/4 && counted<=all : !counted);
+    IOMemoryDescriptor b; b.bytes.resize(1<<16); b.direction=kIODirectionOut;
+    REQUIRE(io(b,0,0)==b.bytes.size() && pong_disk_wait[cpuNow]==before[cpuNow]+counted);
+  }
+  cpuNow=0;
+  char text[2048]; pong_ufs_format(text,sizeof text);
+  printf("PASS interrupts: %llu sleeps, %llu interrupts, %llu lost, %llu ends found by the 1 ms limit\n",(unsigned long long)waitTime.sleeps,
+         (unsigned long long)interruptsSeen,(unsigned long long)missed,(unsigned long long)waitTime.late);
+}
+
+static void testThreads(unsigned seconds,bool switching) {
   medium.reset(); model.reset(); boot(); goodChip();
   REQUIRE(!pong_ufs_write_select(8));
+  beside=0; mostAtOnce=0; slow=20;
   std::atomic<bool> stop{false}; std::atomic<uint64_t> n{0};
   std::vector<std::thread> all;
-  for (unsigned t=0;t<4;++t) all.emplace_back([&,t] {
+  for (unsigned t=0;t<4;++t) all.emplace_back([&,t] { // each its own part of the disk
     std::mt19937_64 r(t+1);
     std::vector<uint8_t> mine(uint64_t(WINDOW)*4096);
     for (unsigned i=0;i<WINDOW;++i) pattern(windows[t]+i,mine.data()+i*4096ULL);
@@ -1036,16 +1200,20 @@ static void testThreads(unsigned seconds) {
       ++n;
     }
   });
-  all.emplace_back([&] {
-    std::mt19937_64 r(99); std::vector<uint8_t> out(1<<20); char text[2048];
+  for (unsigned t=0;t<4;++t) all.emplace_back([&,t] {
+    std::mt19937_64 r(99+t); std::vector<uint8_t> out(1<<20), want(4096); char text[2048];
     while (!stop) {
-      REQUIRE(!rootRead(SDA14_FIRST+r()%4000000,1+r()%256,out.data(),r()%PongTurn::Classes));
-      const unsigned s[]={0,1,2,8}; REQUIRE(!pong_ufs_write_select(s[r()%4]));
+      const uint64_t lba=SDA14_FIRST+r()%4000000, blocks=1+r()%(r()%2 ? 256 : 16), k=r()%blocks;
+      REQUIRE(!rootRead(lba,uint32_t(blocks),out.data(),r()%PongTurn::Classes));
+      pattern(lba+k,want.data());
+      REQUIRE(!memcmp(out.data()+k*4096,want.data(),4096));
+      const unsigned s[]={0,1,2,8}; if (switching && !t) REQUIRE(!pong_ufs_write_select(s[r()%4]));
+      if (!(r()%16)) REQUIRE(!pong_ufs_spin_select(r()%50));
       REQUIRE(pong_ufs_format(text,sizeof text)>0);
     }
   });
   std::atomic<uint64_t> switches{0};
-  all.emplace_back([&] { // the switch in the middle of the load
+  if (switching) all.emplace_back([&] { // the switch in the middle of the load
     std::mt19937_64 r(77);
     while (!stop) {
       const int next=r()%2;
@@ -1058,9 +1226,11 @@ static void testThreads(unsigned seconds) {
   std::this_thread::sleep_for(std::chrono::seconds(seconds));
   stop=true;
   for (auto &t : all) t.join();
-  REQUIRE(switches>100 && amidWrites>1000);
-  printf("PASS threads: %llu requests of 4 clients beside root reads and the switch, %llu switches of WriteBooster, %llu of %llu queries while a request was under way\n",
-         (unsigned long long)n,(unsigned long long)switches,(unsigned long long)amidWrites,(unsigned long long)queriesSeen);
+  REQUIRE(!gHost.slots.busy && !gHost.slots.draining && !gHost.slots.solo.holder && !asleep && sleepers.empty() && pending.empty());
+    printf("PASS threads: %llu requests of 4 clients beside 4 readers of the OS, up to %u commands at once, %llu doorbells beside others; %llu switches of WriteBooster, "
+         "%llu of %llu queries while a request was under way\n",(unsigned long long)n,mostAtOnce,(unsigned long long)beside,(unsigned long long)switches,
+         (unsigned long long)amidWrites,(unsigned long long)queriesSeen);
+  if (switching) REQUIRE(switches>100 && amidWrites>1000); else REQUIRE(mostAtOnce>=24 && beside>n/2);
 }
 
 // The turns alone.
@@ -1102,15 +1272,77 @@ static void testTurn() {
   printf("PASS turns: urgent first, nobody passed over more than %u times, 48000 turns of 12 threads\n",worst);
 }
 
+// The commands alone.
+static void testSlots() {
+  // Alone, everybody gets what they ask for up to their limit, at every depth. Small ones come from the end.
+  for (unsigned depth : {1U,2U,3U,8U,31U,32U}) for (unsigned c=0;c<3;++c) for (unsigned want=1;want<=16;++want) {
+    PongSlots s; REQUIRE(s.make()); s.deepen(depth);
+    const unsigned pairs=(depth+1)/2, half=std::max(1U,pairs/2), most=!c ? pairs : c==1 ? half : pairs>3 ? pairs/4 : half;
+    const PongSlots::Grant g=s.take(want,c);
+    REQUIRE(g.pairs==std::min(want,most) && g.slots==std::min(2*g.pairs,depth) && (g.pairs>1 || g.first==0 || g.first==pairs-1));
+    s.give(g,c); REQUIRE(!s.busy && !s.used[c]);
+  }
+  { PongSlots s; REQUIRE(s.make()); REQUIRE(!s.take(5,0).pairs && !s.waits); } // depth 0: nothing, without a wait
+  // Work that is not urgent never leaves the urgent without a command, however much there is of it.
+  PongSlots s; REQUIRE(s.make()); s.deepen(32);
+  std::vector<PongSlots::Grant> low, back;
+  for (unsigned k=0;k<2;++k) back.push_back(s.take(2,2));
+  for (unsigned k=0;k<2;++k) low.push_back(s.take(2,1));
+  REQUIRE(s.used[1]==4 && s.used[2]==4);
+  std::atomic<unsigned> in{0}; std::vector<std::thread> all;
+  for (unsigned c=1;c<3;++c) for (unsigned k=0;k<5;++k) all.emplace_back([&,c] { const auto g=s.take(2,c); REQUIRE(g.pairs); ++in; s.give(g,c); });
+  auto count=[&] { IOLockLock(s.lock); unsigned n=0; for (auto *h : s.head) for (;h;h=h->next) ++n; IOLockUnlock(s.lock); return n; };
+  while (count()!=10) std::this_thread::yield();
+  for (unsigned want : {1U,4U,8U,16U}) { const auto g=s.take(want,0); REQUIRE(g.pairs==std::min(want,8U) && !in); s.give(g,0); }
+  { // A waiter lends to the least urgent owner. That one is this thread here.
+    IOLockLock(s.lock); std::lock_guard<std::mutex> b(bed);
+    for (auto *h : s.head) for (;h;h=h->next) REQUIRE(lent[h]==current_thread() && h->to==current_thread());
+    s.lock->held=false; s.lock->by=nullptr; s.lock->m.unlock(); }
+  for (auto &g : low) s.give(g,1);
+  for (auto &g : back) s.give(g,2);
+  for (auto &a : all) a.join();
+  REQUIRE(in==10 && !s.busy); all.clear();
+  // Everything at once: no pair has two owners, the limits hold, everything means everything, nobody is forgotten, and whoever waits for
+  // everything lends to an owner.
+  std::array<std::atomic<int>,16> has{}; std::atomic<int> whole{0}, held[3]={}; std::atomic<uint64_t> grants{0};
+  for (unsigned t=0;t<16;++t) all.emplace_back([&,t] {
+    std::mt19937 r(t);
+    for (unsigned n=0;n<4000;++n) {
+      const unsigned c=r()%3;
+      if (!(r()%40)) { s.takeAll(c); REQUIRE(++whole==1); for (auto &h : has) REQUIRE(!h); if (!(r()%4)) s.deepen((const unsigned[]){1,8,32}[r()%3]); --whole; s.giveAll(); continue; }
+      const auto g=s.take(1+r()%16,c);
+      REQUIRE(g.pairs && !whole && g.first+g.pairs<=16 && g.slots && g.slots<=2*g.pairs);
+      held[c]+=g.pairs; REQUIRE(held[1]+held[2]<=8 && held[2]<=4);
+      for (unsigned p=0;p<g.pairs;++p) REQUIRE(++has[g.first+p]==1);
+      if (r()%2) std::this_thread::yield();
+      { // whoever sleeps lends to somebody who has something, or to the one who takes everything
+        IOLockLock(s.lock);
+        { std::lock_guard<std::mutex> b(bed);
+          auto owns=[&](thread_t o) { for (unsigned p=0;p<16;++p) if (s.busy>>p&1 && s.owner[p]==o) return true; return false; };
+          for (thread_t x : sleepers) if (x->event==&s.draining) REQUIRE(owns(lent[&s.draining]));
+          for (auto *h : s.head) for (;h;h=h->next) REQUIRE(lent[h]==h->to && (h->to==s.whole || owns(h->to)) && (!s.draining || h->to==s.whole)); }
+        IOLockUnlock(s.lock);
+      }
+      for (unsigned p=0;p<g.pairs;++p) --has[g.first+p];
+      held[c]-=g.pairs;
+      s.give(g,c); ++grants;
+    }
+  });
+  for (auto &a : all) a.join();
+  REQUIRE(!s.busy && !s.draining && !s.solo.holder && sleepers.empty() && !count());
+  for (unsigned c=0;c<3;++c) REQUIRE(!s.used[c] && !s.head[c] && !s.tail[c]);
+  printf("PASS commands: %llu grants to 16 threads, %llu of them after a wait, no pair twice, urgent ones always found some\n",(unsigned long long)grants,(unsigned long long)s.waits);
+}
+
 int main(int argc,char **argv) {
   setvbuf(stdout,nullptr,_IOLBF,0);
   const std::string what=argc>1 ? argv[1] : "";
-  if (what=="turn") { testTurn(); return 0; }
-  if (what=="gate") { testGate(); medium.reset(); model.reset(); testDescriptors(); testBounds(); }
+  if (what=="turn") { testTurn(); testSlots(); return 0; }
+  if (what=="gate") { testGate(); medium.reset(); model.reset(); testDescriptors(); testBounds(); testStray(); testCompare(); testInterrupts(); }
   else if (what=="query" && argc==2) testQuery();
   else if (what=="query" && argc==4) { rng.seed(atoi(argv[2])); medium.reset(); model.reset(); testQueryFaults(unsigned(atoi(argv[2])),unsigned(atoi(argv[3]))); }
   else if (what=="run" && argc==4) testRandom(strtoull(argv[2],nullptr,10),strtoull(argv[3],nullptr,10));
-  else if (what=="threads" && argc==3) testThreads(unsigned(atoi(argv[2])));
+  else if (what=="threads" && argc==3) { testThreads(unsigned(atoi(argv[2])),false); testThreads(unsigned(atoi(argv[2])),true); }
   else return 2;
   return 0;
 }

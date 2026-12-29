@@ -18,16 +18,20 @@ def offset(va):
         return probe
 nop=0xd503201f
 w1,w2,drain=g['w1'],g['w2'],g['drain']
-mark=[va for va in range(g['args']+4,g['idle']-4,4) if g['marker'] in [g['text'](x,16) for x in g['points_at'](va,va+4)]]
+# The marker's address: in _pong_data_extent itself, or in optedIn() if that is called.
+inside=(g['asks'],min(a for a in g['symbols'] if a>g['asks'])-4) if g['asked'] else (g['args']+4,g['idle']-4)
+mark=[va for va in range(*inside,4) if g['marker'] in [g['text'](x,16) for x in g['points_at'](va,va+4)]]
 cases={'first validator removed':(w1,nop),'second validator removed':(w2,nop),'barrier before bell removed':(w2+8,nop),'barrier after bell removed':(w2+24,nop),
  'bell at another register':(w2+12,g['word'](w2+12)+(4<<10)),'drain removed':(drain,nop),'boot arguments not asked':(g['args'],nop),
  'other marker text':(mark[0]+4,g['word'](mark[0]+4)+(1<<10)),'host not asked if idle':(g['idle'],nop),'one denial removed':(g['calls_to']('validateWrites','denyPacket')[3],nop)}
+if g['asked']: cases.update({'opt-in not asked':(g['asked'][0],nop),'its answer ignored':(g['leave'],nop)})
 def votes(start): return [start+4*i for i,w in enumerate(g['code'][start]) if g['direct'](start+4*i,w)==g['vote']]
 def call(va,to): return 0x94000000|((to-va)//4&0x3ffffff)
 (request,),window=g['requests'],min(g['windows'])
 ask,look=votes(request)[0],votes(window)[0]
+batch=next(va for va,_ in g['calls'](g['find']('writeBatch')) if va not in (w1,w2,drain)) # some other call in there
 cases.update({'Data request without a vote':(ask,nop),'way around the vote':(ask-4,0x14000002),'root window without a vote':(look,nop),
- 'vote inside the write batch':(g['calls_to']('writeBatch','recordTransport')[0],call(g['calls_to']('writeBatch','recordTransport')[0],g['vote'])),
+ 'vote inside the write batch':(batch,call(batch,g['vote'])),
  'jump to a transfer instead of the vote':(ask,0x14000000|((g['find']('_pong_data_extent')-ask)//4&0x3ffffff))})
 # Where the walk trusts a constant: the jump gone, and another value in the register right before it, unknown and then 0.
 trusted=sorted(d for d in g['decided'] if window<=d[0]<window+4*len(g['code'][window])) # none if the compiler places the call so that no jump needs it
@@ -35,10 +39,10 @@ for n,(va,reg,value) in enumerate(trusted):
     cases.update({f'refused window goes on, jump {n}':(va,nop),f'its result unknown, jump {n}':(va-4,0x2a0003e0|reg),f'its result 0, jump {n}':(va-4,0x52800000|reg)})
 # The vote's end: gone in a Data request, in a root window; one too many in the write batch.
 def ends(start): return [start+4*i for i,w in enumerate(g['code'][start]) if g['direct'](start+4*i,w)==g['find']('_pong_memvote_ufs_done')]
-over,shut=ends(request),ends(window)
-assert len(over)==len(shut)==1,(over,shut)
-cases.update({'Data request that keeps the memory fast':(over[0],nop),'root window that keeps the memory fast':(shut[0],nop),
- 'end of the vote inside the write batch':(g['calls_to']('writeBatch','recordTransport')[0],call(g['calls_to']('writeBatch','recordTransport')[0],g['find']('_pong_memvote_ufs_done')))})
+assert ends(request) and ends(window)
+for n,va in enumerate(ends(request)): cases[f'Data request that keeps the memory fast, way out {n}']=(va,nop)
+for n,va in enumerate(ends(window)): cases[f'root window that keeps the memory fast, way out {n}']=(va,nop)
+cases['end of the vote inside the write batch']=(batch,call(batch,g['done']))
 # The queries about WriteBooster.
 q1,q2,qdrain,gate,no=(g[n] for n in ('q1','q2','qdrain','gate','no'))
 other=[va for va,to in g['calls'](g['exact']('_sysctl_pong_ufs_depth')) if to==g['exact']('_pong_ufs_depth')][0]

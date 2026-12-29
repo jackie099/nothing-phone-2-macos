@@ -80,7 +80,7 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   char label[32] = {};
   // Requests run concurrently, each with its own bounce buffer from the pool: a request verifies and copies the snapshot in its
   // own buffer, so no lock is held across the read, the integrity check or the copy (RootWindowRead.h).
-  static constexpr unsigned kBounces = 4;
+  static constexpr unsigned kBounces = 8;
   uint8_t *bounces[kBounces] = {};
   uint32_t bounceFree = 0;
   IOLock *windowLock = nullptr;   // guards bounceFree
@@ -279,7 +279,7 @@ struct VrootKernelOps {
   void wakeup (void *event) { IOLockWakeup (gVrootLock, event, false); }
   // Straight to the transport: the table object is not a window, so this read never needs a verified read or an allocation.
   bool readPage (const VrootTable &table, uint64_t page, void *dst) {
-    return hostRead4k (0, table.firstLba + page, 1, dst) == kIOReturnSuccess;
+    return (pong_ufs_depth () ? windowRead (table.firstLba + page, 1, dst, PongTurn::Urgent) : hostRead4k (0, table.firstLba + page, 1, dst)) == kIOReturnSuccess;
   }
   bool sha256 (const void *data, size_t bytes, uint8_t out[32]) { return vr_xnu_crypto.sha256 (data, bytes, out) != 0; }
 };

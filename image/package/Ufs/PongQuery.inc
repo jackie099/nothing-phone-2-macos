@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included after PerfIO.inc. The chip's WriteBooster: read its state, and switch it on or off, both only when a root sysctl asks.
 // Same rules as Linux (ufshcd.c: ufshcd_wb_probe, ufshcd_configure_wb, ufshcd_wb_force_disable) for a chip on Qualcomm's controller.
-// One query at a time, in slot 0 on an idle host in gHost.turn, so never beside a read or write. Nothing is sent twice.
+// One query at a time, in slot 0 on an idle host by whoever has everything (gHost.slots), so never beside a read or write. Nothing is sent twice.
 #include "PmosQuery.h"
 namespace {
 // A command table of its own in the unused rest of the page of the first one. Tag 1 in slot 0, like the queries of the start.
@@ -10,8 +10,9 @@ static_assert(!(kQueryTable&127) && kUcdOffset+kPrdtOffset+16<=kQueryTable && kQ
 // Linux waits 1.5 s and asks up to three times. We cannot ask again, because a late answer would meet the next command, so we wait as long
 // as all three.
 constexpr unsigned kQueryUs=4500000;
-static bool flagSwitching; // only inside pong_ufs_wb_set, in gHost.turn
+static bool flagSwitching; // only inside pong_ufs_wb_set, by whoever has everything
 
+constexpr uint32_t kQueryEntry=0x11000000U; // with an interrupt at the end, like the batches
 static void buildQuery(pmos::Query q) {
   uint8_t *u=gHost.virt+kQueryTable;
   bzero(u,kPrdtOffset);
@@ -23,7 +24,7 @@ static void buildQuery(pmos::Query q) {
   if (q.opcode==pmos::readDescriptor) u[19]=255; // always whole, some chips refuse a part
   uint32_t *w=reinterpret_cast<uint32_t *>(gHost.virt);
   const uint64_t pa=gHost.phys+kQueryTable;
-  w[0]=0x10000000U;
+  w[0]=kQueryEntry;
   w[1]=0;
   w[2]=15;
   w[3]=0;
@@ -42,7 +43,7 @@ static __attribute__((noinline)) void validateQuery(pmos::Query q) {
       !pmos::queryOK(request,q,flagSwitching))
     [[clang::nomerge]] denyPacket("query packet",u);
   const volatile uint32_t *w=reinterpret_cast<const volatile uint32_t *>(gHost.virt);
-  if (w[0]!=0x10000000U || w[1] || w[2]!=15 || w[3] || (uint64_t(w[5])<<32|w[4])!=gHost.phys+kQueryTable ||
+  if (w[0]!=kQueryEntry || w[1] || w[2]!=15 || w[3] || (uint64_t(w[5])<<32|w[4])!=gHost.phys+kQueryTable ||
       w[6]!=((512U>>2)|((kRspOffset>>2)<<16)) || w[7]!=(kPrdtOffset>>2)<<16)
     [[clang::nomerge]] denyPacket("query UTRD",u);
   if ((uint64_t(read32(gHost.hc,0x54))<<32|read32(gHost.hc,0x50))!=gHost.phys ||
@@ -55,19 +56,18 @@ static __attribute__((noinline)) void validateQuery(pmos::Query q) {
 enum : unsigned { kQueryGood=0, kQueryOdd=0x100, kQueryNotAsked=0x200 };
 struct QueryAnswer { unsigned code; uint32_t value, length; const uint8_t *data; };
 
-// The caller has gHost.turn. Success means a clean answer, which may be a refusal. In any other case nothing was sent (NotReady), or it is
+// The caller has everything. Success means a clean answer, which may be a refusal. In any other case nothing was sent (NotReady), or it is
 // unclear what the device did or still does, and the host stops as after a failed transfer (batchError).
 static __attribute__((noinline)) IOReturn sendQuery(pmos::Query q,QueryAnswer &a) {
   a={kQueryNotAsked,0,0,nullptr};
-  if (!pmos::queryKnown(q) || !pongDataHealthy() || gHost.writeLba || !hostIdle()) return kIOReturnNotReady;
-  const ReadExtent slot={0,1,1}; // drainReads: slot 0 alone
+  if (!pmos::queryKnown(q) || !pongDataHealthy() || gHost.writeLba || !hostIdle(~0U)) return kIOReturnNotReady;
+  const ReadExtent slot={0,1,1,0}; // drainReads: slot 0 alone
   ++gRootDiagnostic.command;
   gRootDiagnostic.type=0x16;
   gRootDiagnostic.opcode=q.opcode;
   gRootDiagnostic.lun=0;
   gRootDiagnostic.scsi=0xffff;
   gRootDiagnostic.protocol=gRootDiagnostic.sense=gRootDiagnostic.residual=0;
-  ioTime.lastMask=1;
   buildQuery(q);
   validateQuery(q);
   cacheCivac(gHost.virt,64);
@@ -75,12 +75,12 @@ static __attribute__((noinline)) IOReturn sendQuery(pmos::Query q,QueryAnswer &a
   hostWrite(0x20,1);
   uint64_t deadline;
   clock_interval_to_deadline(kQueryUs,kMicrosecondScale,&deadline);
-  unsigned polls=0;
+  Drain d;
   uint32_t mask=slot.mask();
   __asm__("" : "+r"(mask)); // in a register by now: between the last check and the doorbell there is room for nothing
   validateQuery(q);
   hostWrite(0x58,mask);
-  const IOReturn rc=drainReads(slot,deadline,polls);
+  const IOReturn rc=drainReads(slot,q.opcode,deadline,d);
   if (rc!=kIOReturnSuccess) return rc;
   const uint8_t *r=gHost.virt+kQueryTable+kRspOffset;
   cacheInvalidate(r,512);
@@ -91,7 +91,7 @@ static __attribute__((noinline)) IOReturn sendQuery(pmos::Query q,QueryAnswer &a
   if (r[0]!=0x36 || r[2] || r[3]!=1 || r[8] || length>(q.opcode==pmos::readDescriptor ? 255U : 0U) ||
       (code ? code<0xf6 || !(echo || pmos::zeros(r+12,4)) : !echo))
     return batchError(kIOReturnIOError,0,0);
-  if (!hostIdle() || read32(gHost.smmu,0x48) || (read32(gHost.cb,0x58)&kSmmuFsrFault))
+  if (!hostIdle(~0U) || read32(gHost.smmu,0x48) || (read32(gHost.cb,0x58)&kSmmuFsrFault))
     return batchError(kIOReturnIOError,0,32);
   a={code,loadBe32(r+20),length,r+32};
   if (!code && (r[1] || r[7])) a.code=kQueryOdd; // flags or a status that no query answer should have
@@ -195,7 +195,7 @@ extern "C" int pong_ufs_wb_set(int next) {
   if (next!=0 && next!=1) return EINVAL;
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EBUSY;
   pong_memvote_disk(); // a query's frames need fast DRAM too, see PongFastMemory in PongDisk.h
-  gHost.turn.take();
+  gHost.slots.takeAll();
   unsigned reason=kStopped;
   BoosterState s;
   // On needs what the fast writes need. Off only needs a host that answers.
@@ -225,7 +225,7 @@ extern "C" int pong_ufs_wb_set(int next) {
     }
   }
   boosterReason=reason;
-  gHost.turn.give();
+  gHost.slots.giveAll();
   pong_memvote_ufs_done();
   IOLog("PONG_UFS WriteBooster %s: %s\n",next ? "on" : "off",kReason[reason]);
   return reason==kFine ? 0 : reason==kNoBuffer ? ENOTSUP : reason==kWorn ? EDQUOT : EIO;
@@ -236,7 +236,7 @@ extern "C" int pong_ufs_wb(void) { return __atomic_load_n(&boosterSet,__ATOMIC_A
 extern "C" int pong_ufs_wb_format(char *out,size_t len) {
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return snprintf(out,len,"ready=0");
   pong_memvote_disk();
-  gHost.turn.take();
+  gHost.slots.takeAll();
   BoosterState s;
   const uint64_t t=mach_absolute_time();
   const IOReturn rc=askAllLocked(s);
@@ -244,7 +244,7 @@ extern "C" int pong_ufs_wb_format(char *out,size_t len) {
   const unsigned healthy=pongDataHealthy();
   const int set=boosterSet;
   const unsigned reason=boosterReason, errors=ioTime.errors;
-  gHost.turn.give();
+  gHost.slots.giveAll();
   pong_memvote_ufs_done();
   const uint64_t unitKiB=uint64_t(s.segment)*s.allocation/2;
   const unsigned *c=s.code;

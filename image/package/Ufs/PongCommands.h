@@ -78,8 +78,8 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
     prd[2] = 0;
     prd[3] = dataBytes - 1;
   }
-  // One turn (gHost.turn, or exclusive pre-publication startup) spans clear through completion.
-  // This is the sole transfer doorbell path. Check the packet in the actual DMA descriptor.
+  // The caller has everything (gHost.slots.takeAll, or exclusive pre-publication startup) from clear through completion.
+  // This is the only doorbell of the original path. Check the packet in the actual DMA descriptor.
   const uint8_t *u = gHost.virt + kUcdOffset;
   // Snapshot the checked packet and reread actual DMA memory on both sides
   // of cache maintenance. Check every command, including reads and startup.
@@ -133,16 +133,20 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
   }
   cacheInvalidate (gHost.virt + kUcdOffset + kRspOffset, 512);
   if (direction == 2 && dataBytes) cacheInvalidate (gHost.virt + kDataOffset, dataBytes);
-  if (direction==2 && gHost.ready)
-    accountTransfer(1,dataBytes,state.polls,start,clean,cleaned,ring,retired,mach_absolute_time());
-  if (gHost.ready && direction==2) ioTime.pacedUs+=2ULL*(state.polls-1);
+  const uint64_t finished=mach_absolute_time();
+  IOLockLock (gHost.slots.lock);
+  if (direction==2 && gHost.ready) {
+    accountTransfer(1,dataBytes,state.polls,start,clean,cleaned,ring,retired,finished);
+    ioTime.pacedUs+=2ULL*(state.polls-1);
+  }
   if (direction==1) {
     ++ioTime.writes;
     ioTime.writeWait+=retired-ring;
-    ioTime.writeCache+=cleaned-clean+mach_absolute_time()-retired;
+    ioTime.writeCache+=cleaned-clean+finished-retired;
     ioTime.writePrep+=clean-start+ring-cleaned;
     ioTime.writePolls+=state.polls;
   }
+  IOLockUnlock (gHost.slots.lock);
   gRootDiagnostic.response = loadBe32 (gHost.virt + kUcdOffset + kRspOffset);
   if (*ocs != 0) return recordTransport (kIOReturnIOError, *ocs);
   // Keep command status current without a full UFS/SMMU MMIO snapshot on
@@ -152,28 +156,24 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
   return kIOReturnSuccess;
 }
 
-static bool hostIdle (void)
+// The host is healthy and none of the caller's commands (`mine`) is still with the controller.
+static __attribute__((noinline)) bool hostIdle (uint32_t mine)
 {
   if (gHost.poisoned) return false;
   // Check before touching the command/response area, not just before ringing.
-  if (read32 (gHost.hc, 0x58) != 0) {
-    gHost.poisoned = true;
-    gHost.ready = false;
-    recordTransport (kIOReturnBusy, 15);
-    return false;
-  }
-  if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {
-    gHost.poisoned = true;
-    gHost.ready = false;
-    recordTransport (kIOReturnIOError, 15);
-    return false;
-  }
-  return true;
+  const bool busy = (read32 (gHost.hc, 0x58) & mine) != 0;
+  if (!busy && !(read32 (gHost.hc, 0x20) & kUfsFatalStatus)) return true;
+  gHost.poisoned = true;
+  gHost.ready = false;
+  IOLockLock (gHost.slots.lock);
+  recordTransport (busy ? kIOReturnBusy : kIOReturnIOError, 15);
+  IOLockUnlock (gHost.slots.lock);
+  return false;
 }
 
 static bool hostClearUcd (void)
 {
-  if (!hostIdle ()) return false;
+  if (!hostIdle (~0U)) return false;
   uint32_t *words = reinterpret_cast<uint32_t *> (gHost.virt + kUcdOffset);
   for (unsigned index = 0; index < (kPrdtOffset + 16) / 4; index++) {
     words[index] = 0;
@@ -297,7 +297,7 @@ static IOReturn hostQueryRead (uint8_t opcode, uint8_t idn, uint32_t *value)
   return kIOReturnSuccess;
 }
 
-// These helpers use the shared DMA payload. The caller has gHost.turn
+// These helpers use the shared DMA payload. The caller has everything (gHost.slots)
 // through command completion and any CPU access to that payload.
 static IOReturn hostRead4kLocked (uint8_t lun, uint64_t lba, uint32_t blocks)
 {
@@ -314,14 +314,12 @@ static IOReturn hostRead4kLocked (uint8_t lun, uint64_t lba, uint32_t blocks)
 // Bring-up reads still copy into a caller-owned buffer.
 static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
 {
-  if (!dst || !gHost.turn.lock) return kIOReturnBadArgument;
-  gHost.turn.take ();   // urgent for everybody: it is short, and a page of the hash table holds up a whole request
+  if (!dst || !gHost.slots.lock) return kIOReturnBadArgument;
+  gHost.slots.takeAll ();
   IOReturn status = hostRead4kLocked (lun, lba, blocks);
   if (status == kIOReturnSuccess) {
-    uint64_t t=mach_absolute_time();
     memcpy (dst, gHost.virt + kDataOffset, blocks * 4096U);
-    ioTime.copy+=mach_absolute_time()-t;
   }
-  gHost.turn.give ();
+  gHost.slots.giveAll ();
   return status;
 }

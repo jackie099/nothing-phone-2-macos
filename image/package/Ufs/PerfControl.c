@@ -9,6 +9,8 @@ extern unsigned pong_ufs_depth(void);
 extern int pong_ufs_select(unsigned);
 extern unsigned pong_ufs_write(void);
 extern int pong_ufs_write_select(unsigned);
+extern unsigned pong_ufs_spin(void);
+extern int pong_ufs_spin_select(unsigned);
 extern int pong_ufs_wb_format(char *,size_t);
 extern int pong_ufs_wb(void);
 extern int pong_ufs_wb_set(int);
@@ -38,6 +40,14 @@ static int sysctl_pong_ufs_write SYSCTL_HANDLER_ARGS {
     if (rc || !req->newptr) return rc;
     return pong_ufs_write_select((unsigned)v);
 }
+static int sysctl_pong_ufs_spin SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int v=(int)pong_ufs_spin();
+    int rc=sysctl_handle_int(oidp,&v,0,req);
+    if (rc || !req->newptr) return rc;
+    return pong_ufs_spin_select((unsigned)v);
+}
 static int sysctl_pong_ufs_wb SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp,arg1,arg2)
     if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
@@ -58,9 +68,11 @@ static int sysctl_pong_ufs_wb_on SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
             NULL,0,sysctl_pong_ufs,"A","Inherited UFS link and timing in nanoseconds");
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_depth,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
-            NULL,0,sysctl_pong_ufs_depth,"I","0 legacy, 1 large reads, 8 or 32 read slots");
+            NULL,0,sysctl_pong_ufs_depth,"I","0 one command after the other, 1, 8 or 32 commands at once");
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_write,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
             NULL,0,sysctl_pong_ufs_write,"I","0 one sector per write command, 1 to 8 large writes with that many commands at once");
+SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_spin,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
+            NULL,0,sysctl_pong_ufs_spin,"I","Microseconds a flash request asks for its end before it sleeps until the interrupt");
 // Masked: it sends queries to the chip, so `sysctl -a` must not read it by the way.
 SYSCTL_PROC(_kern,OID_AUTO,pong_ufs_wb,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_MASKED,
             NULL,0,sysctl_pong_ufs_wb,"A","WriteBooster of the UFS chip, asked now");

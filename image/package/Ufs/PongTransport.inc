@@ -1,5 +1,5 @@
 // board/package/Ufs/ common transport for ONE of PongProbe.cpp or NativeUfs.cpp.
-// Derived from pong 3b0cf3e. No power driver, other SMMU client, IRQ, or generic write support.
+// Derived from pong 3b0cf3e. No power driver, other SMMU client, or generic write support.
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -12,7 +12,7 @@
 #include <pexpert/pexpert.h>
 #include <vm/vm_kern.h>
 #include "PmosGate.h"
-#include "PongTurn.h"
+#include "PongSlots.h"
 namespace {
 #include "RootTransportLayout.h"
 #include "RootDiagnostics.h"
@@ -25,9 +25,9 @@ struct UfsHost {
   IOBufferMemoryDescriptor *dma = nullptr;
   uint8_t *virt = nullptr;
   uint64_t phys = 0, blocks = 0;
-  PongTurn turn;        // everything below, the controller and the DMA pages belong to its holder
-  bool ready = false, poisoned = false;
-  uint64_t writeLba = 0; // one synchronous WRITE(10) in one turn
+  PongSlots slots;       // who has which commands, with their part of the DMA pages, or everything
+  PongFlag ready, poisoned;
+  uint64_t writeLba = 0; // one synchronous WRITE(10) in slot 0, by whoever has everything
 };
 static UfsHost gHost;
 static uint32_t read32(uintptr_t base, unsigned offset) {
@@ -166,7 +166,7 @@ static bool hostBringUp(unsigned stage) {
   gRootDiagnostic.stage = "DMA allocation";
   gHost.dma = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
     IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous) | IOOptionBits(kIOMemoryMapperNone), kDmaBytes, 4096);
-  if (!gHost.dma || !gHost.turn.make()) return transportFailure("DMA allocation");
+  if (!gHost.dma || !gHost.slots.make()) return transportFailure("DMA allocation");
   gHost.virt = static_cast<uint8_t *>(gHost.dma->getBytesNoCopy());
   IOByteCount contiguous = 0;
   gHost.phys = gHost.dma->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);

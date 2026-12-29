@@ -8,7 +8,7 @@ extern "C" unsigned pong_ufs_depth(void);
 extern "C" void pong_ufs_copy_time(uint64_t);
 extern "C" uint64_t pong_data_read(IOMemoryDescriptor *,uint64_t,uint64_t,unsigned);
 extern "C" unsigned pong_ufs_write(void);
-extern "C" bool pong_data_extent(IOMemoryDescriptor *,uint64_t,uint64_t,unsigned,unsigned,unsigned);
+extern "C" unsigned pong_data_extent(IOMemoryDescriptor *,uint64_t,uint64_t,unsigned,unsigned,unsigned);
 extern "C" bool pong_memvote_disk(void); // package/Gpu/PongMemVote.h
 extern "C" void pong_memvote_ufs_done(void);
 class IOService;
@@ -50,7 +50,12 @@ struct PongDisk {
     bool read(uint64_t n,uint8_t *p) { return pong_data_sector(false,n,p); }
     bool write(uint64_t n,uint8_t *p) { return armed && pong_data_sector(true,n,p); }
     template<class Buffer> bool extent(Buffer *b,uint64_t at,uint64_t n,unsigned blocks) {
-        return armed && pong_data_extent(b->b,at,n,blocks,slots,urgency);
+        for (unsigned done=0; done<blocks;) { // in as many pieces as there are commands free
+            const unsigned k=armed ? pong_data_extent(b->b,at+uint64_t(done)*pmos::sector,n+done,blocks-done,slots,urgency) : 0;
+            if (!k) return false;
+            done+=k;
+        }
+        return true;
     }
     bool select() {
         if (!scratch) return true;
@@ -61,8 +66,7 @@ struct PongDisk {
         }
         return true;
     }
-    // One request, from any thread. A batched read waits only for its turns at the flash, so a long write in the background does not hold it
-    // up. Everything else goes one after the other. *gated: when the wait for the gate was over.
+    // One request, from any thread. Batched reads go side by side, also beside a write. Everything else goes one after the other. *gated: when the wait for the gate was over.
     uint64_t request(IOLock *gate,IOMemoryDescriptor *buf,uint64_t pos,uint64_t bytes,unsigned priority,uint64_t *gated) {
         const bool alone=buf->getDirection()==kIODirectionOut || !pong_ufs_depth();
         if (alone) { turn.take(PongTurn::of(priority)); IOLockLock(gate); urgency=PongTurn::of(priority); }

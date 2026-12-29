@@ -11,9 +11,8 @@ b=$(sysctl -n kern.bootsessionuuid); [ "$(cat $S 2>/dev/null)" = "$b" ] && exit 
 # First what needs no screen: it makes the start itself faster.
 if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
   echo "$b" > $S.first
-  # Disk writes of up to 1 MiB per command instead of 4 KiB, each still stored before it counts (notes/next/ufs-write, images from merge8p on).
-  # More commands at once (2 to 8) gave nothing reliable.
-  sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
+  # Large disk writes instead of 4 KiB each. Images from 30 December on do that by themselves (8), older ones say 0.
+  [ "$(sysctl -n kern.pong_ufs_write 2>/dev/null)" = 0 ] && sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
   # The flash chip's own fast write buffer (4 GiB, off after every reset; Linux and Android turn it on too): 860 instead of 180 MB/s (notes/next/ufs-wb).
   sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
   # CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.

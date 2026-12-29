@@ -10,7 +10,13 @@ def swap(text, *pairs):
 
 def pmos(text):
     """check-pmos.py: everything it proves about the read batch, now also about the write batch, and the memory vote before each request.
-    Nothing is taken away."""
+    Nothing is taken away. Between the second validator and the load of the controller's address the compiler may form the address of the page
+    that holds it (ADRP into the same register), which touches nothing."""
+    text = swap(text, ('    load,dsb,add,mov,store,dsb2=[word(v+4*k) for k in range(1,7)]\n',
+                       '    if word(v+4)&0x9f000000==0x90000000:\n'
+                       '        assert word(v+8)>>5&31==word(v+4)&31\n'
+                       '        v+=4\n'
+                       '    load,dsb,add,mov,store,dsb2=[word(v+4*k) for k in range(1,7)]\n'))
     return text.rstrip('\n') + '''
 # The write batch (kern.pong_ufs_write): the same proof as for the read batch, on its own functions.
 w1,w2=calls_to('writeBatch','validateWrites')
@@ -36,7 +42,14 @@ assert marker in [text(x,len(marker)) for x in points_at(asks,min(a for a in sym
 args,=calls_to('_pong_data_extent','_PE_boot_args')
 idle,=calls_to('_pong_data_extent','hostIdle')
 batch,=calls_to('_pong_data_extent','writeBatch')
-assert args<idle<batch and marker in [text(x,len(marker)) for x in points_at(args+4,idle-4)]
+asked=calls_to('_pong_data_extent','optedInEPKc')
+if asked: # or it is called: at once with those arguments, and a 0 leaves past the write. In between it may only load something from its stack.
+    leave=args+8
+    while word(leave)&0xffc003e0==0xf94003e0 and word(leave)&31: leave+=4
+    assert asked==[args+4] and leave<idle and word(leave)&0xff00001f==0x34000000 and leave+4*(word(leave)>>5&0x7ffff)>batch and not word(leave)>>23&1
+else:
+    assert marker in [text(x,len(marker)) for x in points_at(args+4,idle-4)]
+assert args<idle<batch
 assert not calls_to('_pong_data_sector','writeBatch') and not calls_to('_pong_data_read','writeBatch')
 for key in (b'pong_ufs_write',b'write extent',b'write packet',b'write UTRD',b'write PRDT',b'write parts',b'write doorbell',b'PONG_UFS write failed'):
     assert key in raw,key
@@ -76,38 +89,42 @@ def constants(known,ins):
     for at in (0,) if one else (0,5,10,16): # Rd or Rt, Rn (written back), Rt2, Rs; casp also writes the one after Rs
         known.pop(ins>>at&31,None); known.pop((ins>>at&31)+1,None)
     return frozenset(known.items())
-def unasked(start,goals): # where this function can start one of the goals without having asked
-    words,todo,seen,hits=code[start],[(0,frozenset())],set(),[]
+def unasked(start,goals): # where this function can start one of the goals without having asked, or leave after it has asked without saying that it is over
+    words,todo,seen,hits=code[start],[(0,frozenset(),False)],set(),[]
     while todo:
-        i,known=todo.pop()
-        if (i,known) in seen or i>=len(words):continue # past the end: behind a call that does not return
-        seen.add((i,known))
+        i,known,asked=todo.pop()
+        if (i,known,asked) in seen or i>=len(words):continue # past the end: behind a call that does not return
+        seen.add((i,known,asked))
         ins=words[i]
         to=direct(start+4*i,ins)
-        if to==vote:continue
-        if to in goals:hits.append(hex(start+4*i))
+        if to==vote:asked=True
+        elif to==done:asked=False
+        elif to in goals and not asked:hits.append(hex(start+4*i))
         if ins>>26==0b000101:
-            if start<=to<start+4*len(words):todo.append(((to-start)//4,known))
+            if start<=to<start+4*len(words):todo.append(((to-start)//4,known,asked))
+            elif asked:hits.append(hex(start+4*i))
             continue
         if ins&0xfe000000==0xd6000000: # to a register: a call goes on, a return ends, a jump could go anywhere
             kind=ins>>21&7
             assert kind in (1,2),('indirect jump',hex(start+4*i))
-            if kind==2:continue
+            if kind==2:
+                if asked:hits.append(hex(start+4*i))
+                continue
         if ins&0xffe0001f==0xd4200000:continue # brk
         if ins&0x7e000000==0x34000000: # cbz, cbnz
             value=dict(known).get(ins&31)
             if value is not None:
                 decided.add((start+4*i,ins&31,value))
                 zero=not (value if ins>>31 else value&0xffffffff)
-                todo.append((i+relative(ins,5,19) if zero!=bool(ins>>24&1) else i+1,known))
+                todo.append((i+relative(ins,5,19) if zero!=bool(ins>>24&1) else i+1,known,asked))
                 continue
-            todo.append((i+relative(ins,5,19),known))
-        elif ins&0xff000000==0x54000000:todo.append((i+relative(ins,5,19),known)) # b.cond
-        elif ins&0x7e000000==0x36000000:todo.append((i+relative(ins,5,14),known)) # tbz, tbnz
+            todo.append((i+relative(ins,5,19),known,asked))
+        elif ins&0xff000000==0x54000000:todo.append((i+relative(ins,5,19),known,asked)) # b.cond
+        elif ins&0x7e000000==0x36000000:todo.append((i+relative(ins,5,14),known,asked)) # tbz, tbnz
         elif to is None:known=constants(known,ins) # jumps and calls write none of the ten
-        todo.append((i+1,known))
+        todo.append((i+1,known,asked))
     return hits
-vote=find('_pong_memvote_disk')
+vote,done=find('_pong_memvote_disk'),find('_pong_memvote_ufs_done')
 data=['_pong_data_read','_pong_data_extent','_pong_data_sector']
 requests=set().union(*map(users,data))
 assert all(map(users,data)) and not {find(x) for x in data}&requests
@@ -115,10 +132,10 @@ compare=find('checkDepthLocked') # reads a sample at boot and for kern.pong_ufs_
 windows=users('readBatch')-{find('_pong_data_read'),compare}
 assert windows and users('writeBatch')=={find('_pong_data_extent')}
 starts={find(x) for x in data+['readBatch','writeBatch','hostRead4kLocked','hostScsiDir']}
-for start in requests|windows:assert unasked(start,starts)==[],(symbols[start],unasked(start,starts))
+for start in requests|windows|users('_pong_memvote_disk'):assert unasked(start,starts)==[],(symbols[start],unasked(start,starts))
 inside={find(x) for x in data+['readBatch','writeBatch','validateReads','validateWrites','drainReads','hostRead4kLocked','hostScsiDir',submit,validate]}
 assert users('_pong_memvote_disk')>=requests|windows and not users('_pong_memvote_disk')&inside
-# Whoever asks also says when it is over, or the memory would stay fast for good. Nobody else does.
+# Whoever asks also says when it is over (on every way out, see unasked), or the memory would stay fast for good. Nobody else does.
 assert users('_pong_memvote_ufs_done')==users('_pong_memvote_disk'),'a memory vote without an end, or an end without a vote'
 print('PASS memory vote before every Data request',[min(symbols[x]) for x in requests],'and root window',[min(symbols[x])[:60] for x in windows],'and in no transfer')
 # The queries about WriteBooster (kern.pong_ufs_wb, kern.pong_ufs_wb_on): the same proof of the doorbell as for the batches, on their own function.
@@ -199,4 +216,4 @@ def boot(text, before, now):
 def dev5(text):
     """check-dev5.py holds the storage sources and their staged copies against storage-pmos.sha256, 29 files so far: PongWriteIO.inc is the 30th,
     PmosQuery.h, PongQuery.inc and PongTurn.h are the 31st to 33rd."""
-    return swap(text, ("assert len(rows)==(29 if n=='pmos' else 21)", "assert len(rows)==(33 if n=='pmos' else 21)"))
+    return swap(text, ("assert len(rows)==(29 if n=='pmos' else 21)", "assert len(rows)==(34 if n=='pmos' else 21)"))

@@ -11,10 +11,12 @@ enum : uint32_t {
   kSlots = 32,
   kTableStride = 2048,
   kTables = kDataOffset + kLegacyMax,
+  // Batched reads: 64 KiB of buffer for each command, always the same.
   kPayload = kTables + kSlots * kTableStride,
-  kDataMax = 1U << 20,
-  kPrdBytes = 256U << 10,
+  kSlotBytes = 64U << 10,
+  kReadBytes = kSlots * kSlotBytes,
+  kDataMax = 1U << 20, // one request at most
   // Batched writes. Never the read payload: that one stays read-only for the CPU, this one is never written by the device.
-  kWritePayload = kPayload + kDataMax,
+  kWritePayload = kPayload + kReadBytes,
   kDmaBytes = kWritePayload + kDataMax,
 };

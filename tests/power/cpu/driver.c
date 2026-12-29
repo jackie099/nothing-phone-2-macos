@@ -173,6 +173,14 @@ int main(void) {
         /* One busy A710 core raises its own domain only. */
         load[5]=1;pass(8);assert(row(0)==2 && row(1)==16 && row(2)==2);
         load[5]=0;passes(600);assert(row(1)==2);
+        /* A core that works a quarter of the time and waits for the flash the rest is full; one long read at its end, too; without reads it falls again. */
+        load[5]=.25;passes(600);const uint32_t quarter=row(1);assert(quarter<8);
+        for(int i=0;i<4;i++) {pong_disk_wait[5]+=8*19200*3/4;pass(8);}
+        assert(row(1)==16 && cf.busy[1]==1000 && row(0)==2 && row(2)==2);
+        passes(600);assert(row(1)==quarter);
+        pong_disk_wait[5]+=1ull<<40;pass(8);assert(row(1)==16);
+        passes(600);assert(row(1)==quarter && cf.busy[1]>240 && cf.busy[1]<260);
+        load[5]=0;passes(600);assert(row(1)==2);
         /* Frames without a finger. */
         for(int i=0;i<30;i++) {pong_edge_frames++;pass(8);}
         assert(row(0)==6 && row(1)==11 && row(2)==12);  // 75 percent of 1324.8, 2496 and 2918.4 MHz

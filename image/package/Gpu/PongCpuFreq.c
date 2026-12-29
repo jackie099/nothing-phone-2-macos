@@ -42,6 +42,7 @@ extern void pong_cpufreq_touch(void);
 extern uint32_t pong_cpufreq_khz(unsigned domain);
 
 enum { CpuCount=8,WindowMs=8,QuietMs=20,TouchMs=50,DarkMs=100 };
+uint64_t pong_disk_wait[CpuCount];                      // Ufs/ReadBatch.h: mach time that urgent reads slept, on the CPU that went on with them
 static LCK_GRP_DECLARE(cpufreq_group,"pong cpufreq");
 static LCK_MTX_DECLARE(cpufreq_lock,&cpufreq_group);    // Everything in cf but the three words for pong_cpufreq_touch()
 static struct {
@@ -52,7 +53,7 @@ static struct {
     unsigned cores[PongCpuDomains];                     // How many PERF_STATE words the domain uses
     unsigned asked[PongCpuDomains],cap[PongCpuDomains],busy[PongCpuDomains];
     uint64_t ns[PongCpuDomains][PongCpuRows],changes[PongCpuDomains];
-    uint64_t at,idle[CpuCount],steps;                   // mach time of the last window's end, idle time of each CPU then
+    uint64_t at,idle[CpuCount],steps;                   // mach time of the last window's end, cpu_idle() of each CPU then
     struct pong_cpu_screen screen;
     struct pong_cpu_now now;
     thread_t thread;
@@ -74,6 +75,9 @@ static bool epss_request(unsigned d,unsigned core,unsigned row) {
     if(row>cf.table[d].top && row!=cf.firmware[d][core])return false;
     return !pong_gpu_st32(cf.write[d]+offset,row);
 }
+
+// Idle, and not because the CPU waits for the flash. Falls when reads that began long ago, or several at once, end: that window was full.
+static uint64_t cpu_idle(int c) {return pong_cpu_idle_mach(c)-__atomic_load_n(&pong_disk_wait[c],__ATOMIC_RELAXED);}
 
 // Loads only. The tables, and whether they are what the policy knows.
 static const char *cpufreq_look(void) {
@@ -131,7 +135,7 @@ static const char *cpufreq_start(void) {
     }
     for(unsigned d=0;d<PongCpuDomains;d++)
         if(!cf.write[d] && !(cf.write[d]=ml_io_map(pong_cpu_domain[d].phys,PongEpssSize)))return "map";
-    for(int c=0;c<CpuCount;c++)cf.idle[c]=pong_cpu_idle_mach(c);
+    for(int c=0;c<CpuCount;c++)cf.idle[c]=cpu_idle(c);
     cf.screen=(struct pong_cpu_screen){.seen=__atomic_load_n(&pong_edge_frames,__ATOMIC_RELAXED)};
     return NULL;
 }
@@ -142,7 +146,7 @@ static unsigned cpufreq_step(void) {
     unsigned busy[CpuCount];
     uint64_t ns,age;
     for(int c=0;c<CpuCount;c++) {
-        const uint64_t idle=pong_cpu_idle_mach(c);
+        const uint64_t idle=cpu_idle(c);
         busy[c]=pong_cpu_busy(window,cf.idle[c],idle);
         cf.idle[c]=idle;
     }
