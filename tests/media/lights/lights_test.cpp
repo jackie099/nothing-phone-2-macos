@@ -94,9 +94,30 @@ enum {kIOMapAnywhere=1,kIOMapInhibitCache=2};
 static void IOSleep(unsigned) {}
 static void IODelay(unsigned) {}
 #define IOLog(...) (void)0
-extern "C" bool pong_qup5_lock(void) {CHECK(!locks,"the lock taken twice");locks++;return true;}
-extern "C" void pong_qup5_unlock(void) {CHECK(locks==1,"unlock");locks--;}
+// ---- PongLights.c: kern.pong_glyph over the driver ----
+#include <cerrno>
+struct sysctl_req {const int *newptr; int old; char *text;};
+struct Lock {bool held;};
+static Lock *bus;                                       // `locks` counts the bus lock only
+static void lck_mtx_lock(Lock *l) {CHECK(!l->held,"a lock taken twice");l->held=true;if (l==bus) locks++;}
+static void lck_mtx_unlock(Lock *l) {CHECK(l->held,"unlock");l->held=false;if (l==bus) locks--;}
+static bool root=true;
+#define LCK_GRP_DECLARE(name,text) int name=0
+#define LCK_MTX_DECLARE(name,group) Lock name={bool(*(group))}
+#define SYSCTL_HANDLER_ARGS (void *oidp,void *arg1,int arg2,sysctl_req *req)
+#define SYSCTL_PROC(...) static_assert(true)
+#define SYSCTL_OUT(req,from,n) (strlcpy((req)->text,from,n),0)
+#define kauth_cred_get() 0
+#define kauth_cred_issuser(who) root
+#define scnprintf snprintf
+static int sysctl_handle_int(void *,int *value,int,sysctl_req *req) {req->old=*value;if (req->newptr) *value=*req->newptr;return 0;}
+extern "C" bool pong_qup5_lock(void);
+extern "C" void pong_qup5_unlock(void);
 #include "device.inc"
+#include "control.inc"
+static int put(int level) {sysctl_req r={&level,0,nullptr};return lights_level(nullptr,nullptr,0,&r);}
+static int get(void) {sysctl_req r={nullptr,0,nullptr};CHECK(!lights_level(nullptr,nullptr,0,&r),"reading");return r.old;}
+static const char *status(void) {static char text[256];sysctl_req r={nullptr,0,text};CHECK(!lights_status(nullptr,nullptr,0,&r),"status");return text;}
 
 static void lit(int fade,const char *what)
 {
@@ -106,8 +127,35 @@ static void lit(int fade,const char *what)
     CHECK(chip.control[3]==0x58 && chip.control[0x80]==2 && chip.control[0x85]==0x58,"%s: control %02x %02x %02x",what,chip.control[3],chip.control[0x80],chip.control[0x85]);
     for (int i=0;i<36;i++) CHECK(chip.light[2*i]==maker[i] && chip.light[2*i+1]==(maker[i] ? fade : 0),"%s: light %d is %d x %d",what,i,chip.light[2*i],chip.light[2*i+1]);
 }
+static void the_switch(void)
+{
+    chip={};transfers=0;
+    CHECK(!put(0) && !transfers && !lights.starts && !get(),"0 at the start must not touch the chip");
+    CHECK(put(-1)==EINVAL && put(129)==EINVAL && !transfers,"limits");
+    root=false;CHECK(put(5)==EPERM && !transfers,"not root");root=true;
+    CHECK(!put(128) && get()==128,"on");lit(128,"switch on");
+    CHECK(strstr(status(),"ready, brightness 128, 1 starts") && strstr(status(),"chip 0x18"),"%s",status());
+    CHECK(!put(0) && !get(),"off");lit(0,"switch off");
+    // One bus error anywhere in a change: the second try inside the same write puts it right.
+    for (int to : {0,77}) for (long at=1;at<400;at++) {
+        CHECK(!put(50),"50");
+        transfers=0;fail_at=at;
+        const int error=put(to);
+        const bool reached=transfers>=at;
+        fail_at=0;
+        CHECK(!error && get()==to,"%d with a fault at %ld: error %d, reads %d",to,at,error,get());lit(to,"switch after a fault");
+        if (!reached) break;
+    }
+    // The chip stays silent: an error every time, never a success with the lights on; and right again as soon as it answers.
+    CHECK(!put(50),"50");
+    dead=true;CHECK(put(0) && put(0) && put(30),"a silent chip, but no error");dead=false;
+    CHECK(!put(0),"off after the silence");lit(0,"after the silence");
+    CHECK(!locks,"still locked");
+}
 int main(void)
 {
+    bus=&bus_lock;
+    the_switch();
     const LedBacklightBoardOps *ops=pong_aw20036_board_ops();
     LedBacklightStatus s;
     CHECK(ops->info->default_max_level==128 && ops->info->active_leds==34,"info");

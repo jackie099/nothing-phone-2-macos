@@ -9,7 +9,8 @@
 //
 // Chengdong-Yu/UniXNU-pong 2e2665f drivers/PongPower/PongAw20036Device.cpp. Different here: of the pin controller only the two pages with GPIO 44
 // and GPIO 204 to 207 are mapped, because GPIO 28-31 belong to TrustZone and reading them resets the phone; the interrupt pin (60) stays as the
-// firmware left it, nobody listens to it; the bus lock and the user interface are PongLights.c's.
+// firmware left it, nobody listens to it; the clock votes
+// are only written when one is missing; the bus lock and the user interface are PongLights.c's.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include "GeniI2c.h"
@@ -113,7 +114,8 @@ struct Aw20036State {
             !engine.open(kQup5Base, 0x4000u)) {
             return false;
         }
-        gcc.write(0x62008u, gcc.read(0x62008u) | (1u << 6) | (1u << 7) | (1u << 15));
+        constexpr unsigned votes = (1u << 6) | (1u << 7) | (1u << 15);
+        if ((gcc.read(0x62008u) & votes) != votes) gcc.write(0x62008u, gcc.read(0x62008u) | votes);  // touch and Wi-Fi write it too
         static const unsigned kClocks[] = {0x27004u, 0x27008u, 0x27610u};
         for (unsigned at : kClocks) {
             for (unsigned n = 0; n < 100u && (gcc.read(at) & 0x80000000u) && !(gcc.read(at) & 2u); ++n) {

@@ -30,14 +30,17 @@ static int lights_level SYSCTL_HANDLER_ARGS
     if (error || !req->newptr) return error;
     if (level<0 || level>chip->info->default_max_level) return EINVAL;
     lck_mtx_lock(&lights_lock);
-    if (!lights.ready && level) {
-        lights.ready=chip->init(++lights.starts,&lights.last);
-        lights.chip=lights.last.chip_id;
+    // After a bus error the chip is started anew, for 0 as well: nobody knows what it shows. 0 leaves a chip alone that was never started.
+    for (int tries=0;tries<2 && (level || lights.starts);tries++) {
+        error=0;
+        if (!lights.ready) {
+            lights.ready=chip->init(++lights.starts,&lights.last);
+            lights.chip=lights.last.chip_id;
+            if (!lights.ready) error=ENXIO;
+        }
+        if (!error && !chip->set_level((uint8_t)level,&lights.last)) {lights.ready=false;error=EIO;}
+        if (!error) {lights.level=level;break;}
     }
-    if (lights.ready) {
-        if (chip->set_level((uint8_t)level,&lights.last)) lights.level=level;
-        else {lights.ready=false;error=EIO;}                // the next write starts the chip anew
-    } else if (level) error=ENXIO;
     lck_mtx_unlock(&lights_lock);
     return error;
 }

@@ -268,6 +268,7 @@ lights_one() {          # the driver's own code, with the registers simulated
   grep -v '^#include <' "$package/Lights/PongAw20036Device.cpp" | sed -e 's/\*reinterpret_cast<volatile uint32_t \*>(base + off) = n;/sim_write(base + off, n);/' \
     -e 's/unsigned n = \*reinterpret_cast<volatile uint32_t \*>(base + off);/unsigned n = sim_read(base + off);/' >"$d/device.inc"
   [[ $(grep -c 'sim_write(base\|sim_read(base' "$d/device.inc") == 2 ]] || { echo "the source has moved"; return 1; }
+  grep -v '^#include <\|^#pragma unused' "$package/Lights/PongLights.c" >"$d/control.inc"
   clang -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$package/Usb/Host" -c "$package/Usb/Host/GeniI2c.c" -o "$d/bus.o" &&
     clang++ -std=c++20 -g -O1 -Wall -Wextra -Werror -Wno-format -Wno-unused-parameter -fsanitize=address,undefined -I"$d" -I"$package/Lights" -I"$package/Usb/Host" "$here/lights/lights_test.cpp" "$d/bus.o" -o "$d/lights" &&
     limit 60 "$d/lights"

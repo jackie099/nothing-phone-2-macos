@@ -168,17 +168,21 @@ static bool pulseRepeaterReset(bool &releasedHigh)
   for(unsigned tries=0;tries<20 && (status=PongSpmi::done(channel))==0x80000000u;tries++); // 20 ms in all
   return !status && read(Output,actual) && actual==value;
  };
+ // Try more than once: the repeater must never be left held in reset, by us or by an attempt before.
+ auto release=[&](uint8_t value,uint32_t &status,uint8_t &actual) {
+  for(unsigned attempt=0;attempt<3;++attempt) {
+   if(attempt)IOSleep(5);
+   if(write(value,status,actual))return true;
+  }
+  return false;
+ };
  const uint8_t softwareHigh=(output&~0x8fu)|0x80u;
  uint32_t assertStatus=0,releaseStatus=0;
  uint8_t assertValue=0xff,releaseValue=0xff;
- if(output!=softwareHigh && !write(softwareHigh,releaseStatus,releaseValue))return false;
+ if(output!=softwareHigh && !release(softwareHigh,releaseStatus,releaseValue))return false;
  const bool asserted=write(softwareHigh&~0x80u,assertStatus,assertValue);
  IOSleep(2);
- // Always retry releasing GPIO7: the repeater must never be left held in reset.
- for(unsigned attempt=0;attempt<3 && !releasedHigh;++attempt) {
-  if(attempt)IOSleep(5);
-  releasedHigh=write(softwareHigh,releaseStatus,releaseValue);
- }
+ releasedHigh=release(softwareHigh,releaseStatus,releaseValue);
  IOSleep(15);
  IOLog("Pong USB host: PM8350C GPIO7 reset original=%#x assert=%d(%x,%#x) release=%d(%x,%#x)\n",
        output,asserted,assertStatus,assertValue,releasedHigh,releaseStatus,releaseValue);
