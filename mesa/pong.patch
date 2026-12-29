@@ -12,7 +12,7 @@ diff --git a/meson.build b/meson.build
 diff --git a/meson.options b/meson.options
 --- a/meson.options
 +++ b/meson.options
-@@ -222,12 +222,19 @@
+@@ -222,11 +222,18 @@
    'freedreno-kmds',
    type : 'array',
    value : ['msm'],
@@ -22,17 +22,16 @@ diff --git a/meson.options b/meson.options
                  'gallium and vulkan driver',
  )
  
- option(
++option(
 +  'tu-darwin-abi-dir',
 +  type : 'string',
 +  value : '',
 +  description : 'Directory holding NativeAdrenoABI.h for the Turnip darwin kernel backend (freedreno-kmds=darwin)',
 +)
 +
-+option(
+ option(
    'amdgpu-virtio',
    type : 'boolean',
-   value : false,
 @@ -899,3 +906,14 @@
    value : false,
    description : 'Build panfrost Rust components.'
@@ -163,7 +162,7 @@ diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_d
  }
  
  static bool
-@@ -1258,10 +1251,16 @@
+@@ -1258,11 +1251,17 @@
     case nir_deref_type_array_wildcard:
        is_divergent |= src_divergent(deref->parent, state);
        break;
@@ -179,17 +178,19 @@ diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_d
 +         is_divergent |= !nir_variable_mode_is_uniform(deref->modes);
 +      }
        break;
-+   }
     }
++   }
  
     deref->def.divergent = is_divergent;
+    return is_divergent;
 diff --git a/src/compiler/nir/nir_lower_continue_constructs.c b/src/compiler/nir/nir_lower_continue_constructs.c
 --- a/src/compiler/nir/nir_lower_continue_constructs.c
 +++ b/src/compiler/nir/nir_lower_continue_constructs.c
-@@ -85,12 +85,34 @@
+@@ -84,13 +84,35 @@
+    return true;
  }
  
- static bool
++static bool
 +cf_list_ends_in_jump(struct exec_list *cf_list)
 +{
 +   foreach_list_typed(nir_cf_node, node, node, cf_list) {
@@ -207,7 +208,7 @@ diff --git a/src/compiler/nir/nir_lower_continue_constructs.c b/src/compiler/nir
 +   return false;
 +}
 +
-+static bool
+ static bool
  lower_continues_in_if(nir_if *nif, struct loop_simplify_state *state)
  {
     nir_block *then_block = nir_if_last_then_block(nif);
@@ -904,13 +905,10 @@ diff --git a/src/compiler/nir/nir_opt_dead_write_vars.c b/src/compiler/nir/nir_o
        case nir_intrinsic_load_deref: {
           nir_deref_instr *src = nir_src_as_deref(intrin->src[0]);
           if (nir_deref_mode_must_be(src, nir_var_read_only_modes))
-@@ -205,6 +207,20 @@
-       case nir_intrinsic_load_deref_transpose_amd: {
-          nir_deref_instr *src = nir_src_as_deref(intrin->src[0]);
-          clear_unused_for_modes(unused_writes, src->modes);
-+         break;
-+      }
-+
+@@ -208,6 +210,20 @@
+          break;
+       }
+ 
 +      case nir_intrinsic_memcpy_deref: {
 +         /* memcpy reads its source and writes its destination, so a store
 +          * feeding it must not be eliminated by a later store to the same
@@ -922,8 +920,11 @@ diff --git a/src/compiler/nir/nir_opt_dead_write_vars.c b/src/compiler/nir/nir_o
 +         nir_deref_instr *dst = nir_src_as_deref(intrin->src[0]);
 +         nir_deref_instr *src = nir_src_as_deref(intrin->src[1]);
 +         clear_unused_for_modes(unused_writes, src->modes | dst->modes);
-          break;
-       }
++         break;
++      }
++
+       case nir_intrinsic_store_deref: {
+          nir_deref_instr *dst = nir_src_as_deref(intrin->src[0]);
  
 diff --git a/src/compiler/nir/nir_opt_find_array_copies.c b/src/compiler/nir/nir_opt_find_array_copies.c
 --- a/src/compiler/nir/nir_opt_find_array_copies.c
@@ -978,13 +979,10 @@ diff --git a/src/compiler/nir/nir_opt_peephole_select.c b/src/compiler/nir/nir_o
           case nir_intrinsic_quad_swap_horizontal:
           case nir_intrinsic_quad_swap_vertical:
           case nir_intrinsic_quad_swap_diagonal:
-@@ -208,6 +206,20 @@
-          case nir_intrinsic_mbcnt_amd:
-          case nir_intrinsic_load_push_data_intel:
-             if (!alu_ok)
-+               return false;
-+            break;
-+
+@@ -211,6 +209,20 @@
+                return false;
+             break;
+ 
 +         case nir_intrinsic_read_invocation:
 +         case nir_intrinsic_quad_broadcast:
 +            if (!alu_ok)
@@ -996,9 +994,12 @@ diff --git a/src/compiler/nir/nir_opt_peephole_select.c b/src/compiler/nir/nir_o
 +             * where the invocation is constant and reject the rest.
 +             */
 +            if (!nir_src_is_const(intrin->src[1]))
-                return false;
-             break;
- 
++               return false;
++            break;
++
+          case nir_intrinsic_terminate:
+          case nir_intrinsic_terminate_if:
+          case nir_intrinsic_demote:
 diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_preamble.c
 --- a/src/compiler/nir/nir_opt_preamble.c
 +++ b/src/compiler/nir/nir_opt_preamble.c
@@ -1023,11 +1024,10 @@ diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_prea
     }
  }
  
-@@ -953,6 +950,24 @@
-    nir_builder *b = &preamble_builder;
+@@ -954,6 +951,24 @@
  
     replace_for_cf_list(b, &ctx, remap_table, &impl->body);
-+
+ 
 +   /* Store each value right after it is computed. This has to happen after
 +    * everything is cloned: inserting the next phi moves the cursor in front of
 +    * the stores of the phis before it, and everything cloned afterwards would
@@ -1045,9 +1045,10 @@ diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_prea
 +                         .base = state->offset,
 +                         .preamble_class = state->class);
 +   }
- 
++
     nir_builder builder = nir_builder_create(impl);
     b = &builder;
+ 
 diff --git a/src/compiler/nir/nir_opt_sink.c b/src/compiler/nir/nir_opt_sink.c
 --- a/src/compiler/nir/nir_opt_sink.c
 +++ b/src/compiler/nir/nir_opt_sink.c
@@ -1282,11 +1283,10 @@ diff --git a/src/compiler/nir/tests/builder_tests.cpp b/src/compiler/nir/tests/b
  
  } // namespace
  
-@@ -123,4 +124,25 @@
- 
+@@ -124,3 +125,24 @@
     ASSERT_EQ(nir_src_comp_as_uint(val, 0), 0x06050403);
     ASSERT_EQ(nir_src_comp_as_uint(val, 1), 0x0a090807);
-+}
+ }
 +
 +TEST_F(nir_constant_folding_test, ffma_fp16_no_double_rounding)
 +{
@@ -1307,7 +1307,7 @@ diff --git a/src/compiler/nir/tests/builder_tests.cpp b/src/compiler/nir/tests/b
 +
 +   ASSERT_EQ(nir_src_as_uint(val0), 0x3c31u);
 +   ASSERT_EQ(nir_src_as_uint(val1), 0x5801u);
- }
++}
 diff --git a/src/compiler/nir/tests/control_flow_tests.cpp b/src/compiler/nir/tests/control_flow_tests.cpp
 --- a/src/compiler/nir/tests/control_flow_tests.cpp
 +++ b/src/compiler/nir/tests/control_flow_tests.cpp
@@ -1431,12 +1431,10 @@ diff --git a/src/compiler/nir/tests/core_tests.cpp b/src/compiler/nir/tests/core
  
  namespace {
  
-@@ -115,6 +116,41 @@
-    ASSERT_TRUE(nir_cursors_equal(c, nir_before_impl(b->impl)));
- 
+@@ -117,4 +118,39 @@
     nir_validate_shader(b->shader, "after remove_and_dce");
-+}
-+
+ }
+ 
 +TEST(nir_constant_expressions_test, float_to_int_range)
 +{
 +   static const struct {
@@ -1470,8 +1468,8 @@ diff --git a/src/compiler/nir/tests/core_tests.cpp b/src/compiler/nir/tests/core
 +         EXPECT_EQ(nir_const_value_as_int(dst, dst_bit_size), c.result);
 +      }
 +   }
- }
- 
++}
++
  }
 diff --git a/src/compiler/nir/tests/vars_tests.cpp b/src/compiler/nir/tests/vars_tests.cpp
 --- a/src/compiler/nir/tests/vars_tests.cpp
@@ -1493,7 +1491,7 @@ diff --git a/src/compiler/nir/tests/vars_tests.cpp b/src/compiler/nir/tests/vars
 +   const struct glsl_type *array_type = glsl_array_type(glsl_int_type(), 4, 0);
 +   nir_variable *src = create_var(nir_var_function_temp, array_type, "src");
 +   nir_variable *dst = create_var(nir_var_function_temp, array_type, "dst");
- 
++
 +   for (int i = 0; i < 4; i++) {
 +      nir_def *value = nir_load_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, src), i));
 +      nir_store_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, dst), i), value, 1);
@@ -1510,7 +1508,7 @@ diff --git a/src/compiler/nir/tests/vars_tests.cpp b/src/compiler/nir/tests/vars
 +   nir_variable *src = create_var(nir_var_function_temp, array_type, "src");
 +   nir_variable *dst = create_var(nir_var_function_temp, array_type, "dst");
 +   nir_variable *cond = create_int(nir_var_mem_global, "cond");
-+
+ 
 +   nir_def *values[4];
 +   for (int i = 0; i < 4; i++)
 +      values[i] = nir_load_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, src), i));
@@ -1541,7 +1539,7 @@ diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/fr
        /* Whether the ray_intersection instruction is present. */
        bool has_ray_intersection;
  
-@@ -488,8 +493,46 @@
+@@ -488,9 +493,47 @@
  
        uint32_t max_texel_buffer_range_elements;
        uint32_t max_storage_buffer_range_bytes;
@@ -1582,12 +1580,13 @@ diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/fr
 +      uint32_t max_desc_prefetches_binning_vs;
     } props;
  };
-+
+ 
 +/* Lets out-of-tree users of ir3 check for the QCTDD11168486 workaround. */
 +#define FD_HAS_EP_LDC_K_SYNC_QUIRK 1
- 
++
  struct fd_dev_id {
     uint32_t gpu_id;
+    uint64_t chip_id;
 diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
@@ -1721,7 +1720,7 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
  #define REG_P0 62 /* predicate register */
  #define REG_P0_X regid(REG_P0, 0) /* p0.x */
  
-@@ -609,30 +610,51 @@
+@@ -609,29 +610,50 @@
  } cat6_desc_mode_t;
  
  static inline bool
@@ -1775,27 +1774,20 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
     }
  }
  
- static inline bool
++static inline bool
 +is_sat_compatible(opc_t opc)
 +{
 +   /* On a6xx saturation doesn't work on cat4 */
 +   return is_cat2_float(opc) || is_cat3_float(opc);
 +}
 +
-+static inline bool
+ static inline bool
  is_mad(opc_t opc)
  {
-    switch (opc) {
-@@ -785,44 +807,6 @@
-    case OPC_ISAM:
-    case OPC_ISAML:
-    case OPC_ISAMM:
--      return true;
--   default:
--      return false;
--   }
--}
--
+@@ -791,44 +813,6 @@
+    }
+ }
+ 
 -static inline bool
 -is_cat2_float(opc_t opc)
 -{
@@ -1828,9 +1820,15 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
 -   case OPC_MAD_F32:
 -   case OPC_SEL_F16:
 -   case OPC_SEL_F32:
-       return true;
-    default:
-       return false;
+-      return true;
+-   default:
+-      return false;
+-   }
+-}
+-
+ static inline bool
+ is_cat3_alt(opc_t opc)
+ {
 diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
 --- a/src/freedreno/ir3/ir3.c
 +++ b/src/freedreno/ir3/ir3.c
@@ -1940,7 +1938,16 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  struct ir3_register {
     BITMASK_ENUM(ir3_register_flags) flags;
  
-@@ -807,6 +810,198 @@
+@@ -478,6 +481,8 @@
+             IR3_MATCH_MODE_SAD = 0, /* Sum of Absolute Difference */
+             IR3_MATCH_MODE_SSD = 1, /* Sum of Squared Differences */
+          } match_mode; /* for block matching textures */
++         /* OPC_SAMGQ: the threads of a quad may have different gradients */
++         bool own_grad : 1;
+       } cat5;
+       struct {
+          type_t type;
+@@ -807,6 +812,198 @@
     struct ir3_cursor cursor;
  };
  
@@ -2139,7 +2146,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  uint32_t block_id(struct ir3_block *block);
  
  static inline struct ir3_block *
-@@ -891,6 +1086,9 @@
+@@ -891,6 +1088,9 @@
  bool ir3_should_double_threadsize(struct ir3_shader_variant *v,
                                    unsigned regs_count);
  
@@ -2149,7 +2156,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  struct ir3_block *ir3_block_create(struct ir3 *shader);
  
  struct ir3_instruction *ir3_build_instr(struct ir3_builder *builder, opc_t opc,
-@@ -1499,10 +1697,10 @@
+@@ -1499,10 +1699,10 @@
  static inline bool
  writes_addr0(struct ir3_instruction *instr)
  {
@@ -2164,7 +2171,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
     }
     return false;
  }
-@@ -1510,10 +1708,10 @@
+@@ -1510,10 +1710,10 @@
  static inline bool
  writes_addr1(struct ir3_instruction *instr)
  {
@@ -2179,7 +2186,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
     }
     return false;
  }
-@@ -1586,16 +1784,6 @@
+@@ -1586,16 +1786,6 @@
     }
  }
  
@@ -2196,7 +2203,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  static inline bool
  conflicts(struct ir3_register *a, struct ir3_register *b)
  {
-@@ -1887,188 +2075,6 @@
+@@ -1887,188 +2077,6 @@
     }
  }
  
@@ -2385,7 +2392,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  #define IR3_PASS(ir, pass, ...)                                                \
     ({                                                                          \
        bool progress = pass(ir, ##__VA_ARGS__);                                 \
-@@ -2116,15 +2122,26 @@
+@@ -2116,15 +2124,26 @@
  static inline bool
  is_ss_producer(struct ir3_instruction *instr)
  {
@@ -2416,7 +2423,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  }
  
  static inline bool
-@@ -2174,7 +2191,7 @@
+@@ -2174,7 +2193,7 @@
  {
     return is_tex_or_prefetch(instr) ||
        (is_load(instr) && !is_local_mem_load(instr)) ||
@@ -2425,7 +2432,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  }
  
  static inline bool
-@@ -2299,7 +2316,8 @@
+@@ -2299,7 +2318,8 @@
  bool ir3_lower_subgroups(struct ir3 *ir);
  
  /* legalize: */
@@ -2435,7 +2442,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  bool ir3_legalize_relative(struct ir3 *ir);
  
  static inline bool
-@@ -2735,7 +2753,7 @@
+@@ -2735,7 +2755,7 @@
     struct ir3_instruction *instr =                                             \
        ir3_build_instr(build, opc, dst_count, 1);                               \
     unsigned dst_flag = scalar_alu ? (a->dsts[0]->flags & IR3_REG_SHARED) : 0;  \
@@ -2444,7 +2451,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
        __ssa_dst(instr)->flags |= dst_flag;                                     \
     __ssa_src(instr, a, aflags);                                                \
     instr->flags |= flag;                                                       \
-@@ -2756,7 +2774,10 @@
+@@ -2756,7 +2776,10 @@
  /* clang-format on */
  #define INSTR1F(f, name)  __INSTR1(IR3_INSTR_##f, 1, name##_##f, OPC_##name,   \
                                     false)
@@ -2455,7 +2462,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  #define INSTR1S(name)     __INSTR1((ir3_instruction_flags)0, 1, name, OPC_##name, true)
  #define INSTR1NODST(name) __INSTR1((ir3_instruction_flags)0, 0, name, OPC_##name, false)
  
-@@ -3043,13 +3064,13 @@
+@@ -3043,13 +3066,13 @@
  INSTR1S(SQRT)
  
  /* cat5 instructions: */
@@ -2476,7 +2483,7 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
  
  static inline struct ir3_instruction *
  ir3_SAM(struct ir3_builder *build, opc_t opc, type_t type, unsigned wrmask,
-@@ -3069,7 +3090,10 @@
+@@ -3069,7 +3092,10 @@
        nreg++;
     }
  
@@ -2488,22 +2495,22 @@ diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
     sam->flags |= flags;
     __ssa_dst(sam)->wrmask = wrmask;
     if (flags & IR3_INSTR_S2EN) {
-@@ -3416,5 +3440,8 @@
- unsigned ir3_required_delay(struct ir3_legalize_state *state,
+@@ -3417,4 +3443,7 @@
                              struct ir3_compiler *compiler,
                              struct ir3_instruction *instr);
-+
+ 
 +bool ir3_prefetch_sam_needs_helpers(struct ir3_compiler *compiler,
 +                                    struct ir3_instruction *sam);
- 
++
  #endif /* IR3_H_ */
 diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
 --- a/src/freedreno/ir3/ir3_alias.c
 +++ b/src/freedreno/ir3/ir3_alias.c
-@@ -25,38 +25,46 @@
+@@ -24,39 +24,47 @@
+    return true;
  }
  
- static bool
++static bool
 +has_valid_alias_flags(struct ir3_register *src)
 +{
 +   /* We haven't seen any indication that aliasing supports the address
@@ -2513,7 +2520,7 @@ diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
 +   return !(src->flags & (IR3_REG_SHARED | IR3_REG_RELATIV | IR3_REG_ARRAY));
 +}
 +
-+static bool
+ static bool
  can_alias_src(struct ir3_register *src)
  {
 -   return is_reg_gpr(src) && !(src->flags & IR3_REG_SHARED);
@@ -2774,7 +2781,7 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
     barrier->cat7.g = true;
     if (ctx->compiler->gen < 6)
        barrier->cat7.l = true;
-@@ -2597,7 +2604,28 @@
+@@ -2597,6 +2604,27 @@
     }
  }
  
@@ -2783,7 +2790,7 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
 + * The result can be whatever the register held before. For booleans that
 + * breaks the 0/1 invariant, which has to be restored.
 + */
- static struct ir3_instruction *
++static struct ir3_instruction *
 +renormalize_bool_read(struct ir3_context *ctx, struct ir3_instruction *val)
 +{
 +   /* With QCTDD06363318_movs_half, val may be a mov with a 32-bit dst,
@@ -2799,10 +2806,9 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
 +      0);
 +}
 +
-+static struct ir3_instruction *
+ static struct ir3_instruction *
  emit_shfl(struct ir3_context *ctx, nir_intrinsic_instr *intr)
  {
-    assert(ctx->compiler->has_shfl);
 @@ -2609,6 +2637,9 @@
     shfl->cat6.shfl_mode = shfl_mode(intr);
     shfl->cat6.type = is_half(val) ? TYPE_U16 : TYPE_U32;
@@ -2844,7 +2850,82 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
        break;
     }
     case nir_intrinsic_prefetch_tex_ir3: {
-@@ -5590,6 +5631,7 @@
+@@ -3701,6 +3742,50 @@
+    return info;
+ }
+ 
++/* Does def have the same value in all four pixels of a quad? */
++static bool
++is_quad_uniform(struct ir3_context *ctx, nir_def *def, unsigned *budget)
++{
++   if (!def->divergent)
++      return true;
++   if (*budget == 0)
++      return false;
++   (*budget)--;
++
++   nir_instr *instr = nir_def_instr(def);
++   if (instr->type == nir_instr_type_alu) {
++      nir_alu_instr *alu = nir_instr_as_alu(instr);
++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
++         if (!is_quad_uniform(ctx, alu->src[i].src.ssa, budget))
++            return false;
++      }
++      return true;
++   }
++   if (instr->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++      switch (intr->intrinsic) {
++      case nir_intrinsic_ddx:
++      case nir_intrinsic_ddx_coarse:
++      case nir_intrinsic_ddy:
++      case nir_intrinsic_ddy_coarse:
++      case nir_intrinsic_load_front_face:
++         return true;
++      case nir_intrinsic_load_input: /* flat */
++         return ctx->so->type == MESA_SHADER_FRAGMENT;
++      case nir_intrinsic_load_ubo:
++      case nir_intrinsic_load_const_ir3:
++         for (unsigned i = 0; i < nir_intrinsic_infos[intr->intrinsic].num_srcs; i++) {
++            if (!is_quad_uniform(ctx, intr->src[i].ssa, budget))
++               return false;
++         }
++         return true;
++      default:
++         return false;
++      }
++   }
++   return false;
++}
++
+ static void
+ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
+ {
+@@ -4086,6 +4171,14 @@
+       sam = emit_sam(ctx, opc, info, type, MASK(ncomp), col0, col1);
+    }
+ 
++   bool own_grad = false;
++   if (tex->op == nir_texop_txd) {
++      unsigned budget = 64;
++      own_grad = !is_quad_uniform(ctx, nir_get_tex_src(tex, nir_tex_src_ddx), &budget) ||
++                 !is_quad_uniform(ctx, nir_get_tex_src(tex, nir_tex_src_ddy), &budget);
++      sam->cat5.own_grad = own_grad;
++   }
++
+    if (tex->op == nir_texop_block_match_ssd_qcom)
+       sam->cat5.match_mode = IR3_MATCH_MODE_SSD;
+ 
+@@ -4151,6 +4244,8 @@
+        */
+       sam = ir3_SAM(b, opc, type, 0b1000, flags | info.flags, info.samp_tex,
+                     col0, col1);
++      if (opc == OPC_SAMGQ)
++         sam->cat5.own_grad = own_grad;
+ 
+       array_insert(ctx->ir, ctx->ir->astc_srgb, sam);
+ 
+@@ -5590,6 +5685,7 @@
        struct ir3_builder build = ir3_builder_at(ir3_after_block(block));
  
        struct ir3_instruction *barrier = ir3_BAR(&build);
@@ -2852,7 +2933,7 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
        barrier->flags = IR3_INSTR_SS | IR3_INSTR_SY;
        barrier->barrier_class = IR3_BARRIER_EVERYTHING;
        array_insert(block, block->keeps, barrier);
-@@ -5799,6 +5841,8 @@
+@@ -5799,6 +5895,8 @@
        goto out;
     }
  
@@ -2861,7 +2942,7 @@ diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compil
     emit_instructions(ctx);
  
     if (ctx->error) {
-@@ -6187,7 +6231,7 @@
+@@ -6187,7 +6285,7 @@
     /* We need to do legalize after (for frag shader's) the "bary.f"
      * offsets (inloc) have been assigned.
      */
@@ -2912,7 +2993,7 @@ diff --git a/src/freedreno/ir3/ir3_context.c b/src/freedreno/ir3/ir3_context.c
 diff --git a/src/freedreno/ir3/ir3_cp.c b/src/freedreno/ir3/ir3_cp.c
 --- a/src/freedreno/ir3/ir3_cp.c
 +++ b/src/freedreno/ir3/ir3_cp.c
-@@ -150,26 +150,9 @@
+@@ -150,25 +150,8 @@
     /* in some cases, there are restrictions on (abs)/(neg) plus const..
      * so just evaluate those and clear the flags:
      */
@@ -2920,9 +3001,7 @@ diff --git a/src/freedreno/ir3/ir3_cp.c b/src/freedreno/ir3/ir3_cp.c
 -      reg->iim_val = abs(reg->iim_val);
 -      new_flags &= ~IR3_REG_SABS;
 -   }
-+   reg->iim_val = ir3_evaluate_src_mods(reg->iim_val, new_flags);
-+   new_flags &= ~IR3_REG_SRC_MODS;
- 
+-
 -   if (new_flags & IR3_REG_FABS) {
 -      reg->fim_val = fabs(reg->fim_val);
 -      new_flags &= ~IR3_REG_FABS;
@@ -2937,10 +3016,11 @@ diff --git a/src/freedreno/ir3/ir3_cp.c b/src/freedreno/ir3/ir3_cp.c
 -      reg->fim_val = -reg->fim_val;
 -      new_flags &= ~IR3_REG_FNEG;
 -   }
--
++   reg->iim_val = ir3_evaluate_src_mods(reg->iim_val, new_flags);
++   new_flags &= ~IR3_REG_SRC_MODS;
+ 
     reg->num = ir3_const_find_imm(ctx->so, reg->uim_val);
  
-    if (reg->num == INVALID_CONST_REG) {
 @@ -493,14 +476,8 @@
              }
           }
@@ -3049,21 +3129,21 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
        }
  
        /* cat5+ does not have an (ss) bit, if needed we need to
-@@ -825,8 +818,12 @@
+@@ -825,9 +818,11 @@
           state->cycle += delay;
        }
  
 +      /* samgq takes the gradient of the first thread of a quad for all four.
-+       * That is only right in fragment shaders, where the quad is on one
-+       * surface; the threads of a kernel have nothing to do with each other.
++       * That is only right where they have the same one, like a derivative.
 +       */
        if (ctx->compiler->samgq_workaround &&
 -          !is_compute_or_frag(ctx->type) &&
-+          ctx->type != MESA_SHADER_FRAGMENT &&
-           n->opc == OPC_SAMGQ) {
+-          n->opc == OPC_SAMGQ) {
++          n->opc == OPC_SAMGQ && n->cat5.own_grad) {
           struct ir3_instruction *samgp;
  
-@@ -874,7 +871,12 @@
+          list_delinit(&n->node);
+@@ -874,7 +869,12 @@
               * results before releasing the varying memory.
               */
              struct ir3_instruction *last_input = n;
@@ -3077,7 +3157,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
                 struct ir3_instruction *baryf;
  
                 /* (ss)bary.f (ei)r63.x, 0, r0.x */
-@@ -1085,7 +1087,7 @@
+@@ -1085,7 +1085,7 @@
     }
  }
  
@@ -3086,7 +3166,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
  retarget_jump(struct ir3_instruction *instr, struct ir3_block *new_target)
  {
     struct ir3_block *old_target = instr->cat0.target;
-@@ -1107,12 +1109,8 @@
+@@ -1107,12 +1107,8 @@
  
     instr->cat0.target = new_target;
  
@@ -3100,7 +3180,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
  }
  
  static bool
-@@ -1130,7 +1128,33 @@
+@@ -1130,6 +1126,32 @@
     }
  }
  
@@ -3116,7 +3196,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
 + * a jump itself, jumping over it would leave the thread parked at a jump
 + * without (jp), and it would never run again.
 + */
- static bool
++static bool
 +is_parked_loop_exit(struct ir3_block *block, struct ir3_instruction *instr)
 +{
 +   if (instr->opc != OPC_JUMP || list_is_singular(&block->instr_list) ||
@@ -3130,11 +3210,10 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
 +          prev->cat0.target->index <= block->index;
 +}
 +
-+static bool
+ static bool
  opt_jump(struct ir3 *ir)
  {
-    bool progress = false;
-@@ -1150,15 +1174,22 @@
+@@ -1150,15 +1172,22 @@
           if (!is_flow(instr) || !instr->cat0.target)
              continue;
  
@@ -3165,7 +3244,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
           }
        }
  
-@@ -1190,6 +1221,18 @@
+@@ -1190,6 +1219,18 @@
              continue;
           struct ir3_block *tblock = jumps[i]->cat0.target;
           if (&tblock->node == block->node.next) {
@@ -3184,7 +3263,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
              list_delinit(&jumps[i]->node);
              progress = true;
              break;
-@@ -1218,7 +1261,8 @@
+@@ -1218,7 +1259,8 @@
  {
     /* We only call this on the end block (in kill_sched) or after retargeting
      * all jumps to empty blocks (in mark_xvergence_points) so there's no need to
@@ -3194,7 +3273,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
      */
     assert(!list_is_empty(&block->instr_list));
  
-@@ -1242,7 +1286,23 @@
+@@ -1242,6 +1284,22 @@
   * that took the opposite path last time around. We already calculated them, we
   * just need to mark them with (jp).
   */
@@ -3202,7 +3281,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
 + * is_parked_loop_exit), but it needs an instruction to put (jp) on. This has to
 + * happen before the branch offsets are calculated.
 + */
- static void
++static void
 +fill_loop_exits(struct ir3 *ir)
 +{
 +   foreach_block (block, &ir->block_list) {
@@ -3214,11 +3293,10 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
 +   }
 +}
 +
-+static void
+ static void
  mark_xvergence_points(struct ir3 *ir)
  {
-    foreach_block (block, &ir->block_list) {
-@@ -1621,13 +1681,25 @@
+@@ -1621,13 +1679,25 @@
     }
  }
  
@@ -3245,7 +3323,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
                     struct ir3_instruction *instr)
  {
     if (instr->flags & IR3_INSTR_NEEDS_HELPERS) {
-@@ -1668,6 +1740,17 @@
+@@ -1668,6 +1738,17 @@
     case OPC_DSXPP_1:
     case OPC_DSYPP_1: {
        if (instr->opc == OPC_SAM && has_dummy_dst(instr)) {
@@ -3263,7 +3341,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
           /* sam requires helper invocations except for dummy prefetch
            * instructions.
            */
-@@ -1776,7 +1859,7 @@
+@@ -1776,7 +1857,7 @@
           }
  
           foreach_instr_rev (instr, &block->instr_list) {
@@ -3272,7 +3350,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
  
              /* We only care about the last instruction needing helpers. */
              if (instr->flags & IR3_INSTR_NEEDS_HELPERS) {
-@@ -2454,7 +2537,8 @@
+@@ -2454,7 +2535,8 @@
  }
  
  bool
@@ -3282,7 +3360,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
  {
     struct ir3_legalize_ctx *ctx = rzalloc(ir, struct ir3_legalize_ctx);
     bool progress;
-@@ -2534,7 +2618,7 @@
+@@ -2534,7 +2616,7 @@
        }
     }
  
@@ -3291,7 +3369,7 @@ diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
        !pred_in_preamble && !relative_in_preamble &&
        ir->compiler->info->props.has_early_preamble &&
        !(ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE);
-@@ -2631,6 +2715,7 @@
+@@ -2631,6 +2713,7 @@
  
     ir3_insert_alias_tex(ir);
     align_aliases(ir);
@@ -3332,11 +3410,10 @@ diff --git a/src/freedreno/ir3/ir3_lower_parallelcopy.c b/src/freedreno/ir3/ir3_
     for (unsigned i = 0; i < ctx->entry_count; i++) {
        struct copy_entry *entry = &ctx->entries[i];
        if (entry->done)
-@@ -405,24 +421,6 @@
-       }
+@@ -406,24 +422,6 @@
  
        do_swap(compiler, instr, entry);
--
+ 
 -      /* Split any blocking copies whose sources are only partially
 -       * contained within our destination.
 -       */
@@ -3354,18 +3431,19 @@ diff --git a/src/freedreno/ir3/ir3_lower_parallelcopy.c b/src/freedreno/ir3/ir3_
 -            }
 -         }
 -      }
- 
+-
        /* Update sources of blocking copies.
         *
+        * Note: at this point, every blocking copy's source should be
 diff --git a/src/freedreno/ir3/ir3_lower_subgroups.c b/src/freedreno/ir3/ir3_lower_subgroups.c
 --- a/src/freedreno/ir3/ir3_lower_subgroups.c
 +++ b/src/freedreno/ir3/ir3_lower_subgroups.c
-@@ -6,7 +6,143 @@
+@@ -6,6 +6,142 @@
  #include "ir3.h"
  #include "ir3_nir.h"
  #include "util/ralloc.h"
 +#include <stdlib.h>
- 
++
 +#define NM_FUSE_FORBIDDEN_FLAGS                                                \
 +   (IR3_INSTR_SS | IR3_INSTR_SY | IR3_INSTR_JP | IR3_INSTR_EQ |                \
 +    IR3_INSTR_UL | IR3_INSTR_EOLM | IR3_INSTR_EOGM | IR3_INSTR_EOSTSC)
@@ -3500,16 +3578,13 @@ diff --git a/src/freedreno/ir3/ir3_lower_subgroups.c b/src/freedreno/ir3/ir3_low
 +   }
 +   return true;
 +}
-+
+ 
  /* Lower several macro-instructions needed for shader subgroup support that
   * must be turned into if statements. We do this after RA and post-RA
-  * scheduling to give the scheduler a chance to rearrange them, because RA
-@@ -280,6 +416,108 @@
+@@ -282,6 +418,108 @@
        return false;
-    default:
-       return false;
-+   }
-+
+    }
+ 
 +   if (instr->opc == OPC_SCAN_CLUSTERS_MACRO && instr->srcs_count == 2 &&
 +       nm_fuse_reduce_enabled()) {
 +      struct ir3_instruction *macros[4] = { instr, NULL, NULL, NULL };
@@ -3610,9 +3685,11 @@ diff --git a/src/freedreno/ir3/ir3_lower_subgroups.c b/src/freedreno/ir3/ir3_low
 +         list_delinit(&last_macro->node);
 +         return true;
 +      }
-    }
- 
++   }
++
     struct ir3_block *before_block = *block;
+    struct ir3_block *after_block = split_block(ir, before_block, instr);
+ 
 diff --git a/src/freedreno/ir3/ir3_merge_regs.c b/src/freedreno/ir3/ir3_merge_regs.c
 --- a/src/freedreno/ir3/ir3_merge_regs.c
 +++ b/src/freedreno/ir3/ir3_merge_regs.c
@@ -3664,11 +3741,11 @@ diff --git a/src/freedreno/ir3/ir3_merge_regs.c b/src/freedreno/ir3/ir3_merge_re
 +      while (a_dom_index >= 0 &&
 +             !def_dominates(a_dom[a_dom_index].reg, current.reg)) {
 +         a_dom_index--;
-       }
++      }
 +      while (b_dom_index >= 0 &&
 +             !def_dominates(b_dom[b_dom_index].reg, current.reg)) {
 +         b_dom_index--;
-+      }
+       }
  
 -      /* TODO: in the original paper, just dom[dom_index] needs to be
 +      /* TODO: in the original paper, just other_dom[other_dom_index] needs to be
@@ -4393,11 +4470,10 @@ diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
     /* verify that progress is always set */
     assert(!ir3_optimize_loop(so->compiler, &optimize_options, s));
  
-@@ -2084,4 +2730,58 @@
-       .def = offset,
+@@ -2085,3 +2731,57 @@
        .shift = offset_shift,
     };
-+}
+ }
 +
 +/* Early preamble may execute even if no shader invocations are dynamically
 + * executed. In order for this to be safe, every instruction must be
@@ -4451,7 +4527,7 @@ diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
 +   }
 +
 +   return true;
- }
++}
 diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
 --- a/src/freedreno/ir3/ir3_nir.h
 +++ b/src/freedreno/ir3/ir3_nir.h
@@ -4904,12 +4980,12 @@ diff --git a/src/freedreno/ir3/ir3_nir_opt_preamble.c b/src/freedreno/ir3/ir3_ni
        if (intrin->intrinsic == nir_intrinsic_load_ubo)
           nir_prefetch_ubo_ir3(b, descs[0]);
        else
-@@ -729,7 +1021,19 @@
+@@ -729,6 +1021,18 @@
  ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v)
  {
     const struct ir3_const_state *const_state = ir3_const_state(v);
 +   const struct fd_dev_info *info = v->compiler->info;
- 
++
 +   unsigned max_prefetches;
 +   if (v->binning_pass)
 +      max_prefetches = info->props.max_desc_prefetches_binning_vs;
@@ -4920,10 +4996,9 @@ diff --git a/src/freedreno/ir3/ir3_nir_opt_preamble.c b/src/freedreno/ir3/ir3_ni
 +   assert(max_prefetches <= MAX_PREFETCHES);
 +   if (max_prefetches == 0)
 +      return false;
-+
+ 
     nir_function_impl *main = nir_shader_get_entrypoint(nir);
     struct set instr_set;
-    nir_instr_set_init(&instr_set, NULL);
 @@ -737,7 +1041,9 @@
     nir_function_impl *preamble = main->preamble ? main->preamble->impl : NULL;
     nir_builder b;
@@ -5054,7 +5129,7 @@ diff --git a/src/freedreno/ir3/ir3_ra.c b/src/freedreno/ir3/ir3_ra.c
              continue;
           }
  
-@@ -2712,33 +2716,31 @@
+@@ -2712,32 +2716,30 @@
     /* Account for the base register, which needs to be available everywhere. */
     limit->full += 2;
  
@@ -5086,7 +5161,7 @@ diff --git a/src/freedreno/ir3/ir3_ra.c b/src/freedreno/ir3/ir3_ra.c
  
     bool double_threadsize = ir3_should_double_threadsize(v, 0);
 -   unsigned threads_per_wg;
- 
+-
 -   if (v->local_size_variable) {
 -      if (v->type == MESA_SHADER_KERNEL) {
 -         threads_per_wg = compiler->info->threadsize_base * (double_threadsize ? 2 : 1);
@@ -5097,10 +5172,9 @@ diff --git a/src/freedreno/ir3/ir3_ra.c b/src/freedreno/ir3/ir3_ra.c
 -   } else {
 -      threads_per_wg = v->local_size[0] * v->local_size[1] * v->local_size[2];
 -   }
--
+ 
     /* The register file is grouped into reg_size_vec4 number of parts.
      * Each part has enough registers to add a single vec4 register to
-     * each thread of a single-sized wave-pair. With double threadsize
 @@ -2747,25 +2749,16 @@
      * parts each could get.
      */
@@ -5561,7 +5635,7 @@ diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
     unsigned *next_use_end;
     unsigned *next_use_start;
  
-@@ -197,14 +203,31 @@
+@@ -197,13 +203,30 @@
     return 1 + instr->repeat;
  }
  
@@ -5587,15 +5661,14 @@ diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
 +   const BITSET_WORD *live_in = ctx->live->live_in[block->index];
 +   const BITSET_WORD *live_out = ctx->live->live_out[block->index];
 +   unsigned name, n = 0;
- 
++
 +   /* tmp_next_use is UINT_MAX for every value between calls. */
 +   BITSET_FOREACH_SET (name, live_out, defs)
 +      tmp_next_use[name] = state->next_use_end[n++];
-+
+ 
     unsigned cycle = state->cycles;
     foreach_instr_rev (instr, &block->instr_list) {
-       ra_foreach_dst (dst, instr) {
-@@ -238,9 +261,17 @@
+@@ -238,8 +261,16 @@
        }
     }
  
@@ -5604,17 +5677,16 @@ diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
 +   n = 0;
 +   BITSET_FOREACH_SET (name, live_in, defs)
 +      state->next_use_start[n++] = tmp_next_use[name];
- 
++
 +   BITSET_FOREACH_SET (name, live_out, defs)
 +      tmp_next_use[name] = UINT_MAX;
 +   foreach_instr (instr, &block->instr_list) {
 +      ra_foreach_src (src, instr)
 +         tmp_next_use[src->def->name] = UINT_MAX;
 +   }
-+
+ 
     bool progress = false;
     for (unsigned i = 0; i < block->predecessors_count; i++) {
-       const struct ir3_block *pred = block->predecessors[i];
 @@ -254,14 +285,24 @@
        bool loop_exit = pred->loop_depth < block->loop_depth;
        unsigned block_distance = pred_state->cycles + (loop_exit ? 100000 : 0);
@@ -5858,7 +5930,8 @@ diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autot
      * incorrect decision towards SYSMEM tends to be far less impactful than an incorrect decision towards GMEM, which
      * can cause significant performance issues.
 diff --git a/src/freedreno/vulkan/tu_builtin_cache.cc b/src/freedreno/vulkan/tu_builtin_cache.cc
---- a/src/freedreno/vulkan/tu_builtin_cache.cc
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_builtin_cache.cc
 @@ -0,0 +1,259 @@
 +/* SPDX-License-Identifier: MIT */
@@ -6121,7 +6194,8 @@ diff --git a/src/freedreno/vulkan/tu_builtin_cache.cc b/src/freedreno/vulkan/tu_
 +   return valid ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
 +}
 diff --git a/src/freedreno/vulkan/tu_builtin_cache.h b/src/freedreno/vulkan/tu_builtin_cache.h
---- a/src/freedreno/vulkan/tu_builtin_cache.h
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_builtin_cache.h
 @@ -0,0 +1,8 @@
 +/* SPDX-License-Identifier: MIT */
@@ -6266,22 +6340,21 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     enum a6xx_format fmt = (enum a6xx_format) pkt_field_get(
        A6XX_RB_A2D_DEST_BUFFER_INFO_COLOR_FORMAT, dst_info);
     enum pipe_format dst_format = iview->format;
-@@ -563,7 +661,15 @@
+@@ -563,6 +661,14 @@
     tu_cs_image_flag_ref(cs, iview, layer);
  }
  
 +template <chip CHIP>
- static void
++static void
 +r2d_dst(struct tu_cs *cs, const struct fdl6_view *iview, uint32_t layer,
 +        enum pipe_format src_format)
 +{
 +   r2d_dst_impl<CHIP>(cs, iview, layer, src_format, false);
 +}
 +
-+static void
+ static void
  r2d_dst_depth(struct tu_cs *cs, const struct tu_image_view *iview, uint32_t layer)
  {
-    tu_cs_emit_pkt4(cs, REG_A6XX_RB_A2D_DEST_BUFFER_INFO, 4);
 @@ -981,33 +1087,39 @@
  compile_shader(struct tu_device *dev, struct nir_shader *nir,
                 unsigned consts, unsigned *offset, enum global_shader idx)
@@ -6386,21 +6459,21 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
  
     enum a6xx_format fmt = (enum a6xx_format) pkt_field_get(
        A6XX_RB_MRT_BUF_INFO_COLOR_FORMAT, mrt_buf_info);
-@@ -1699,6 +1819,14 @@
+@@ -1697,6 +1817,14 @@
+       tu_cs_emit_regs(cs, GRAS_SU_RENDER_CNTL(CHIP));
+ }
  
- template <chip CHIP>
- static void
++template <chip CHIP>
++static void
 +r3d_dst(struct tu_cs *cs, const struct fdl6_view *iview, uint32_t layer,
 +        enum pipe_format src_format)
 +{
 +   r3d_dst_impl<CHIP>(cs, iview, layer, src_format, false);
 +}
 +
-+template <chip CHIP>
-+static void
+ template <chip CHIP>
+ static void
  r3d_dst_depth(struct tu_cs *cs, const struct tu_image_view *iview, uint32_t layer)
- {
-    tu_cs_emit_regs(cs,
 @@ -1784,6 +1912,8 @@
     } else {
        RB_MRT_BUF_INFO = iview->view.RB_MRT_BUF_INFO;
@@ -6504,7 +6577,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     }
  
 +   bool has_no_height4_pad = false;
-    if (cmd->device->physical_device->info->props.has_generic_clear &&
++   if (cmd->device->physical_device->info->props.has_generic_clear &&
 +       cmd->state.attachments && cmd->state.subpass) {
 +      const struct tu_subpass *subpass = cmd->state.subpass;
 +      for (uint32_t i = 0; i < attachmentCount; i++) {
@@ -6524,7 +6597,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
 +      }
 +   }
 +
-+   if (cmd->device->physical_device->info->props.has_generic_clear &&
+    if (cmd->device->physical_device->info->props.has_generic_clear &&
         /* Both having predication and not knowing layout could be solved
          * by cs patching, which is exactly what prop driver is doing.
          * We don't implement it because we don't expect a reasonable impact.
@@ -6625,16 +6698,16 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     }
  
     r3d_src_gmem<CHIP>(cmd, cs, src_iview, src_format, dst_format, gmem_offset, cpp);
-@@ -5979,6 +6199,9 @@
- 
-    /* Unaligned store is incredibly rare in CTS, we have to force it to test. */
+@@ -5981,6 +6201,9 @@
     if (TU_DEBUG(UNALIGNED_STORE))
-+      return true;
-+
-+   if (tu_attachment_unpadded(cmd, iview))
        return true;
  
++   if (tu_attachment_unpadded(cmd, iview))
++      return true;
++
     unsigned render_area_count =
+       cmd->state.per_layer_render_area ? cmd->state.pass->num_views : 1;
+ 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.h b/src/freedreno/vulkan/tu_clear_blit.h
 --- a/src/freedreno/vulkan/tu_clear_blit.h
 +++ b/src/freedreno/vulkan/tu_clear_blit.h
@@ -6709,7 +6782,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   TU_GMEM_OBS_FORCED_SYSMEM    = 1u << 8,
 +};
 +
- static bool
++static bool
 +tu_pass_has_no_linear_height4_pad_attachment(const struct tu_cmd_buffer *cmd)
 +{
 +   if (!cmd->state.pass || !cmd->state.attachments)
@@ -6722,7 +6795,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   return false;
 +}
 +
-+static bool
+ static bool
  use_sysmem_rendering(struct tu_cmd_buffer *cmd,
                       tu_autotune::rp_ctx_t *rp_ctx,
                       tu_autotune::rp_key_opt rp_key)
@@ -6800,14 +6873,14 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
        cmd->state.rp.gmem_disable_reason = "Uses tessellation shaders";
 -      return true;
 +      return select(2, true);
-    }
- 
++   }
++
 +   if (tu_pass_has_no_linear_height4_pad_attachment(cmd)) {
 +      cmd->state.rp.disable_gmem = true;
 +      cmd->state.rp.gmem_disable_reason = "no_linear_height4_pad attachment";
 +      return select(3, true);
-+   }
-+
+    }
+ 
     if (cmd->state.rp.disable_gmem) {
        /* gmem_disable_reason is set where disable_gmem is set. */
 -      return true;
@@ -6850,8 +6923,8 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
        cmd->state.rp.gmem_disable_reason = "Too many tiles and HW binning is not possible";
 -      return true;
 +      return select(7, true);
-    }
- 
++   }
++
 +   /* An attachment in lazily allocated memory that has none yet (a transient attachment, Metal's memoryless texture) keeps none in
 +    * GMEM rendering, where it lives in tile memory alone, while SYSMEM rendering makes its memory for good
 +    * (tu_allocate_transient_attachments). The autotuner's choice, SYSMEM by default for passes of few draws, is a matter of bandwidth,
@@ -6869,8 +6942,8 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   if (forced_sysmem) {
 +      cmd->state.rp.gmem_disable_reason = "TU_DEBUG(SYSMEM)";
 +      return select(9, true);
-+   }
-+
+    }
+ 
     tu_autotune::render_mode optimal_mode =
        cmd->device->autotune->get_optimal_mode(cmd, rp_ctx, rp_key);
     bool use_sysmem = optimal_mode == tu_autotune::render_mode::SYSMEM;
@@ -6931,7 +7004,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
     }
  }
  
-@@ -4039,8 +4166,689 @@
+@@ -4039,6 +4166,687 @@
     tu_trace_end_render_pass<CHIP>(cmd, false);
  }
  
@@ -7012,7 +7085,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   return bo->iova + (seq % 512) * 16;
 +}
 +
- template <chip CHIP>
++template <chip CHIP>
 +static void
 +tu_pass_stamp(struct tu_cs *cs, uint64_t iova)
 +{
@@ -7489,7 +7562,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   return 0;
 +}
 +
- void
++void
 +tu_phase1_note_submit(struct tu_device *device,
 +                      struct tu_cmd_buffer **cmd_buffers,
 +                      uint32_t cmdbuf_count,
@@ -7616,11 +7689,9 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   return (uint32_t)(sizeof(hdr) + (size_t)count * sizeof(struct tu_phase1_corr_record));
 +}
 +
-+template <chip CHIP>
-+void
+ template <chip CHIP>
+ void
  tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
-               const VkOffset2D *fdm_offsets)
- {
 @@ -4050,10 +4858,23 @@
     tu_autotune::rp_key_opt rp_key = cmd_buffer->device->autotune->emit_preempt_latency_tracking_rp_hash(cmd_buffer);
  
@@ -8141,19 +8212,19 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
     void *data = ralloc_size(cmd->patchpoints_ctx, state_size);
     memcpy(data, state, state_size);
     assert(cs->writeable);
-@@ -975,6 +992,12 @@
- void
+@@ -976,6 +993,12 @@
  tu7_set_thread_both_patchpoint(struct tu_cmd_buffer *cmd,
                                 struct tu_cs *cs);
-+
+ 
 +void
 +tu_phase1_note_submit(struct tu_device *device,
 +                      struct tu_cmd_buffer **cmd_buffers,
 +                      uint32_t cmdbuf_count,
 +                      uint32_t kernel_fence);
- 
++
  /* For bin offsetting we want to do "Euclidean division," where the remainder
   * (i.e. the offset of the bin) is always positive. Unfortunately C/C++
+  * remainder and division don't do this, so we have to implement it ourselves.
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
@@ -8352,7 +8423,8 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
  
     uint32_t attachment_count;
 diff --git a/src/freedreno/vulkan/tu_frame_diagnostic.h b/src/freedreno/vulkan/tu_frame_diagnostic.h
---- a/src/freedreno/vulkan/tu_frame_diagnostic.h
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_frame_diagnostic.h
 @@ -0,0 +1,42 @@
 +/* SPDX-License-Identifier: MIT */
@@ -8400,10 +8472,11 @@ diff --git a/src/freedreno/vulkan/tu_frame_diagnostic.h b/src/freedreno/vulkan/t
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -123,6 +123,32 @@
+@@ -122,6 +122,32 @@
+    }
  }
  
- static bool
++static bool
 +tu_darwin_explicit_linear_exact_height(void)
 +{
 +   static int cached = -1;
@@ -8429,10 +8502,9 @@ diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
 +   return val != 0;
 +}
 +
-+static bool
+ static bool
  tu_is_r8g8(enum pipe_format format)
  {
-    return (util_format_get_blocksize(format) == 2) &&
 @@ -744,6 +770,64 @@
        layout->tile_mode = tile_mode;
        layout->ubwc = ubwc_enabled;
@@ -8540,10 +8612,11 @@ diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
 diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 --- a/src/freedreno/vulkan/tu_knl.cc
 +++ b/src/freedreno/vulkan/tu_knl.cc
-@@ -86,6 +86,19 @@
+@@ -85,6 +85,19 @@
+    return VK_SUCCESS;
  }
  
- VkResult
++VkResult
 +tu_bo_init_host(struct tu_device *dev, struct tu_bo **bo, void *pointer, uint64_t size)
 +{
 +   if (!dev->instance->knl->bo_init_host)
@@ -8556,14 +8629,14 @@ diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 +   return VK_SUCCESS;
 +}
 +
-+VkResult
+ VkResult
  tu_bo_init_dmabuf(struct tu_device *dev,
                    struct tu_bo **bo,
-                   uint64_t size,
-@@ -306,6 +319,27 @@
+@@ -305,6 +318,27 @@
+                                                  num_entries);
  }
  
- void
++void
 +tu_submit_begin_command_buffer(struct tu_device *dev, void *submit)
 +{
 +   if (dev->instance->knl->submit_begin_command_buffer)
@@ -8584,15 +8657,13 @@ diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 +                                              reasons, seq, entries, entry_count);
 +}
 +
-+void
+ void
  tu_submit_add_bind(struct tu_device *dev,
                     void *_submit,
-                    struct tu_sparse_vma *vma, uint64_t vma_offset,
-@@ -361,6 +395,14 @@
-    if (TU_DEBUG(STARTUP))
+@@ -362,6 +396,14 @@
        mesa_logi("Found compatible device '%s'.", path);
  
-+   return result;
+    return result;
 +#elif defined(TU_HAS_DARWIN)
 +   struct tu_instance *instance =
 +      container_of(vk_instance, struct tu_instance, vk);
@@ -8600,9 +8671,10 @@ diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 +   VkResult result = tu_knl_darwin_load(instance);
 +   if (result == VK_SUCCESS && TU_DEBUG(STARTUP))
 +      mesa_logi("Found the NativeAdreno kernel client.");
-    return result;
++   return result;
  #else
     return VK_ERROR_INCOMPATIBLE_DRIVER;
+ #endif
 diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
 --- a/src/freedreno/vulkan/tu_knl.h
 +++ b/src/freedreno/vulkan/tu_knl.h
@@ -8669,11 +8741,10 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
  
  struct _drmVersion;
  VkResult tu_knl_drm_msm_load(struct tu_instance *instance,
-@@ -314,6 +342,18 @@
- tu_submit_add_entries(struct tu_device *dev, void *submit,
+@@ -315,6 +343,18 @@
                        struct tu_cs_entry *entries,
                        unsigned num_entries);
-+
+ 
 +void
 +tu_submit_begin_command_buffer(struct tu_device *dev, void *submit);
 +
@@ -8685,11 +8756,13 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
 +                       uint32_t reasons, uint64_t seq,
 +                       const struct vk_darwin_access_entry *entries,
 +                       uint32_t entry_count);
- 
++
  void
  tu_submit_add_bind(struct tu_device *device,
+                    void *_submit,
 diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
---- a/src/freedreno/vulkan/tu_knl_darwin.cc
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
 @@ -0,0 +1,2714 @@
 +#include "tu_frame_diagnostic.h"
@@ -11452,12 +11525,10 @@ diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
     for (enum tu_gmem_layout layout = (enum tu_gmem_layout) 0;
          layout < TU_GMEM_LAYOUT_COUNT;
          layout = (enum tu_gmem_layout)(layout + 1)) {
-@@ -873,6 +909,32 @@
-             att->cpp + att->cpp / att->samples;
-       }
+@@ -875,6 +911,32 @@
     }
-+}
-+
+ }
+ 
 +void
 +tu_render_pass_update_store_state(struct tu_device *device,
 +                                  struct tu_render_pass *pass)
@@ -11482,9 +11553,11 @@ diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
 +   }
 +
 +   tu_render_pass_bandwidth_config(pass);
- }
- 
++}
++
  static void
+ attachment_set_ops(struct tu_device *device,
+                    struct tu_render_pass_attachment *att,
 diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
 --- a/src/freedreno/vulkan/tu_pass.h
 +++ b/src/freedreno/vulkan/tu_pass.h
@@ -11685,16 +11758,16 @@ diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
     result =
        tu_queue_submit(queue, submit, vk_submit->waits, vk_submit->wait_count,
                        vk_submit->signals, vk_submit->signal_count,
-@@ -562,6 +584,9 @@
-       pthread_mutex_unlock(&device->submit_mutex);
+@@ -563,6 +585,9 @@
        goto out;
     }
-+
+ 
 +   if (device->phase1_obs && cmdbuf_count)
 +      tu_phase1_note_submit(device, cmd_buffers, cmdbuf_count, (uint32_t)queue->fence);
- 
++
     tu_debug_bos_print_stats(device);
  
+    if (u_trace_submission_data) {
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
@@ -11882,10 +11955,11 @@ diff --git a/src/util/ralloc.c b/src/util/ralloc.c
 diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
 --- a/src/vulkan/runtime/vk_queue.c
 +++ b/src/vulkan/runtime/vk_queue.c
-@@ -226,9 +226,53 @@
+@@ -225,10 +225,54 @@
+    }
  }
  
- static void
++static void
 +vk_darwin_manifest_insert_entry(struct vk_darwin_access_entry *entries,
 +                                uint32_t *count,
 +                                bool *complete,
@@ -11928,7 +12002,7 @@ diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
 +   (*count)++;
 +}
 +
-+static void
+ static void
  vk_queue_submit_free(struct vk_queue *queue,
                       struct vk_queue_submit *submit)
  {
@@ -11989,11 +12063,10 @@ diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
     vk_queue_submit_free(queue, first);
     vk_queue_submit_free(queue, second);
  
-@@ -911,6 +1001,46 @@
-    const VkPerformanceQuerySubmitInfoKHR *perf_info =
+@@ -912,6 +1002,46 @@
        vk_find_struct_const(info->pNext, PERFORMANCE_QUERY_SUBMIT_INFO_KHR);
     submit->perf_pass_index = perf_info ? perf_info->counterPassIndex : 0;
-+
+ 
 +   const struct vk_darwin_submit_access_manifest *man = NULL;
 +   vk_foreach_struct_const(ext, info->pNext) {
 +      if (ext->sType == VK_STRUCTURE_TYPE_DARWIN_SUBMIT_ACCESS_MANIFEST_UNIXNU) {
@@ -12033,9 +12106,10 @@ diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
 +         }
 +      }
 +   }
- 
++
     for (uint32_t i = 0; i < info->wait_count; i++)
        vk_queue_submit_add_semaphore_wait(queue, submit, &info->waits[i]);
+ 
 diff --git a/src/vulkan/runtime/vk_queue.h b/src/vulkan/runtime/vk_queue.h
 --- a/src/vulkan/runtime/vk_queue.h
 +++ b/src/vulkan/runtime/vk_queue.h
@@ -12111,19 +12185,20 @@ diff --git a/src/vulkan/runtime/vk_sync_timeline.c b/src/vulkan/runtime/vk_sync_
     list_inithead(&state->pending_points);
     list_inithead(&state->free_points);
  
-@@ -393,8 +394,12 @@
+@@ -393,9 +394,13 @@
     list_addtail(&point->link, &state->pending_points);
  
     int ret = u_cnd_monotonic_broadcast(&state->cond);
 +   void (*on_point_install)(struct vk_device *device) = state->on_point_install;
  
     mtx_unlock(&state->mutex);
-+
+ 
 +   if (on_point_install)
 +      on_point_install(device);
- 
++
     if (ret == thrd_error)
        return vk_errorf(device, VK_ERROR_UNKNOWN, "cnd_broadcast failed");
+ 
 diff --git a/src/vulkan/runtime/vk_sync_timeline.h b/src/vulkan/runtime/vk_sync_timeline.h
 --- a/src/vulkan/runtime/vk_sync_timeline.h
 +++ b/src/vulkan/runtime/vk_sync_timeline.h
