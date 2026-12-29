@@ -1,6 +1,6 @@
 #!/bin/sh
 # pong-panel-up.sh (root cron, every 2 s in the first minutes, then every minute): turn on native macOS brightness once per boot.
-# Acts only when the desktop is up (touch 208, GPU 5), uptime >= 60 s, the panel controls exist and
+# Acts only when the desktop is up (touch 208, GPU 5), uptime >= 30 s, the panel controls exist and
 # native brightness is not ready yet. Never retries after a negative panel state. Pause: touch the pause file.
 PATH=/usr/sbin:/usr/bin:/bin:/sbin
 [ "$1" = locked ] || exec /usr/bin/lockf -k -s -t 0 /private/var/run/pong-up.lock "$0" locked  # one of the two scripts at a time
@@ -8,7 +8,7 @@ LOG=/private/var/log/pong-panel-up.log
 [ -f /private/var/tmp/pong-panel-up.pause ] && exit 0
 sysctl -n kern.pong_panel_ui_ready >/dev/null 2>&1 || exit 0
 [ "$(sysctl -n kern.pong_panel_ui_ready)" = 1 ] && exit 0
-up=$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+),.*/\1/'); now=$(date +%s); [ $((now-up)) -ge 60 ] || exit 0
+up=$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+),.*/\1/'); now=$(date +%s); [ $((now-up)) -ge 30 ] || exit 0
 [ "$(sysctl -n kern.pong_touch)" = 208 ] && [ "$(sysctl -n kern.pong_gpu)" = 5 ] || exit 0
 st=$(sysctl -n kern.pong_panel_state)
 case "$st" in -*) echo "$(date '+%F %T') panel state $st, not touching" >> $LOG; exit 0;; esac

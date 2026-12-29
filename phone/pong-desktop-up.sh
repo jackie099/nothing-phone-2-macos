@@ -8,6 +8,17 @@ PATH=/usr/sbin:/usr/bin:/bin:/sbin
 LOG=/private/var/log/pong-desktop-up.log; S=/private/var/root/.pong-desktop-up
 [ -f /private/var/tmp/pong-desktop-up.pause ] && exit 0
 b=$(sysctl -n kern.bootsessionuuid); [ "$(cat $S 2>/dev/null)" = "$b" ] && exit 0
+# First what needs no screen: it makes the start itself faster.
+if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
+  echo "$b" > $S.first
+  # Disk writes of up to 1 MiB per command instead of 4 KiB, each still stored before it counts (notes/next/ufs-write, images from merge8p on).
+  # More commands at once (2 to 8) gave nothing reliable.
+  sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
+  # The flash chip's own fast write buffer (4 GiB, off after every reset; Linux and Android turn it on too): 860 instead of 180 MB/s (notes/next/ufs-wb).
+  sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
+  # CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.
+  [ "$(sysctl -n kern.pong_heat 2>/dev/null)" = 1 ] && { sysctl -w kern.pong_cpufreq_domains=7 >/dev/null 2>&1; sysctl -w kern.pong_cpufreq=2 >/dev/null 2>&1; }
+fi
 sysctl -n kern.pong_ltpo >/dev/null 2>&1 || exit 0
 case "$(sysctl -n kern.pong_dpu_climb 2>/dev/null)" in *" level=4 phase=running "*) ;; *) exit 0;; esac
 [ "$(sysctl -n kern.pong_panel_state)" = 2 ] && [ "$(sysctl -n kern.pong_panel_ui_ready)" = 1 ] || exit 0
@@ -19,11 +30,6 @@ else sysctl -w kern.pong_memvote_level=5 >/dev/null 2>&1; sysctl -w kern.pong_me
 sysctl -w kern.pong_gpu_ifpc=1 >/dev/null 2>&1
 # With macOS's own power management on, it must not put the whole system to sleep: there is no way back from that yet.
 sysctl -n kern.bootargs | grep -q "pong-active=1" && pmset -a disablesleep 1 >/dev/null 2>&1
-# CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.
-[ "$(sysctl -n kern.pong_heat 2>/dev/null)" = 1 ] && { sysctl -w kern.pong_cpufreq_domains=7 >/dev/null 2>&1; sysctl -w kern.pong_cpufreq=2 >/dev/null 2>&1; }
-# Disk writes of up to 1 MiB per command instead of 4 KiB, each still stored before it counts (notes/next/ufs-write, images from merge8p on).
-# More commands at once (2 to 8) gave nothing reliable.
-sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
 # There is no Update volume here, so macOS never puts its restore log away and reads all of it twice at each start (10 s of processor time at 1.8 MB)
 L=/System/Volumes/Data/MobileSoftwareUpdate/restore.log; [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 200000 ] && : > $L
 # Screen buffers compressed, same pixels: 2 to 3 % more frames in Maps and window drags (notes/ubwc).
@@ -45,8 +51,6 @@ if pgrep -x "Assistive Control" >/dev/null; then
       n=$((n+1)); sleep 1
     done ) &
 fi
-# The flash chip's own fast write buffer (4 GiB, off after every reset; Linux and Android turn it on too): 860 instead of 180 MB/s (notes/next/ufs-wb).
-sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
 # A new group key of the Wi-Fi goes in beside the old one on the live link; without this every renewal costs a new join (notes/next/wifi-rekey).
 sysctl -w kern.pong_wifi_rekey=1 >/dev/null 2>&1
 # Hardware video decoder: on since cron started (pong-video-up.sh), or now.
