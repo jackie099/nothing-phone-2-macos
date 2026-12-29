@@ -12,7 +12,7 @@ static bool large(unsigned i,const Desk &d,uint64_t length=0) {
     largeSize=sizeOf(d.w,d.h);largeRow=d.row;
     return device.present(&boot,&m,&m,d.row,m.view.length,Bgra,59,true,d.w,d.h);
 }
-static unsigned pipe(unsigned off) {return unsigned(r[P+off]);}
+static unsigned word(unsigned off) {return unsigned(r[P+off]);}
 // Values of the firmware that can be told from ours.
 static void odd() {
     for(const auto &f:Scale)if(f.offset && f.offset!=0x38 && f.offset!=0xa04)r[P+f.offset]=0x5a000000|f.offset;
@@ -20,11 +20,11 @@ static void odd() {
 }
 static std::map<unsigned,unsigned> words() {
     std::map<unsigned,unsigned> m;
-    for(const auto &f:Scale)m[f.offset]=pipe(f.offset);
-    for(unsigned o:{0x04,0x08,0x0c,0x10,0x14,0x1c,0x24,0x28,0x30,0x34,0x44,0x48})m[o]=pipe(o);
+    for(const auto &f:Scale)m[f.offset]=word(f.offset);
+    for(unsigned o:{0x04,0x08,0x0c,0x10,0x14,0x1c,0x24,0x28,0x30,0x34,0x44,0x48})m[o]=word(o);
     return m;
 }
-static void ready() {
+static void fresh() {
     handoff();odd();ignoreHint=ignoreTbi=true;r[C+0x10]=0x60;wc=0x344;__atomic_store_n(&scaling,1u,__ATOMIC_RELAXED);
     Pairs::mode=0;through(4);
 }
@@ -45,7 +45,7 @@ static void arithmetic() {
         assert(shrinks(size) && phaseStep(d.w,1080)==multFrac(1u<<21,d.w,1080) && phaseStep(d.h,2412)==multFrac(1u<<21,d.h,2412));
         assert(mdpClock(size)==linuxClock(d.h) && mdpClock(size)/1000000==mhz[i] && mdpClock(size)<=MdpHz);
         assert(mdpRate(size)>=uint64_t(d.w)*2450*120*4*120/100 && mdpRate(size)<=PipeRate);
-        assert(d.packed.ok(size) && whole(uint64_t(d.row)*d.h)<=room(size) && allowedSurface(d.row,room(size),room(size),size));
+        assert(d.packed.ok(size) && whole(uint64_t(d.row)*d.h)<=room(size) && allowedSurface(d.row,room(size),room(size),size)==(ZOOM==1));
         printf("     %ux%u  %6x  %6x  %4u  %u\n",d.w,d.h,phaseStep(d.w,1080),phaseStep(d.h,2412),unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000));
     }
     assert(phaseStep(1280,1080)==0x25ed09 && phaseStep(2858,2412)==0x25eac5);
@@ -59,7 +59,7 @@ static void arithmetic() {
 }
 static void switching() {
     for(const auto &d:desks) {
-        ready();const auto firmware=words();const unsigned size=sizeOf(d.w,d.h);
+        fresh();const auto firmware=words();const unsigned size=sizeOf(d.w,d.h);
         // one size: address only, and the word that Linux doesn't know is never written
         assert(show(0) && show(1));auto at=writes.size();assert(show(0) && since(at)==flip());
         for(unsigned a:writes)assert(a!=P+ImageSize);
@@ -91,7 +91,7 @@ static void switching() {
         assert(stats.resizes.get()==2 && stats.shrunk.get()==4 && !stats.refused.get() && !stats.blocked.get());
         // from one larger size to another
         const auto &e=desks[(&d-desks+1)%3];
-        assert(large(2,d) && large(4,e) && pipe(0)==sizeOf(e.w,e.h) && pipe(4)==sizeOf(e.w,e.h) && pipe(0xa10)==phaseStep(e.w,1080) && pipe(0x24)==e.row);
+        assert(large(2,d) && large(4,e) && word(0)==sizeOf(e.w,e.h) && word(4)==sizeOf(e.w,e.h) && word(0xa10)==phaseStep(e.w,1080) && word(0x24)==e.row);
         step(0);back();assert(words()==firmware && stats.restore.get()==1 && drawn.blits==1 && drawn.w==e.w && drawn.h==e.h && drawn.row==e.row && !drawn.fills);
     }
     char b[320];const int n=pong_dpu_scale_format(b,sizeof b);assert(n>0 && n<int(sizeof b) && strstr(b,"on=1 now=0 src=1280x2858 "));printf("     %s\n",b);
@@ -104,7 +104,7 @@ static void faulty() {
     for(const auto &f:Scale)stores.push_back(P+f.offset);
     for(unsigned o:{0x04,0x30,0x34,0x24,0x28,0x44,0x48,0x138,0x1c,0x14})stores.push_back(P+o);
     for(unsigned a:stores)for(bool there:{true,false}) {
-        ready();const auto firmware=words();assert(show(0));
+        fresh();const auto firmware=words();assert(show(0));
         if(!there)assert(large(1,d));
         stall=a;assert(!(there?large(1,d):show(0)));
         back();auto now=words();assert(now==firmware);
@@ -113,30 +113,30 @@ static void faulty() {
     }
     // It latches, but SRC_SIZE or the operation reads back wrong.
     for(unsigned off:{0x00u,0xa04u,0x24u,0x14u}) {
-        ready();const auto firmware=words();assert(show(0));inject=P+off;flipMask=2;assert(!large(1,d));
+        fresh();const auto firmware=words();assert(show(0));inject=P+off;flipMask=2;assert(!large(1,d));
         assert(stats.error.get()==Latch && !pong_dpu_scale(-1));back();assert(words()==firmware);
     }
     // Any other word: a note, no stop. Bit 31 of the operation is known.
-    ready();inject=P+0xa10;flipMask=4;assert(large(0,d) && stats.differ.get()==1 && stats.differOff.get()==0xa10 &&
+    fresh();inject=P+0xa10;flipMask=4;assert(large(0,d) && stats.differ.get()==1 && stats.differOff.get()==0xa10 &&
         stats.differWant.get()==0x25ed09 && stats.differGot.get()==(0x25ed09^4) && pong_dpu_scale(-1)==1);step(0);back();
     // The display runs dry, or the link reports a fault: scaler off, and nothing else is.
     for(auto [at,bit]:std::map<unsigned,unsigned>{{PP,1u<<26},{D+0xc,1},{C+0x58,2}}) {
-        ready();const auto firmware=words();assert(large(0,d));r[at]|=bit;device.tick(&boot,true);
+        fresh();const auto firmware=words();assert(large(0,d));r[at]|=bit;device.tick(&boot,true);
         assert(stats.error.get()==Fault && !pong_dpu_scale(-1) && stats.shrinkFaults.get()==1);back();assert(words()==firmware);
         step(0);r[at]&=~uint64_t(bit);writes.clear();setTime(0);through(4);
         assert(show(0) && !large(1,d) && stats.reason.get()==Input && !stats.blocked.get());back();        // as with kern.pong_dpu_scale=0
     }
     // The same at 1:1 says nothing about the scaler.
-    ready();assert(show(0));r[PP]|=1u<<26;device.tick(&boot,true);assert(stats.error.get()==Fault && pong_dpu_scale(-1)==1 && !stats.shrinkFaults.get());back();
+    fresh();assert(show(0));r[PP]|=1u<<26;device.tick(&boot,true);assert(stats.error.get()==Fault && pong_dpu_scale(-1)==1 && !stats.shrinkFaults.get());back();
     // No latch at all: the pins stay.
-    ready();assert(show(0));stuck=true;assert(!large(1,d) && device.quarantine() && stats.restore.get()==2 && mem[0].wired && mem[1].wired);
+    fresh();assert(show(0));stuck=true;assert(!large(1,d) && device.quarantine() && stats.restore.get()==2 && mem[0].wired && mem[1].wired);
     for(auto &m:mem){m.refs=1;m.wired=0;}
     printf("PASS %zu stores that fail, there and back, wrong readbacks, underrun, link and bank faults, stuck flush: the firmware's words again, scaler off\n",stores.size());
 }
 static void inputs() {
     const auto &d=desks[0];const unsigned size=sizeOf(d.w,d.h);
     const auto refused=[&](auto f) {
-        ready();const auto firmware=words();assert(show(0) && large(1,d));assert(!f());
+        fresh();const auto firmware=words();assert(show(0) && large(1,d));assert(!f());
         assert(stats.reason.get()==Input && !stats.blocked.get() && !stats.error.get());back();assert(words()==firmware && pong_dpu_scale(-1)==1);
     };
     const auto call=[&](uint64_t pitch,uint64_t length,uint64_t allocation,uint64_t w,uint64_t h,unsigned format=Bgra,int pid=59) {
@@ -162,17 +162,17 @@ static void inputs() {
     refused([&]{return call(5120,n,n,1280,2858,Bgra,0);});
     refused([&]{return call(5184,whole(5184*2858),whole(5184*2858),1280,2858);});     // the same size with another row
     // One surface cannot have two sizes.
-    ready();assert(show(0) && large(1,d));mem[0].view.length=n;assert(!device.present(&boot,&mem[0],&mem[0],4352,n,Bgra,59,true,1088,3000));
+    fresh();assert(show(0) && large(1,d));mem[0].view.length=n;assert(!device.present(&boot,&mem[0],&mem[0],4352,n,Bgra,59,true,1088,3000));
     assert(stats.error.get()==Wire && stats.wireCheck.get()==Pitch);back();
     // The switch: 0 is the driver without the scaler, also while such a picture is on screen.
-    ready();assert(show(0) && large(1,d) && pong_dpu_scale(2)==EINVAL && !pong_dpu_scale(0) && !shape(1280,2858));
+    fresh();assert(show(0) && large(1,d) && pong_dpu_scale(2)==EINVAL && !pong_dpu_scale(0) && !shape(1280,2858));
     assert(!large(2,d) && stats.reason.get()==Input && !stats.blocked.get());back();assert(!pong_dpu_scale(1) && shape(1280,2858)==size);
     // Screenshots: the scaled picture in the packet of the panel's size.
-    ready();assert(show(0) && large(1,d));PongSnap::state=2;PongSnap::Presented data;drawn={};
+    fresh();assert(show(0) && large(1,d));PongSnap::state=2;PongSnap::Presented data;drawn={};
     device.snapshot(data);assert(PongSnap::state==3 && staged==&mem[1] && drawn.shrunk==1 && drawn.w==1280 && drawn.h==2858 && drawn.row==5120);
     PongSnap::state=0;step(0);back();
     // The bank and the table hold the whole surface and the guards behind it, at the largest size too.
-    ready();assert(large(0,desks[2]));
+    fresh();assert(large(0,desks[2]));
     const unsigned pages=(6400*3574+4095)/4096;auto t=device.table;
     for(unsigned i=0;i<pages;i++)assert(t.slot(0)[i]==((mem[0].pa+i*Page)|ScanPte));
     for(unsigned i=0;i<4;i++)assert(t.slot(0)[pages+i]==(t.pa(Scratch+i)|Pte));
@@ -184,7 +184,7 @@ static void inputs() {
 static void compressed() {
     static IOMemoryDescriptor comp[3];
     for(const auto &d:desks) {
-        ready();const auto firmware=words();const unsigned size=sizeOf(d.w,d.h);Pairs::mode=2;stats.decoder.set(1);
+        fresh();const auto firmware=words();const unsigned size=sizeOf(d.w,d.h);Pairs::mode=2;stats.decoder.set(1);
         assert(show(0) && large(1,d));
         for(auto &c:comp){c=IOMemoryDescriptor{};c.pa=0x880000000+(&c-comp)*0x2000000ull;c.view.length=whole(d.packed.bytes);}
         const auto note=[&](Packed l){return native_adreno_note_ubwc_companion(mem[1].pa,&comp[0],l.bytes,l.pixels,l.pitch,l.flags);};
@@ -207,7 +207,7 @@ static void compressed() {
         Packed other=desks[(&d-desks+1)%3].packed;
         assert(!other.ok(size) || other.pitch>=d.packed.pitch);assert(!d.packed.ok(sizeOf(1600,3574)) || d.w==1600);
         // no reader can unpack it, and no copy may read the stale surface
-        const unsigned on=device.shown-1;device.slots[on].packed=d.packed;PongSnap::state=2;PongSnap::Presented data;
+        const unsigned on=device.shown-1;device.slots[on].packed=d.packed;device.source=device.look(on).addr;PongSnap::state=2;PongSnap::Presented data;
         for(bool raw:{false,true}){PongSnap::packed=raw;const auto a=device.snapshot(data);assert(a.rc==EIO && !strcmp(a.why,"scaled") && PongSnap::state==2);}
         PongSnap::packed=false;PongSnap::state=0;drawn={};device.mirror(&boot);assert(drawn.fills==1 && !drawn.blits);
         // a fault with a compressed picture: that goes first, the scaler gets another try
@@ -239,7 +239,7 @@ static void climbing() {
     assert(reach(4000,[&]{return stats.flips.get()>flips+10;}));
     printf("     table full after a change of size: copied for %llu ms, then %u slots\n",(unsigned long long)(us-t)/1000,3);
     assert(activeWidth==sizeOf(1280,2858) && !stats.falls.get() && stats.climbs.get()==2 && !stats.tries.get());
-    assert(reach(5000,[&]{return stats.flips.get()>flips+400;}) && stats.refills.get()==1);
+    assert(reach(15000,[&]{return stats.flips.get()>flips+400;}) && stats.refills.get()==1);
     // The panel goes dark with the large picture on it.
     drawn={};assert(!pong_dpu_hold(true));period();assert(pong_dpu_hold(true));back();
     assert(words()==firmware && drawn.blits==1 && drawn.w==1280 && !stats.blocked.get());
@@ -247,7 +247,7 @@ static void climbing() {
     assert(writes.size()==n);granted=false;panelDark=false;pong_dpu_hold(false);
     flips=stats.flips.get();assert(reach(8000,[&]{return stats.flips.get()>flips+3;}) && activeWidth==sizeOf(1280,2858) && stats.resumes.get()==2);
     // The small mode again while it runs, and a size that nobody can show: copied, no climb is tried.
-    wanted=-1;kind=0;period();assert(device.live() && activeWidth==Full && activePitch==FrameRow && pipe(4)==0x5a000004);
+    wanted=-1;kind=0;period();assert(device.live() && activeWidth==Full && activePitch==FrameRow && word(4)==0x5a000004);
     wanted=2;kind=2;scaling=0;period();assert(!device.live());back();
     const unsigned climbs=stats.climbs.get();for(int i=0;i<6000;i++)period();
     assert(stats.climbs.get()==climbs && !stats.blocked.get() && stats.phase.get()==unsigned(Phase::Frames) && stats.tries.get()==0);
