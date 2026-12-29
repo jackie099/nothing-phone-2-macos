@@ -1,11 +1,12 @@
 #!/bin/bash
-# run.sh [sleep|mistakes|governor|clients|restart|imports ...]: host tests of the GPU's kernel part, on the Mac (arm64). They compile the files of
+# run.sh [sleep|mistakes|governor|clients|restart|alarm|imports ...]: host tests of the GPU's kernel part, on the Mac (arm64). They compile the files of
 # image/ as they are against small models of the hardware. No phone. Everything without a name, about half a minute.
 #   sleep      the GMU's start with and without the IFPC message, and who may touch the GPU's core while it may be off (PongGpuIfpc.h)
 #   mistakes   breaks PongGpuIfpc.h on purpose, 12 times; `sleep` has to notice each
 #   governor   the clock: tables, votes, both rules, faults, limits
 #   clients    who may use the GPU beside WindowServer, and what a hang of one does to the others
 #   restart    the GPU's restart after a hang and the picture of it for kern.pong_gpu_hang
+#   alarm      the GPU's own hang detector brings that restart, and other errors still stop the GPU
 #   imports    pages of an app that the GPU uses uncached are cleaned once
 # V=1: with the whole output.
 set -uo pipefail
@@ -47,6 +48,12 @@ restart() {
   clang++ -std=c++17 "${strict[@]}" -Wno-missing-field-initializers -fsanitize=address,undefined -I "$here/restart" -I "$gpu" -I "$gpu/Native" -I "$gpu/AdrenoPM4" \
     "$here/restart/recovery.cpp" "$gpu"/Native/NativeAdreno{Ring,CpInit,Preempt}.cpp -x c++ "$gpu/AdrenoPM4/AdrenoPM4.c" -o "$work/restart" && "$work/restart"
 }
+alarm() {
+  local t=$work/alarm; mkdir "$t"
+  python3 -IB "$here/alarm/cut.py" "$gpu/PongAdrenoCp.cpp" "$gpu/Native/NativeAdrenoPublish.cpp" "$t" &&
+    clang++ -std=c++17 "${strict[@]}" -Wno-missing-field-initializers -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -fsanitize=address,undefined \
+      -I "$t" -I "$here/restart" -I "$gpu/Native" "$here/alarm/test.cpp" "$gpu/Native/NativeAdrenoIrq.cpp" -o "$t/test" && "$t/test"
+}
 imports() {
   local t=$work/imports f=(-std=c++17 "${strict[@]}" -Wno-unused-function -Wno-unused-const-variable -fsanitize=address,undefined)
   mkdir "$t"; f+=(-I "$here/imports/inc" -I "$t" -I "$here/imports" -I "$gpu/Native")
@@ -61,12 +68,12 @@ imports() {
   echo 'PASS imports: a driver that does not clean is noticed'
 }
 
-for part in ${@:-sleep governor clients restart imports mistakes}; do
+for part in ${@:-sleep governor clients restart alarm imports mistakes}; do
   case $part in
     sleep) check 'sleep, start of the GMU' start; for s in address,undefined thread; do check "sleep, owner of the core ($s)" owner $s; done;;
     mistakes) wait; check 'mistakes in the owner of the core' python3 -IB "$here/sleep/mutants.py" "$gpu/PongGpuIfpc.h" "$work"; wait;;  # three at a time by itself
     clients) for s in address,undefined thread; do check "clients ($s)" clients $s; done;;
-    governor|restart|imports) check $part $part;;
+    governor|restart|alarm|imports) check $part $part;;
     *) echo "unknown: $part"; exit 2;;
   esac
 done

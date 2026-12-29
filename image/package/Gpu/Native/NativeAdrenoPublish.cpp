@@ -36,6 +36,7 @@ extern "C" IOReturn pong_gpu_held_check(uint32_t *);
 extern "C" void pong_gpu_held_failed();
 extern "C" bool pong_gpu_irq_failed();
 extern "C" bool pong_gpu_held_stalled(bool);
+extern "C" void pong_gpu_hang_rearm();
 static IOReturn diag(const char *step,IOReturn rc,uint32_t detail=0) {
     IOLog("pong-gpu: FAIL %s pid=%d rc=%x detail=%x\n",step,proc_selfpid(),unsigned(rc),detail);
     return rc;
@@ -507,15 +508,33 @@ extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart,void *cook
     g.restart=restart;g.restart_cookie=cookie;
     if(g.lock)IOLockUnlock(g.lock);
 }
+/* The GPU's own hang detector (RBBM_HANG_DETECT), called in interrupt context: hangcheck wakes at once and looks every 20 ms, at most
+ * this many times. Two looks at one fence without progress are a hang, as ever. */
+constexpr uint32_t HangAlarmLooks=10;
+static uint32_t hang_alarm;
+extern "C" void native_adreno_gpu_hang()
+{
+    __atomic_store_n(&hang_alarm,HangAlarmLooks,__ATOMIC_RELEASE);
+    thread_wakeup(event_t(&hang_alarm));
+}
+static void hangcheckSleep(bool alarmed)
+{
+    (void)assert_wait_timeout(event_t(&hang_alarm),THREAD_UNINT,alarmed?20:500,NSEC_PER_MSEC);
+    if(!alarmed && __atomic_load_n(&hang_alarm,__ATOMIC_ACQUIRE))(void)clear_wait(current_thread(),THREAD_AWAKENED);
+    (void)thread_block(THREAD_CONTINUE_NULL);
+}
 /* msm's hangcheck timer: every DRM_MSM_HANGCHECK_DEFAULT_PERIOD (500 ms, msm_gpu.h) the ring is checked for progress; a hang restarts the
  * GPU through the board's hook and replays the other submissions (recover_worker). Without a hook a hang is only counted. */
 static void nativeAdrenoHangcheck(void *,wait_result_t)
 {
-    for(;;) {
-        IOSleep(500);
+    for(uint32_t looks=0;;) {
+        hangcheckSleep(looks!=0);
+        const uint32_t alarm=__atomic_exchange_n(&hang_alarm,0u,__ATOMIC_ACQ_REL);
+        if(alarm)looks=alarm;
         IOLockLock(g.lock);
         waitRetireIdleLocked();
         if(stopOnFatalLocked() || pong_gpu_state()!=5) {
+            looks=0;
             IOLockUnlock(g.lock);
             continue;
         }
@@ -540,8 +559,8 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
             if(record) {
                 char text[88];
                 const uint64_t now=g.clock.now_us?g.clock.now_us(g.clock.cookie):0;
-                snprintf(text,sizeof text,"hang #%u us=%llu fence=%u reason=%u cp-st=%x hook=%u",
-                         recovery,now,native_adreno_stall[0],g.submit->deadReason(),native_adreno_stall_capture_status,g.restart?1:0);
+                snprintf(text,sizeof text,"hang #%u us=%llu fence=%u reason=%u cp-st=%x hook=%u alarm=%u",
+                         recovery,now,native_adreno_stall[0],g.submit->deadReason(),native_adreno_stall_capture_status,g.restart?1:0,looks?1:0);
                 recoveryLine(text);
                 for(unsigned at=0;at<NativeAdrenoRingStallWords;at+=6) {
                     const unsigned count=NativeAdrenoRingStallWords-at;
@@ -588,6 +607,10 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
                 if(status || result.guilty)++g.fault_epoch;
                 publishSharedStatus();
             }
+            looks=0;
+        } else if(looks && !--looks) {
+            recoveryLine("alarm without a hang");
+            pong_gpu_hang_rearm();
         }
         IOLockUnlock(g.lock);
         /* msm's hangcheck_handler retires here too ("workaround for missing irq"): a fence whose interrupt was lost still wakes its

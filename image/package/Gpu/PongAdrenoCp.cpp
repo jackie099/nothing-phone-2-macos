@@ -49,6 +49,7 @@ constexpr uint16_t gpu_sids[] = {0, 0x400, 1, 0x401};
 constexpr unsigned gpu_stream_count = sizeof(gpu_sids) / sizeof(*gpu_sids);
 constexpr uint32_t SmmuContextFaultMask = 0xc00001feu;
 extern "C" void native_adreno_gpu_interrupt(uint32_t);
+extern "C" void native_adreno_gpu_hang();
 struct Device {
     NativeAdrenoSubmit *submit=nullptr;
     NativeAdrenoAbiDeviceInfo info{};
@@ -153,8 +154,9 @@ static uint32_t classifyIrq(uint32_t status, uint32_t cp_status)
     if (status & ((1u << 28) | (1u << 29))) flags |= NativeAdrenoIrqSecurity;
     if ((status & (1u << 9)) && (cp_status & NativeAdrenoIrq::cpErrorMask())) flags |= NativeAdrenoIrqCpError;
     if (status & ~kKnown) flags |= NativeAdrenoIrqUnknown;
-    if (flags & (NativeAdrenoIrqHang | NativeAdrenoIrqCpError | NativeAdrenoIrqUche |
-                 NativeAdrenoIrqBusError | NativeAdrenoIrqSecurity | NativeAdrenoIrqUnknown))
+    // The hang detector alone is no fault once apps use the GPU: the hang check restarts it.
+    if (flags & (NativeAdrenoIrqCpError | NativeAdrenoIrqUche | NativeAdrenoIrqBusError | NativeAdrenoIrqSecurity |
+                 NativeAdrenoIrqUnknown | (gpu->publishing ? 0u : uint32_t(NativeAdrenoIrqHang))))
         flags |= NativeAdrenoIrqFatal;
     return flags;
 }
@@ -279,7 +281,13 @@ static void interrupt(void *)
     thread_wakeup(event_t(&gpu->irq_count));
     if (!status && (result.flags & NativeAdrenoIrqFence))
         __atomic_fetch_add(&gpu->fence_irqs, 1u, __ATOMIC_RELEASE);
-    if (status || (result.flags & NativeAdrenoIrqFatal)) {
+    if (!status && (result.flags & NativeAdrenoIrqHang) && !(classifyIrq(result.status, result.cp_status) & NativeAdrenoIrqFatal)) {
+        // Nothing in the GPU has moved for 0xcfffff cycles. As a6xx_fault_detect_irq() and the maker's driver: no second alarm, and the
+        // hang check looks at once and restarts the GPU, which sets the mask anew.
+        gpu->ops.registers.write32(gpu->ops.registers.cookie, GEN7_RBBM_INT_0_MASK, NativeAdrenoIrq::mask() & ~(1u << 23));
+        gpu->ops.registers.barrier(gpu->ops.registers.cookie);
+        native_adreno_gpu_hang();
+    } else if (status || (result.flags & NativeAdrenoIrqFatal)) {
         __atomic_fetch_or(&gpu->irq_cp_status, result.cp_status, __ATOMIC_RELAXED);
         __atomic_fetch_or(&gpu->irq_protect_status, result.protect_status, __ATOMIC_RELAXED);
         __atomic_fetch_or(&gpu->irq_fatal, result.status ? result.status : 0x80000000u, __ATOMIC_RELEASE);
@@ -828,6 +836,13 @@ extern "C" int pong_gpu_slc_route(unsigned id)
 extern "C" bool pong_gpu_irq_failed()
 {
     return gpu && __atomic_load_n(&gpu->irq_fatal,__ATOMIC_ACQUIRE);
+}
+
+// The hang check found the GPU at work after an alarm: hear the next one.
+extern "C" void pong_gpu_hang_rearm()
+{
+    const Awake up;
+    if(up.right && gpu && !gpu->poisoned && !pong_gpu_irq_failed())(void)wr(GEN7_RBBM_INT_0_MASK,NativeAdrenoIrq::mask());
 }
 
 // Why GX may not sleep now, or NULL. While it may, the ring's read pointer comes from memory, where the CP leaves it: see that it does.
