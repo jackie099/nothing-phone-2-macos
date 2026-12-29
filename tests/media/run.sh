@@ -279,6 +279,7 @@ quiet() {
   must quiet_build quiet-calm && must quiet_build quiet-deaf 's/if \(pong_quiet_seen\(who\)!=seen\) clear_wait\(current_thread\(\),THREAD_AWAKENED\);//' || return
   ! cmp -s "$work"/{quiet-calm,quiet-deaf}/PongQuiet.body.c || { echo "FAILED  quiet: the mistake does not apply"; bad=1; return; }
   check "GPU clock" limit 100 "$work/quiet-calm/quiet" gpu 15; check "panel" limit 100 "$work/quiet-calm/quiet" panel 10
+  check "volume buttons" limit 100 "$work/quiet-calm/quiet" volume
   check "GPU clock without a second look" quiet_deaf gpu; check "panel without a second look" quiet_deaf panel; done_with_these
 }
 

@@ -2,6 +2,7 @@
 // scale() out of PongGpuFreq.inc and the whole of Panel.h, against a GPU and a panel that need real time. The question is always the
 // same one: is the answer to something new as fast as with the old polling, and how often does the worker look while nothing happens?
 //   quiet-test gpu|panel  SECONDS
+// And the volume buttons through the same key worker: quiet-test volume
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -138,11 +139,16 @@ namespace PongTouch {static bool shuttingDown() {return false;}}
 namespace PongUsb {
 static uint64_t nowMs() {return us()/1000;}
 namespace PongSpmi {
-struct Window {bool open(unsigned) {return true;}};
+struct Window {bool gpio=false;bool open(unsigned at) {gpio=at==0x40;return true;}};
 constexpr unsigned kObsrvr=0;
-static bool key;
-static bool lookup(Window &,Window &,unsigned,int &apid,unsigned &) {apid=1;return true;}
-static bool read(Window &,unsigned at,uint8_t &v) {v=at==5?9:at==0x10?(__atomic_load_n(&key,__ATOMIC_ACQUIRE)?0x80:0):0;return true;}
+static bool key,plus,minus;
+static bool on(const bool &pin) {return __atomic_load_n(&pin,__ATOMIC_ACQUIRE);}
+static bool lookup(Window &,Window &,unsigned ppid,int &apid,unsigned &) {apid=ppid==0x18d?2:1;return true;}
+static bool read(Window &w,unsigned at,uint8_t &v) {
+    if (w.gpio) v=at==4?0x10:at==5?0x11:at==0x10?!on(plus):0;          // Volume Up pulls its pin low
+    else v=at==5?9:at==0x10?(on(key)?0x80:0)|(on(minus)?0x40:0):0;
+    return true;
+}
 }
 }
 static bool macDark;
@@ -154,8 +160,8 @@ struct PanelDsi {
     bool sleep() {sleepMs(20);__atomic_store_n(&lit,0ul,__ATOMIC_RELEASE);return true;}
     bool wake() {sleepMs(20);__atomic_store_n(&lit,1ul,__ATOMIC_RELEASE);return true;}
 };
-// cycle() asks twice a round while lit, the key worker only when a key moves.
-static unsigned darkAsked,native_legacy_stage=10,pong_display_copies=1;
+// cycle() asks three times a round while lit (once for touches in the dark), the key worker only when a key moves.
+static unsigned volume[2],darkAsked,native_legacy_stage=10,pong_display_copies=1;
 extern "C" {
 bool pong_panel_dark(void) {__atomic_fetch_add(&darkAsked,1u,__ATOMIC_RELAXED);return __atomic_load_n(&macDark,__ATOMIC_ACQUIRE);}
 int pong_panel_begin_dcs(void) {return 0;}
@@ -165,7 +171,7 @@ bool pong_light_start(unsigned) {return true;}
 void pong_light_publish(unsigned) {}
 bool pong_button_start(void) {return true;}
 bool pong_button_submit(unsigned) {return true;}
-bool pong_volume_submit(unsigned) {return true;}
+bool pong_volume_submit(unsigned bits) {__atomic_fetch_add(&volume[bits==2?0:1],1u,__ATOMIC_ACQ_REL);return bits==2||bits==4;}
 bool pong_panel_activity(bool) {return true;}
 }
 extern "C" {int pong_rest=3;}                              // as in the image: keys are looked at less often while nothing happens
@@ -180,7 +186,7 @@ static void panel(double seconds)
     double rate[2];Times bright[2],finger[2],button[2],off[2],wake[2];
     for (int on=0;on<2;on++) {
         host_allow(on);sleepMs(300);
-        rate[on]=idle(2,darkAsked)/2;
+        rate[on]=idle(2,darkAsked)/3;
         for (const uint64_t end=us()+uint64_t(seconds*1e6);us()<end;) {
             sleepMs(between(20,240));ask(Target,get(Target)==500?600:500);
             bright[on].all.push_back(until(400,[]{return get(Target)==get(Applied);}));
@@ -212,11 +218,37 @@ static void panel(double seconds)
         rate[0],rate[1],bright[1].at(.95),bright[0].at(.95),finger[1].at(.95),finger[0].at(.95),button[1].at(1),button[0].at(1),
         off[1].at(1),off[0].at(1),wake[1].at(1),wake[0].at(1));
 }
+static void volumeKeys()
+{
+    using namespace Panel;
+    using namespace PongUsb::PongSpmi;
+    const auto set=[](bool &pin,bool v) {__atomic_store_n(&pin,v,__ATOMIC_RELEASE);};
+    // What came out since the last time: up and down.
+    const auto got=[](unsigned up,unsigned upMost,unsigned down,unsigned downMost,const char *what) {
+        sleepMs(120);
+        const unsigned u=__atomic_exchange_n(volume,0u,__ATOMIC_ACQ_REL),d=__atomic_exchange_n(volume+1,0u,__ATOMIC_ACQ_REL);
+        CHECK(u>=up && u<=upMost && d>=down && d<=downMost,"%s: %u up, %u down",what,u,d);
+        printf("%s %u/%u; ",what,u,d);
+    };
+    CHECK(!pong_panel_request(Mode,1) && !pong_panel_request(Key,1) && !pong_panel_request(VolMode,1),"request");sleepMs(500);
+    CHECK(get(VolState)==1,"state=%d",get(VolState));
+    set(plus,true);sleepMs(150);set(plus,false);got(0,0,0,0,"only watched");
+    CHECK(get(VolPlus)==1 && !get(VolMinus) && !pong_panel_request(VolMode,2),"counted %d %d",get(VolPlus),get(VolMinus));sleepMs(400);
+    set(plus,true);sleepMs(150);set(plus,false);got(1,1,0,0,"short up");
+    set(minus,true);sleepMs(150);set(minus,false);got(0,0,1,1,"short down");
+    set(minus,true);sleepMs(1100);set(minus,false);got(0,0,5,8,"held down");
+    set(plus,true);sleepMs(150);set(minus,true);sleepMs(900);set(minus,false);sleepMs(700);set(plus,false);got(1,1,0,0,"both");
+    set(plus,true);sleepMs(150);set(key,true);sleepMs(900);set(key,false);sleepMs(700);set(plus,false);got(1,1,0,0,"with Power");
+    __atomic_store_n(&macDark,true,__ATOMIC_RELEASE);
+    set(plus,true);sleepMs(900);__atomic_store_n(&macDark,false,__ATOMIC_RELEASE);sleepMs(700);set(plus,false);got(0,0,0,0,"pressed in the dark");
+    puts("up/down steps");
+}
 int main(int argc,char **argv)
 {
     const double seconds=argc>2?atof(argv[2]):10;
     if (argc>1 && !strcmp(argv[1],"gpu")) gpu(seconds);
     else if (argc>1 && !strcmp(argv[1],"panel")) panel(seconds);
+    else if (argc>1 && !strcmp(argv[1],"volume")) volumeKeys();
     else return 2;
     fflush(stdout);_exit(bad);
 }

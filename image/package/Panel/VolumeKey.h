@@ -3,8 +3,20 @@
 // is RESIN (Volume Down). PM8350 SID 1 GPIO6, 0x8800+5*0x100,
 // active-low RT_STS bit 0 is Volume Up. Leave the boot pin setup alone.
 extern "C" bool pong_volume_submit(unsigned);
+// One step when a button goes down, then ten a second once it was held for half a second. What ends the hold (the button is
+// let go, the other one or Power joins, the screen goes dark) ends the steps until the next press.
+struct HoldRepeat {
+    uint64_t at=0;
+    bool due(bool pressed,bool held,uint64_t now) {
+        if(!held || (!pressed && !at)){at=0;return false;}
+        if(!pressed && now<at)return false;
+        at=now+(pressed?500:100);
+        return true;
+    }
+};
 struct VolumeKeys {
     Debounce plus,minus;
+    HoldRepeat repeat;
     int mode=0;
     bool mapped=false;
     Spmi::Window obs,core,config;
@@ -23,7 +35,7 @@ struct VolumeKeys {
         if(mode!=next){
             put(VolState,0);
             mode=next;
-            plus={};minus={};
+            plus={};minus={};repeat={};
             if(mode&&!mapped){if(!find())return false;mapped=true;}
             if(mode==2&&!pong_button_start())return false;
         }
@@ -36,10 +48,10 @@ struct VolumeKeys {
         put(VolState,1+int(plus.pressed)+2*int(minus.pressed));
         if(up)inc(VolPlus);
         if(down)inc(VolMinus);
-        // Never synthesize a key chord or keep a volume key held.
-        if((up||down)&&!power&&!(pon&0x80)&&plus.pressed!=minus.pressed&&
-           mode==2&&get(VolMode)==2){
-            if(!pong_volume_submit(up?2:4))return false;
+        // Never synthesize a key chord or keep a volume key held. Any report wakes the display, and only the power key may: none while dark.
+        const bool alone=plus.pressed!=minus.pressed && !power && !(pon&0x80) && mode==2 && get(VolMode)==2;
+        if(repeat.due(up||down,alone && !pong_panel_dark(),nowMs())){
+            if(!pong_volume_submit(plus.pressed?2:4))return false;
             return releaseKey();
         }
         return true;

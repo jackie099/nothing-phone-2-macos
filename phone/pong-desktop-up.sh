@@ -36,6 +36,9 @@ sysctl -w hw.unixnu_dpu_ubwc_scanout=2 >/dev/null 2>&1
 sysctl -w kern.pong_panel=3 >/dev/null; sleep 1
 sysctl -w kern.pong_powerkey=1 >/dev/null; sleep 1
 [ "$(sysctl -n kern.pong_powerkey_state)" = 1 ] && sysctl -w kern.pong_powerkey=2 >/dev/null
+# The volume buttons, the same way: 1 = only watched, 2 = passed on, and only if neither looks pressed.
+sysctl -w kern.pong_volkeys=1 >/dev/null; sleep 1
+[ "$(sysctl -n kern.pong_volkeys_state)" = 1 ] && sysctl -w kern.pong_volkeys=2 >/dev/null
 sysctl -w kern.pong_ltpo=1 >/dev/null
 # The fast core only for a thread that is really heavy (WindowServer's main thread): 4 fps more in window drags than 10.
 sysctl -w kern.pong_edge_prime_pct=45 >/dev/null 2>&1
@@ -73,4 +76,4 @@ if [ -x $C/PongCamera.systemextension/Contents/MacOS/PongCamera ] && [ "$(sysctl
   for i in "" front_ main_; do sysctl -w kern.pong_camera_${i}auto=1 >/dev/null 2>&1; done
   launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$?
 fi
-echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
+echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
