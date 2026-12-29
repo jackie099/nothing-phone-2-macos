@@ -107,3 +107,42 @@
  #else
  	compressor_pool_multiplier = 1;
  #endif
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -155,6 +155,27 @@
+ 
+ 
+ #if CONFIG_VOLFS
++/*
++ * A directory that both layers of the root have, like /System: files of the lower layer name the lower one as their parent, and its
++ * path leads to the upper one. Take that instead of "no such file", or no path can be built from file numbers (Spotlight drops
++ * all of Apple's programs). namei compares the two because somebody could exchange the directory in between; on two read-only
++ * volumes nobody can.
++ */
++static bool
++volfs_root_union_twin(vnode_t found, vnode_t asked)
++{
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++	extern bool native_union_is_root_top(mount_t);
++	mount_t top = found != NULLVP ? found->v_mount : NULL, below = asked->v_mount;
++	return top != NULL && below != NULL && top != below && found->v_type == VDIR && asked->v_type == VDIR &&
++	       native_union_is_root_top(top) && top->mnt_vnodecovered->v_mount == below &&
++	       (top->mnt_flag & below->mnt_flag & MNT_RDONLY) != 0;
++#else
++#pragma unused(found, asked)
++	return false;
++#endif
++}
++
+ __static_testable int vfs_getrealpath_with_vp(const char * path, char * realpath, size_t bufsize, vfs_context_t ctx, vnode_t *volfs_vpp);
+ #define MAX_VOLFS_RESTARTS 5
+ #endif
+@@ -797,7 +818,7 @@
+ 			}
+ 
+ 			if (volfs_vp) {
+-				if (ndp->ni_vp != volfs_vp) {
++				if (ndp->ni_vp != volfs_vp && !volfs_root_union_twin(ndp->ni_vp, volfs_vp)) {
+ 					error = ENOENT;
+ 					goto out_drop;
+ 				}

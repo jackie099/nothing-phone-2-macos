@@ -6,7 +6,8 @@
 //   /dev/pongsns            GLINK packets: one frame per read or write, {u16 channel, u16 0, u32 length} + data
 //   /dev/pongsnsmem         the arena shared with the DSP, by pread and pwrite
 //   kern.pong_sensors_mode  what the daemon should do: 1 list, 2 accelerometer, 4 rotate, 8 light, 16 proximity,
-//                          32 automatic brightness
+//                          32 the light goes to macOS for its automatic brightness
+//   kern.pong_lux           a reading for macOS in thousandths of a lux (../Light), shown: the last one, -1 before the first
 //   kern.pong_sensors, kern.pong_accel, kern.pong_light   lines the daemon publishes, shown with their age
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -309,6 +310,19 @@ static int mode_control SYSCTL_HANDLER_ARGS
     __atomic_store_n(&mode,(unsigned)val,__ATOMIC_RELAXED);
     return 0;
 }
+extern int pong_als_report(unsigned millilux);
+static int lux_control SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    static int last=-1;
+    if (!root()) return EPERM;
+    int val=__atomic_load_n(&last,__ATOMIC_RELAXED);
+    int rc=sysctl_handle_int(oidp,&val,0,req);
+    if (rc || !req->newptr) return rc;
+    if (val<0) return EINVAL;
+    if (!(rc=pong_als_report((unsigned)val))) __atomic_store_n(&last,val,__ATOMIC_RELAXED);
+    return rc;
+}
 // A line the daemon leaves for everyone else. The age shows whether it is still being refreshed.
 static struct board {char text[1000]; uint64_t at;} boards[3];
 static int board_control SYSCTL_HANDLER_ARGS
@@ -341,6 +355,8 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_slpi_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LO
     NULL,0,status,"A","Pong SLPI link status");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,mode_control,"I","Pong sensors 1 list 2 accel 4 rotate 8 light 16 proximity 32 brightness");
+SYSCTL_PROC(_kern,OID_AUTO,pong_lux,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
+    NULL,0,lux_control,"I","Pong light sensor reading for macOS, thousandths of a lux");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,board_control,"A","Pong sensor daemon status");
 SYSCTL_PROC(_kern,OID_AUTO,pong_accel,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,

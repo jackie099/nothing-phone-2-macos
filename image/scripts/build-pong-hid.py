@@ -31,7 +31,7 @@ def require(ok, why):
         raise SystemExit('pong HID: ' + why)
 
 
-def compile_device(obj, SOURCE=SOURCE):
+def compile_device(obj, SOURCE=SOURCE, extra=()):
     runpy.run_path(str(HERE / 'prepare-storage-headers.py'))['pinned_source'](
         HID, 'e31e90a24c27ad6cbe981650d12a1a4124065b03')
     include = OUT / 'include'
@@ -46,12 +46,12 @@ def compile_device(obj, SOURCE=SOURCE):
     build = runpy.run_path(str(HERE / 'build-sheng-source-drivers.py'))
     cmd = build['compile_command'](rec, SOURCE, obj,
         ['-I', str(include), '-I', str(TREE / 'build/storage-abi/include'), '-idirafter', str(kernel)],
-        ['-I', str(TREE / '.cache/xnu-work/osfmk'), '-Os', '-Wno-missing-designated-field-initializers'])
+        ['-I', str(TREE / '.cache/xnu-work/osfmk'), '-Os', '-Wno-missing-designated-field-initializers', *extra])
     subprocess.run(cmd, cwd=rec['directory'], check=True)
     check_object(obj.read_bytes(), SOURCE.name)
 
 
-def bindings(raw, abi, VT=VT, klass="13PongDigitizer"):
+def bindings(raw, abi, VT=VT, klass="13PongDigitizer", base=('11IOHIDDevice',)):
     symbols, sections = macho(raw)
     start, = [v + 16 for n, k, v in symbols if n == VT and k & 14 == 14]
     section, = [s for s in sections if s[1] <= start < s[1] + s[2]]
@@ -67,8 +67,8 @@ def bindings(raw, abi, VT=VT, klass="13PongDigitizer"):
         require(bits >> 24 == 0xbe and delta % 8 == 0 and delta//8 not in entries,
                 f'unexpected relocation at {delta:#x}')
         entries[delta//8] = (symbols[bits & 0xffffff][0], struct.unpack_from('<Q', raw, data+offset)[0])
-    require(set(entries) == set(range(len(slots))), 'expected exactly 334 authenticated entries')
-    imports = {n for n, k, _ in symbols if k == 1 and '11IOHIDDevice' in n}
+    require(set(entries) == set(range(len(slots))), f'expected exactly {len(slots)} authenticated entries')
+    imports = {n for n, k, _ in symbols if k == 1 and any(b in n for b in base)}
     targets = dict(abi['bindings'])
     for i, (target, disc) in enumerate(slots):
         name, word = entries[i]
@@ -76,11 +76,11 @@ def bindings(raw, abi, VT=VT, klass="13PongDigitizer"):
         if name.startswith(('__ZN'+klass, '__ZNK'+klass)):
             continue
         require(target != abi['pure_target'], f'abstract method at {i}')
-        if '11IOHIDDevice' in name:
+        if any(b in name for b in base):
             require(targets.setdefault(name, target) == target, f'conflicting {name}')
         else:
             require(i < abi['base_slots'], f'unexpected method at {i}: {name}')
-    require('newReportDescriptor' in entries[284][0] and klass in entries[284][0],
+    require(base != ('11IOHIDDevice',) or 'newReportDescriptor' in entries[284][0] and klass in entries[284][0],
             'wrong report descriptor slot')
     require(imports <= targets.keys(), f'unknown imports {sorted(imports - targets.keys())}')
     return {k: int(targets[k], 16) + int(abi['collection_slide'], 16) for k in sorted(imports)}

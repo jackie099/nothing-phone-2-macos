@@ -135,7 +135,7 @@ def main():
     args = parser.parse_args()
     desktop = Desktop(args.host, args.host_root, args.container_root, args.track)
     mirror = args.mirror.resolve()
-    found = desktop.sh(f"find {shlex.quote(args.host_root)}/out-{args.track}/pong/macos-27.3-26C5035r/pong_macos/tree/build/sdk-relay/requests -name 'Pong*-*.json' 2>/dev/null || true").split()
+    found = desktop.sh(f"find {shlex.quote(args.host_root)}/out-{args.track}/pong/macos-27.3-26C5035r/pong_macos/tree/build/sdk-relay/requests -name '*-*.json' 2>/dev/null || true").split()
     if args.only:
         found = [path for path in found if Path(path).stem.rsplit('-', 1)[0] in args.only]
     if not found:
@@ -160,7 +160,7 @@ def main():
         raw = tarfile.open(fileobj=io.BytesIO(req)).extractfile(reqfile).read()
         assert hashlib.md5(raw).hexdigest() == desktop.sh(f'cd {reqdir} && md5sum {reqfile}').split()[0]
         request = json.loads(raw)
-        assert request['source'].split('/kits/pong/')[1] in ('Panel/PongPowerButton.cpp','Panel/PongLight.cpp','Touch/PongDigitizer.cpp','Touch/PongKeyboard.cpp','Adsp/PongPCM.cpp')
+        assert request['source'].split('/kits/pong/')[1] in ('Panel/PongPowerButton.cpp','Panel/PongLight.cpp','Touch/PongDigitizer.cpp','Touch/PongKeyboard.cpp','Adsp/PongPCM.cpp','Light/ShengAlsHidService.cpp')
         assert '/work/UniXNU/out-root/' in request['cwd']
         stem = request.get('name') or Path(request_path).stem
         print(f'== {Path(request["source"]).name} ({stem}): mirroring headers')

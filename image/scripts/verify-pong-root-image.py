@@ -1022,7 +1022,7 @@ check(all([arg for arg in line if arg.startswith('pong-inject')]==[] for line in
 slpi = touch.parent/'Slpi'
 check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
           ('Slpi.cpp','82cd52ff20891e16646b72f1a2c4d03e20c4908b6aab74dd7c4b47a8ff9625bd'),
-          ('SlpiControl.c','bceba577a5ee4f3d47fe6c32cf80a890b7c07423e8681e870a171621f78eaa06'),
+          ('SlpiControl.c','c6ddc1dff5de1b38b5bc26693ca99449b74b4aa7a507eda9f12501860bbffd95'),
           ('SlpiLink.h','1bbad72767527ce347a46dc83833b58e3a4fc312916363c57d8dff77748c2d01'),
           ('SlpiPin.h','40e9dc0b9576ff8aab57b03349fa98ee552008f10eb38314af008bc273c88594'),
           ('SlpiRing.h','9895e4f3f6f1814e754b2aa3c8c8ce2b214bcbff1629dc39e9fe08581e847fdf'),
@@ -1035,6 +1035,14 @@ check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
       and all(x in kc for x in (b'pongsnsmem',b'pong-slpi: PAS12 cmd=%u',b'QMP load_state slpi',b'Pong SLPI link status',
           b'Pong sensors 1 list 2 accel 4 rotate 8 light 16 proximity 32 brightness')),
       'sensors: pinned SLPI link and Wi-Fi route, no automatic start, root-only controls')
+light = touch.parent/'Light'
+check(all(sha((light/name).read_bytes()) == digest for name, digest in (
+          ('ShengAlsHidService.cpp','77b344a9cd86f1c3a6c654620c567d72f82397c8ceb524903ced63930a09f7e7'), ('ShengAlsHidCore.h','3a0148541826dbf35a4d7dfd70e4e611c972f7a713f245307e74cb3c42cff709')))
+      and display_report['source_sha256'].get('kits/pong/Light/ShengAlsHidService.cpp') == sha((light/'ShengAlsHidService.cpp').read_bytes())
+      and all(x in kc for x in (b'_pong_als_report', b'ShengAlsHidService', b'pong-panel: light sensor attached=%u started=%u')),
+      "light: UniXNU-sheng's sensor service unchanged, started by the first reading only")
+check('volfs_root_union_twin(ndp->ni_vp, volfs_vp)' in (OUT/'tree/.cache/xnu-work/bsd/vfs/vfs_lookup.c').read_text(),
+      'file numbers: a directory of both layers of the root has a path')
 snap = (cache / 'bsd/kern/kern_exit.c').read_text().split('sysctl_pong_fbsnap SYSCTL_HANDLER_ARGS', 1)[1].split('void\npong_count_summary', 1)[0]
 check(all(x in snap for x in ('!kauth_cred_issuser(kauth_cred_get())', 'if (!req->oldptr)',
           'pong_fbsnap_take(&frame, req->oldlen, &reason)', 'SYSCTL_OUT(req, frame, req->oldlen)', 'pong_fbsnap_done();',

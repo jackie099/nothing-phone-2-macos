@@ -1,0 +1,71 @@
+#!/bin/sh
+# Starts and stops the sensor DSP and its daemon. Nothing here runs by itself.
+#   pong-sensors dsp      upload the firmware, check it and start the DSP
+#   pong-sensors start    the daemon, starting the DSP first if needed; what it does is set by kern.pong_sensors_mode
+#   pong-sensors stop     mode 0 and stop the daemon; the DSP keeps idling
+#   pong-sensors status
+# The DSP can be started once per boot. A failed start needs a reboot, not a second try.
+R=/private/var/root/.pong-sensors
+D=$R/bin/pong-sensord
+get() { /usr/sbin/sysctl -n "$1" 2>/dev/null; }
+put() { /usr/sbin/sysctl "$1=$2" >/dev/null 2>&1; }
+say() { echo "pong-sensors: $*"; }
+running() { /usr/bin/pgrep -x pong-sensord >/dev/null; }
+wait_for() { # state, seconds
+    n=0
+    while [ $n -lt $(($2 * 5)) ]; do
+        s=$(get kern.pong_slpi)
+        [ "$s" = "$1" ] && return 0
+        case "$s" in 6|7) return 1;; esac
+        sleep 0.2
+        n=$((n + 1))
+    done
+    return 1
+}
+dsp() {
+    s=$(get kern.pong_slpi)
+    case "$s" in
+    5) say "DSP already live"; return 0;;
+    0|1) ;;
+    3) ;;
+    '') say "this kernel has no kern.pong_slpi"; return 2;;
+    *) say "DSP state $s, needs a reboot: $(get kern.pong_slpi_status)"; return 2;;
+    esac
+    if [ "$s" != 3 ]; then
+        [ -f $R/slpi.mbn ] || { say "no $R/slpi.mbn"; return 2; }
+        put kern.pong_slpi 1
+        [ "$(get kern.pong_slpi)" = 1 ] || { say "cannot arm the upload, is the GPU at 5, touch at 208 and USB connected?"; return 3; }
+        /bin/cat $R/slpi.mbn >/dev/pongslpi || { say "upload failed"; put kern.pong_slpi 0; return 3; }
+        put kern.pong_slpi 2
+        wait_for 3 10 || { say "check failed: $(get kern.pong_slpi_status)"; return 3; }
+        say "firmware checked: $(get kern.pong_slpi_status)"
+    fi
+    [ "$(get kern.pong_adsp)" = 5 ] || { say "the ADSP is at $(get kern.pong_adsp), start needs 5. Armed, try again later"; return 4; }
+    put kern.pong_slpi 3
+    wait_for 5 30 || { say "start failed: $(get kern.pong_slpi_status)"; return 5; }
+    say "DSP live"
+}
+case "$1" in
+dsp) dsp;;
+start)
+    dsp || exit $?
+    running && { say "daemon already running"; exit 0; }
+    shift
+    "$D" -d "$@" || { say "daemon refused, exit $?"; /usr/bin/tail -3 /private/var/log/pong-sensord.log; exit 6; }
+    sleep 1
+    running && say "daemon running, log /private/var/log/pong-sensord.log" || { say "daemon ended"; /usr/bin/tail -5 /private/var/log/pong-sensord.log; exit 6; }
+    ;;
+stop)
+    put kern.pong_sensors_mode 0
+    /usr/bin/pkill -TERM -x pong-sensord
+    n=0
+    while running && [ $n -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
+    running && { say "daemon does not stop, killing it"; /usr/bin/pkill -KILL -x pong-sensord; }
+    say "stopped"
+    ;;
+status)
+    for k in pong_slpi_status pong_sensors_mode pong_sensors pong_accel pong_light; do echo "$k: $(get kern.$k)"; done
+    running && echo "daemon: running" || echo "daemon: not running"
+    ;;
+*) /usr/bin/sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2;;
+esac

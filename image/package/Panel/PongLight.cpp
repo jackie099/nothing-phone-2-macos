@@ -9,9 +9,16 @@
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
+#include <sys/errno.h>
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void pong_light_classes() __asm__("__GLOBAL__sub_I_PongLight.cpp");
 extern "C" bool pong_panel_ui_target(unsigned);
+// The light sensor (../Light, from UniXNU-sheng).
+extern "C" void pong_als_classes() __asm__("__GLOBAL__sub_I_ShengAlsHidService.cpp");
+extern "C" IOService *sheng_als_hid_allocate(void);
+extern "C" int sheng_als_hid_active(void);
+extern "C" void sheng_als_hid_report_lux(uint32_t);
+extern const uint64_t eventServiceClass[] __asm__("__ZN17IOHIDEventService10gMetaClassE");
 
 class AppleARMBacklight : public IOService {
     OSDeclareDefaultStructors(AppleARMBacklight)
@@ -246,6 +253,30 @@ extern "C" bool pong_light_start(unsigned v) {
     OSSafeReleaseNULL(property);
     parent->release();
     return ok;
+}
+
+// The daemon has a reading of the light sensor. The first one makes it a sensor of macOS, built into this display: from then on macOS has its own
+// automatic brightness, and the slider and HDR go by the same value. One attempt per start.
+extern "C" int pong_als_report(unsigned millilux) {
+    static unsigned once;
+    if (!sheng_als_hid_active()) {
+        unsigned none=0;
+        if (!__atomic_compare_exchange_n(&once,&none,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return EIO;
+        OSReturn rc=OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+        if (!loaded("IOHIDEventService",reinterpret_cast<const OSMetaClass *>(eventServiceClass),0xc8)) return uiFail("class-IOHIDEventService",unsigned(rc)),ENXIO;
+        IOService *resource=findService("IOHIDResource");
+        void *handle=resource?OSMetaClass::preModLoad(g_kernel_kmod_info.name):nullptr;
+        if (handle) pong_als_classes();
+        IOService *sensor=handle && OSMetaClass::postModLoad(handle)==kOSReturnSuccess?sheng_als_hid_allocate():nullptr;
+        bool linked=sensor && sensor->init() && sensor->attach(resource),started=linked && sensor->start(resource);
+        if (linked && !started) sensor->detach(resource);
+        if (!started) OSSafeReleaseNULL(sensor);
+        OSSafeReleaseNULL(resource);
+        IOLog("pong-panel: light sensor attached=%u started=%u\n",unsigned(linked),unsigned(started));
+        if (!started) return ENXIO;
+    }
+    sheng_als_hid_report_lux(millilux);
+    return 0;
 }
 
 // Only the panel worker calls this, following a real HID report. These are

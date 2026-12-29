@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
@@ -580,11 +581,11 @@ def main():
     copy.write_bytes(source.read_bytes())
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / VSYNC[0])],
                    cwd=OUT, check=True)
-    require(sha(copy) == 'd2b1fcae1eb77b188d4a3c3b62aea0591e05f30b714018f5914025d093dbd31e',
+    require(sha(copy) == '6bfe641b40ccc42eec31b072d43897e52f3c35bd325e86fa8adee5fe1b39941a',
             'recheck logical mode patch against the vsync driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongScale.patch')],
                    cwd=OUT, check=True)
-    require(sha(copy) == '9312ed29481eb58a62b87bea3c54e8db3183d44e2259f98825c423b8fb188370',
+    require(sha(copy) == 'b814a4f3ef1aafd1c9d346b8d49eb600e3755fa27bfb599dd61436d2ab62d293',
             'recheck snapshot patch against the logical mode driver')
     subprocess.run(['git', 'apply', '--no-index', '--whitespace=error-all', str(KIT / 'PongSnap.patch')],
                    cwd=OUT, check=True)
@@ -631,6 +632,9 @@ def main():
     require([s[2] for s in macho(raw)[1] if s[0]=='__mod_init_func']==[8], 'light initializer')
     subprocess.run([objcopy,'--remove-section=__DATA,__mod_init_func','--globalize-symbol='+init,light,deferred],check=True)
     objects.append(deferred)
+    sensor, seen = runpy.run_path(str(HERE / 'build-pong-light.py'))['build'](OUT)
+    require(not seen.keys() & bound.keys(), 'the light sensor binds a display symbol')
+    objects += sensor
     for stem, asm in assembly(bound).items():
         path = OUT / (stem + '.S')
         path.write_text(asm)
@@ -647,7 +651,7 @@ def main():
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
     subprocess.run(['xcrun', 'ar', 'rcs', archive, *objects], check=True)
-    sources = [source, *(DRIVER / h for h in HEADERS), *(KIT / p for p in [*PROBES, ABSENT, *VSYNC, 'Panel/PongLight.cpp']), HERE / FIXTURE_NAME,
+    sources = [source, *(DRIVER / h for h in HEADERS), *(KIT / p for p in [*PROBES, ABSENT, *VSYNC, 'Panel/PongLight.cpp', 'Light/ShengAlsHidService.cpp', 'Light/ShengAlsHidCore.h']), HERE / FIXTURE_NAME,
                Path(__file__).resolve(), copy, abi_header]
     report = dict(
         source_sha256={os.path.relpath(p, TREE): sha(p) for p in sources},

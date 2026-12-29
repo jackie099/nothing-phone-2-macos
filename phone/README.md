@@ -11,6 +11,7 @@ Installed by hand on the phone's Data volume; an image does not carry them.
 | `pong-bt-nudge.sh` | `/usr/local/libexec/`, root cron, every minute | Once per start: Bluetooth daemon again when the radio came too late |
 | `lockkeyboard/` | `/usr/local/libexec/pong-lockkeyboard`, `/Library/LaunchAgents/org.unixnu.pong-lockkeyboard.plist` | Apple's on-screen keyboard while the screen is locked, and only then: PongKeyboard cannot appear there. `build.sh /ABSOLUTE/OUT`. Log: `~pong/Library/Logs/pong-lockkeyboard.log` |
 | `camera/` | `/Library/PongCamera/` and its launchd job | Camera extension for all apps. Its digest is pinned in the image |
+| `sensors/` | `/private/var/root/.pong-sensors/bin/` | Talks to the sensor DSP: turns the desktop with the phone and gives macOS the light sensor. `build.sh /ABSOLUTE/OUT`. Qualcomm's files beside it are private and stay in `../../notes/opus-sensors` |
 | `microphone/` | `/Library/Audio/Plug-Ins/HAL/PongMicrophone.driver` | Core Audio plug-in |
 
 In the first minutes after a start root's crontab also runs `pong-panel-up.sh` and `pong-desktop-up.sh` every 2 s, so that the power key works about 40 s after the desktop is there and not
@@ -18,5 +19,4 @@ only at the second full minute. A lock (`/private/var/run/pong-up.lock`) lets on
 
     @reboot n=0; while [ $n -lt 120 ]; do /usr/local/libexec/pong-panel-up.sh; /usr/local/libexec/pong-desktop-up.sh; n=$((n+1)); sleep 2; done >/dev/null 2>&1 # pong-start-loop
 
-Kept elsewhere, because it is a tool of the Mac side or not only ours: the shell agent (`../../tools/pong-agent`), the sensor program with Qualcomm's private files
-(`../../notes/opus-sensors`), the touch keyboard of the OPPO project (`../../notes/astra-osk1`).
+Kept elsewhere, because it is a tool of the Mac side or not only ours: the shell agent (`../../tools/pong-agent`), the touch keyboard of the OPPO project (`../../notes/astra-osk1`).
