@@ -186,7 +186,7 @@ def apply(track, unixnu, chain_file, pack):
     for path in (packer, board / GATE):
         compile(path.read_text(), str(path), 'exec')
     chain_file.write_text(chain(chain_file.read_text(), track, sha(listing), len(rows), fd, sha(packer),
-                                len(own) + 2))  # a check for each switch, the plain Image, the device tree area
+                                len(own) + 3))  # a check for each switch, the plain Image, the device tree area, debug-ack (image/scripts)
     print(f'firmware {fd[:16]} from {pack.name}, {len(rows)} files, kernel section uncompressed, switches: '
           + ' '.join(k[5:].lower() for k, v in own.items() if v == '1'))
     return {f'./{GATE}'}

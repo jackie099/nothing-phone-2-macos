@@ -242,6 +242,11 @@ unixnu = "../UniXNU"
 # This SoC has no CTRR: kernel text stays writable by hardware, which XNU must be told (iBoot writes this on Apple SoCs).
 "kernel-ctrr-to-be-enabled" = 0
 
+["adt"."chosen"."machine-timeouts"."u64"]
+# A stack recording (spindump, macOS makes them by itself) stops all cores and XNU panics if one takes more than 12.5 ms. Here TrustZone keeps
+# a core for longer while it checks firmware: phone gone at "PAS12 auth", 2 of 2 times. 0 is Apple's setting for virtual machines: wait 1.25 s.
+"debug-ack" = 0
+
 ["adt"."product"."string"]
 # The chip's name: machdep.cpu.brand_string, and "Chip" in the About page and System Information, which said Unknown. A name only: hw.cpufamily
 # stays unknown, so nothing takes this for an Apple chip with Apple's instructions (as UniXNU-sheng 58f8ebb).

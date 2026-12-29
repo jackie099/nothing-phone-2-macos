@@ -1090,6 +1090,7 @@ def node(tree, path):
 
 
 chosen = node(root, 'chosen')
+check(node(root, 'chosen/machine-timeouts').get('debug-ack') == bytes(8), 'a stack recording waits for a core that TrustZone holds (debug-ack 0)')
 # Signed SystemOS header #2 is the exact image checked by build1/check-cache.py
 # (main 8b1e17c6, subcache .01 7c9b5fa1, SkyLight 331822b1). The in-memory
 # facility itself consumes filename, file offset and a 16-byte context.
