@@ -1,7 +1,9 @@
 #!/opt/homebrew/bin/python3 -I
 """The Mac's side of build.py and check.py, without the build host: which files they send, what they refuse, and that the build host's text changes still fit
 the files of image/ that they change."""
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import runpy
@@ -119,7 +121,7 @@ def last_base(folder):
     """build.py --track takes the last base only if it was built from the files as they are now."""
     tool = runpy.run_path(str(PORT / 'build.py'))
     tool = tool['main'].__globals__
-    built = []
+    built, roots = [], {tool['NEW']: 'another root'}
     (folder / 'x').write_text('1')
     bundle = folder / 'NativeAdrenoMetalV2.bundle'
     bundle.mkdir()
@@ -128,7 +130,7 @@ def last_base(folder):
     class Answer:
         returncode = 1  # no other build is running
     tool.update(HERE=folder, sources=lambda: {'package/x': folder / 'x'}, build_base=lambda loop, items: built.append(items) or 'src45d-1',
-                build_track=lambda loop, base: built.append(base) or 0, runpy=type('', (), dict(run_path=lambda *a, **k: dict(SSH=['no', 'host']))),
+                build_track=lambda loop, base: built.append(base) or 0, runpy=type('', (), dict(run_path=lambda *a, **k: dict(SSH=['no', 'host'], ROOTS=roots))),
                 subprocess=type('', (), dict(run=staticmethod(lambda *a, **k: Answer), DEVNULL=None)))
 
     def run(*words):
@@ -140,7 +142,9 @@ def last_base(folder):
             return e.code or 0
         return 0
     (folder / 'driver.path').write_text('.')
-    refused('no base yet', lambda: sys.exit(1) if run('--track') and not built else None)
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        refused('no base yet', lambda: sys.exit(1) if run('--track') and not built else None)
+    expect('its own root on the build host, whatever pong-loop says', (roots, 'another root' in said.getvalue()), ({t: tool['HOME'] for t in (tool['OLD'], tool['NEW'])}, True))
     expect('a whole build', (run(), built[1:]), (0, ['src45d-1']))
     expect('the track again', (run('--track'), built), (0, ['src45d-1']))
     (bundle / 'code').write_text('2')

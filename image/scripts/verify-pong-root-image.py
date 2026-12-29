@@ -838,12 +838,12 @@ check('pong-fb-test' not in expected_args and not any(s in kc for s in
 check(all(s in kc for s in (b'pong_metal\0', b'pong_smp_report\0', b'_pong_smp_report', b'_pong_smp_line')),
       'dev: live Metal and SMP diagnostic switches')
 cache = OUT / 'tree/.cache/xnu-work'
-check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d', 'bsd/kern/kern_exec.c': '2ce4c48ff313bce8cc0c81fc9e6cc9f8f0fcd411a5cfec2ae5bcf526a24f5878', 'bsd/vfs/vfs_syscalls.c': '54818dd8189563fe3ec569c9fe699bdb2a3a05d073bfe9940ca647125b69ed02'}.items()) and
+check(all(sha((cache/path).read_bytes()) == h for path,h in {'bsd/kern/kern_exit.c': '42c885ba2992cb3130d0c04e204bd77dfa098e4746b7c52d0767cbcb6b842115', 'bsd/kern/kern_exec.c': '2ce4c48ff313bce8cc0c81fc9e6cc9f8f0fcd411a5cfec2ae5bcf526a24f5878', 'bsd/vfs/vfs_syscalls.c': '54818dd8189563fe3ec569c9fe699bdb2a3a05d073bfe9940ca647125b69ed02'}.items()) and
       'apfs-boot-shim=1' in expected_args.split() and 'boot-payload-release=1' not in expected_args.split() and
       not any(x.startswith(('gpu-addon=', 'gpu-bundle-system=')) for x in expected_args.split()) and
       b'/Library/GPUBundles/' in kc and b'/private/var/ngpu/%s' in kc,
       'gpuws: pinned Data installer, boot shim, bundle and oracle destinations')
-check(sha((cache/'osfmk/arm64/sleh.c').read_bytes()) == 'af29412b9de96c71703a5b125b0bef20f67b05a3528fd6132ef676849bcc8fc7' and
+check(sha((cache/'osfmk/arm64/sleh.c').read_bytes()) == 'c0fdf1cb018d42eae25bfbc5c9b020954565356d5da4738dd39df2279d2f9857' and
       all(('_pong_gpu_'+op+'_insn').encode() in kc for op in ('ldr32','ldr64','str32','str64','str8')) and
       b'_pong_gpu_auto_probe' in kc and b'WindowServer' in kc and
       expected_args.split().count('pong-gpu-ws=1') == 1 and
@@ -1172,7 +1172,7 @@ check(bt['transport-encoding']==struct.pack('<I',1) and bt['transport-speed']==s
       and all(x in kc for x in (b'cu.BLTH',b'qbt_power_on',b'pong_bt_stats',b'PongBT: H4 ready',
       b'/private/var/root/.pong-bt/bt3-042edd97/lib',b'/private/var/root/.pong-bt/bt3-042edd97/sbin')),
       'BT2: H4 ADT, driver, serial node, counters and isolated overlay paths')
-check(sha((cache/'bsd/kern/kern_exit.c').read_bytes()) == '922b73aa2eb4597394e4e42a433c75777b12e5fda05ba919482734982331d55d' and
+check(sha((cache/'bsd/kern/kern_exit.c').read_bytes()) == '42c885ba2992cb3130d0c04e204bd77dfa098e4746b7c52d0767cbcb6b842115' and
       b'pong_bt_launch' in kc and b'openTimeouts=' in kc and
       all(bytes.fromhex(h) in kc for h in ['31d86d499de134106bd26fbf551d76616fc9d7b1ec4c7b03f72a7dc4dc08c268', '042edd97e842c906664a32b14fed0543616e020d6a57dee42bfc248833295c06', '4b104cff1445c6db59b85d1d81358b4b071f83c38b78d440ff3530d0572f905b']) and
       'no-lc' not in expected_args, 'BT3: verified executable digests, launch telemetry and unchanged enforcement arguments')

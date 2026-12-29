@@ -85,14 +85,26 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 
 ## The base: 45d3308
 
-Since 2026-12-29 the kernel is built from UniXNU of 28 December. Its tracks have a root of their own on the build host, `~/pong-uefi-work/unibase-home`, which looks like
-the home directory to all scripts: base45d (the starting point), src45d (the workspace of build.py) and desk45d (the finished track). `tools/pong-loop` knows that from the
-name of the track (`ROOTS`), build.py and check.py take it from there. merge7p and merge8p, on 185d7ba, are as they were; to build them, go back to the tag `works-2026-12-29b`.
+Since 2026-12-29 the kernel is built from UniXNU of 28 December. Its tracks have a root of their own on the build host, `~/pong-uefi-work/unibase2-home`, which looks like
+the home directory to all scripts: base45d (the starting point), src45d (the workspace of build.py) and desk45d (the finished track). build.py has its name (`HOME`), and
+`tools/pong-loop` knows it from the name of the track (`ROOTS`), where check.py takes it from. Both must say the same, or pong-loop looks for the image in another root.
+
+| Root | Patches | For |
+|---|---|---|
+| `unibase2-home` | 203: without pong-systrace and pong-metal-observe, with pong-page-attributes | this source |
+| `unibase-home` | 204 | the tag `works-2026-12-29c` |
+| the home directory | 197, on 185d7ba (merge7p, merge8p) | the tag `works-2026-12-29b` |
+
+The number and the names of the patches are pinned in the base, so a patch that comes or goes needs a new one: change `start.patch` and the numbers and lists
+at the top of `start.py`, give the root another name there and here, copy the folder `build/45d3308` and the old root's `docker-limits` into it, and run
+`HOME=~/pong-uefi-work/NEW nice python3 -IB start.py checkout copy warm pins chain` (7 minutes). Then renew the two lists below, `HOME` in build.py, and in the gate in
+`image/scripts` the digests of the kernel files that `pins` prints. Two roots can build tracks of the same name at the same time: the names of the chain's
+containers end with the root's name, and build.py waits until no other quick build (`loop.py build`) runs.
 
 | | |
 |---|---|
 | `build/45d3308/unixnu.patch` | our changes to UniXNU's own scripts for the Linux build host |
-| `build/45d3308/start.py`, `start.patch` | made the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain` |
+| `build/45d3308/start.py`, `start.patch` | made the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain`. The kit (`loop/kit`) comes from `unibase-home`; one line in it is new: a whole board from build.py may bring folders that the base has not |
 | `build/base.sha256` | the files of base45d (its `scripts/board-pmos.sha256`). `pong-nmetal.patch` has the digest of ours, so that it is not sent: the kit writes the driver's sizes into its own |
 | `build/xnu.sha256` | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
 

@@ -9,6 +9,45 @@
  | SoC layer | Emilelu/UniXNU-sm8475-common @85c4ea4 (`feeds.toml`) |
  | UEFI | Chengdong-Yu/uefi-pong 997ae23d (Mu-Silicium `pongPkg`) |
  | IPSW | `UniversalMac_27.3_26C5035r_Restore.ipsw` (profile URL) |
+--- a/board.toml
++++ b/board.toml
+@@ -150,7 +150,6 @@
+ # Eight CPUs, verified UFS root, gated persistent Data with RAM fallback.
+ # ignition_level=0: dyld's libignition (in launchd, pid 1) stopped after its argument dump on r10 with the default level
+ # 5, waiting on boot cryptexes a RAM root does not have; the md0 root carries standalone dylibs (scripts/ram-root).
+-# pong-systrace=1: launchd's syscalls and Mach traps into the RAM log (r11 stopped there with ignition_level=0 too).
+ # dyld_flags=8: dyld skips libignition (bit 3, as the fuxi and uke ports found). libignition's ignition_blob sysctl
+ # waits for AppleImage4, which waits without a timeout for an IOAESAccelerator nobody provides here (r12 systrace).
+ # dyld reads the flags from the commpage only; pong-dyld-flags-commpage.patch publishes the boot-arg there (r14).
+@@ -176,7 +175,7 @@
+ # but drops the 600 s deadline that reset the phone when the USB host stopped keepalives; pong-quiet removed.
+ kernel_args = [
+   "apfs-boot-shim=1",
+-  "native-source-storage=1", "native-ufs-root=1", "data-persist=0", "window-auto=0", "log=0", "launchd_log_serial=1", "pong-systrace=1",
++  "native-source-storage=1", "native-ufs-root=1", "data-persist=0", "window-auto=0", "log=0", "launchd_log_serial=1",
+   "-v", "vc-text=0", "cpus=8", "smp=1", "armcpu-edge=1", "armcpu-self-ipi=1", "pong-smp-fix=31", "debug=0x144", "keepsyms=1",
+   "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
+   "pong-ramoops=0x85200000", "pong-wdt=31536000", "pong-dbg=1", "pong-inject=1", "timebase-hz=24000000", "pong-panic-reset=8", "pong-dload-off=1",
+--- a/package/Gpu/PongAdrenoCp.cpp
++++ b/package/Gpu/PongAdrenoCp.cpp
+@@ -1008,7 +1008,7 @@
+ extern "C" kmod_info_t g_kernel_kmod_info;
+ extern "C" IOService *native_adreno_published_service();
+ extern "C" {volatile uint32_t pong_gpu_metal[4], pong_nmetal_stats[8]; IOService *pong_metal_accelerator;}
+-extern "C" unsigned pong_metal_observe;
++extern "C" unsigned pong_metal_mode;                // kern.pong_metal
+ static bool installed;
+ // load_init_program writes the bundles to Data, or finds them equal there,
+ // before it starts launchd (native_gpu_addon_install in kern_exec.c). This
+@@ -1074,7 +1074,7 @@
+         if(wanted==2) {
+             installed=true;
+             __atomic_store_n(&pong_nmetal_stats[0],1u,__ATOMIC_RELEASE);
+-            __atomic_store_n(&pong_metal_observe,2u,__ATOMIC_RELEASE);
++            __atomic_store_n(&pong_metal_mode,2u,__ATOMIC_RELEASE);
+         }
+         __atomic_store_n(&pong_metal_accelerator,accelerator,__ATOMIC_RELEASE);
+         accelerator->registerService();
 --- a/package/PongBoardStubs.c
 +++ b/package/PongBoardStubs.c
 @@ -37,6 +37,7 @@
@@ -19,6 +58,112 @@
  PONG_STUB _Bool sheng_sched_has_active_gpu_render(void)
  {
  	return 0;
+--- a/package/PongLegacyDisplayProbe.cpp
++++ b/package/PongLegacyDisplayProbe.cpp
+@@ -289,22 +289,10 @@
+     }
+     return 0;
+ }
+-static volatile uint32_t wsAccepted, wsRejected, wsBlank, wsCopies, wsChanges, wsFormat, refusedFormat;
+-static volatile int wsLastSwapPid, wsLastCopyPid, lastValidator;
+-static volatile uint64_t wsFirstCopy, wsLastCopy;
+-extern uint32_t pong_metal_page(uint64_t, uint32_t);
+-static uint64_t firstCpuAt, firstCpuBytes, firstCpuStride;
+-static uint32_t firstCpuSrc, firstCpuGop, firstCpuFormat;
+-static uint32_t priorSample;
+-static bool haveSample;
+ void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface) {
+     const int pid = proc_selfpid();
+-    lastValidator = pid;
+     for (auto &tag : wsTags) if (tag.request == request) tag = {};
+     if (pid > 0 && pid == __atomic_load_n(&pong_metal_pid, __ATOMIC_ACQUIRE)) {
+-        wsLastSwapPid = pid;
+-        bump(accepted ? &wsAccepted : &wsRejected);
+-        if (accepted && reason == 5) bump(&wsBlank);
+         if (accepted && (surface || reason == 5)) wsTags[wsCursor++ % 16] = {request, pid, reason == 5};
+     }
+     if (accepted) {
+@@ -318,7 +306,6 @@
+ }
+ void native_legacy_surface_rejected(uint64_t width, uint64_t height, uint32_t format, uint32_t planes, uint64_t stride,
+                                     uint64_t allocation, uint64_t bytes) {
+-    if (!pong_display_surfaces_rejected) refusedFormat = format;
+     if (loud(bump(&pong_display_surfaces_rejected)))
+         IOLog("pong-display: surface refused: %llux%llu format %08x planes %u stride %llu allocation %llu descriptor %llu\n",
+               width, height, format, planes, stride, allocation, bytes);
+@@ -332,44 +319,9 @@
+         IOLog("pong-display: transfer %s %u status 0x%x request %p bytes %llu (accepted %u retired %u)\n",
+               status == kIOReturnSuccess ? "done" : "FAILED", n, status, request, bytes, pong_display_accepted, pong_display_retired);
+ }
+-// Sparse 16x16 sample within the validated source rectangle, after dsb and
+-// before release. Only record the number of changes, never pixels or hashes.
+-static void observePixels(const void *base, uint64_t size, uint64_t stride, const uint32_t *rect, uint32_t bpp) {
+-    if (!base || !rect[2] || !rect[3] || (bpp != 4 && bpp != 8) || !stride ||
+-        uint64_t(rect[0]) + rect[2] > stride / bpp || uint64_t(rect[1]) + rect[3] > size / stride) return;
+-    uint32_t sample = 2166136261u;
+-    for (unsigned y = 1; y < 32; y += 2) {
+-        uint64_t row = (rect[1] + uint64_t(rect[3]) * y / 32) * stride;
+-        for (unsigned x = 1; x < 32; x += 2) {
+-            uint64_t col = (rect[0] + uint64_t(rect[2]) * x / 32) * bpp;
+-            const auto p = static_cast<const uint8_t *>(base) + row + col;
+-            for (unsigned i = 0; i < bpp; ++i) sample = (sample ^ p[i]) * 16777619u;
+-        }
+-    }
+-    if (haveSample && sample != priorSample) bump(&wsChanges);
+-    priorSample = sample;
+-    haveSample = true;
+-}
+-void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes, const void *request, const void *base,
+-                                        uint64_t size, uint64_t stride, const uint32_t *rect, uint32_t bpp, uint32_t format) {
+-    for (auto &tag : wsTags) if (request && tag.request == request) {
+-        wsLastCopyPid = tag.pid;
+-        tag = {};
+-        wsLastCopy = nowMs();
+-        if (bump(&wsCopies) == 1) wsFirstCopy = wsLastCopy;
+-        wsFormat = format;
+-        observePixels(base, size, stride, rect, bpp);
+-        break;
+-    }
++void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes, const void *request) {
++    for (auto &tag : wsTags) if (request && tag.request == request) {tag = {}; break;}
+     const uint32_t n = bump(&pong_display_copies);
+-    if (n == 1) {
+-        firstCpuBytes = bytes;
+-        firstCpuStride = stride;
+-        firstCpuFormat = format;
+-        firstCpuSrc = pong_metal_page((uint64_t)(uintptr_t)base, 1);
+-        firstCpuGop = pong_metal_page(native_legacy_gop_virtual, 1);
+-        __atomic_store_n(&firstCpuAt, nowMs(), __ATOMIC_RELEASE);
+-    }
+     pong_display_copy_ticks_sum = pong_display_copy_ticks_sum + ticks;
+     if (ticks > pong_display_copy_ticks_max) pong_display_copy_ticks_max = ticks;
+     // The driver times the copy with cntpct_el0; its frequency register converts.
+@@ -380,25 +332,6 @@
+         IOLog("pong-display: copy %u: %llu bytes in %llu us (max %llu us)\n", n, bytes, frequency ? ticks * 1000000 / frequency : 0,
+               pong_display_copy_us_max);
+ }
+-// Called by the RAM-log timer too, including on an early probe reset.
+-void pong_metal_display_summary(void (*note)(const char *)) {
+-    char line[240];
+-    const uint64_t at = __atomic_load_n(&firstCpuAt, __ATOMIC_ACQUIRE);
+-    if (at) {
+-        snprintf(line, sizeof(line), "pong-metal: first CPU t=%llu bytes=%llu stride=%llu fmt=%08x src=%03x gop=%03x\n",
+-                 at, firstCpuBytes, firstCpuStride, firstCpuFormat, firstCpuSrc, firstCpuGop);
+-        note(line);
+-    }
+-    snprintf(line, sizeof(line), "pong-metal: WS swaps pid=%d ok=%u reject=%u blank=%u CPU pid=%d copies=%u "
+-             "first=%llu last=%llu changes=%u fmt=%08x\n", wsLastSwapPid, wsAccepted, wsRejected, wsBlank,
+-             wsLastCopyPid, wsCopies, wsFirstCopy, wsLastCopy, wsChanges, wsFormat);
+-    note(line);
+-    snprintf(line, sizeof(line), "pong-metal: all validator=%d ok=%u reject=%u refused=%u firstfmt=%08x "
+-             "copies=%u transfers=%u failed=%u retired=%u\n", lastValidator,
+-             pong_display_accepted, pong_display_rejected, pong_display_surfaces_rejected, refusedFormat,
+-             pong_display_copies, pong_display_transfers, pong_display_transfer_failures, pong_display_retired);
+-    note(line);
+-}
+ void native_legacy_retirement_observed(IOService *) {
+     const uint32_t n = bump(&pong_display_retired);
+     if (loud(n)) IOLog("pong-display: retired %u (accepted %u transfers %u failed %u)\n", n, pong_display_accepted,
 --- a/package/Smp/ArmCpu.patch
 +++ b/package/Smp/ArmCpu.patch
 @@ -1,6 +1,6 @@
@@ -253,6 +398,98 @@
  +  PongSmp::issue(logicalId, 1);
  +  return b.calls[0].rc == 0 ? KERN_SUCCESS : KERN_FAILURE;
   }
+--- a/patches/xnu-12377/pong-bootcount.patch
++++ b/patches/xnu-12377/pong-bootcount.patch
+@@ -5,7 +5,8 @@
+ pong-health, timed, opendirectoryd, SecurityAgent, authd, UserEventAgent, Dock, logd, backboardd, smd,
+ backgroundtaskmanagementd, ManagedClient, runningboardd); the first 4 and last 6 console lines mentioning WindowServer,
+ loginwindow or pong-health; up to 6 kern.pong_health samples (write-only, root, fixed size, magic checked) from the
+-owner job org.unixnu.pong-health.
++owner job org.unixnu.pong-health. pong_metal_pid is the PID of the running WindowServer, for the display, touch and
++snapshot drivers.
+ --- a/bsd/kern/kern_exec.c
+ +++ b/bsd/kern/kern_exec.c
+ @@ -1946,6 +1946,7 @@
+@@ -45,11 +46,10 @@
+  	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_COMMON,
+  	    BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXIT) | DBG_FUNC_START,
+  	    pid, exitval, 0, 0, 0);
+-@@ -3905,4 +3910,243 @@
+- 	bool ktriage = flags & PX_KTRIAGE;
++@@ -3906,3 +3911,251 @@
+  	thread_ast_mach_exception(current_thread(), exception.os_reason, exception.exception_type,
+  	    exception.mx_code, exception.mx_subcode, fatal, ktriage);
+-+}
++ }
+ +
+ +/*
+ + * pong (UniXNU-pong pong-bootcount.patch): bounded records for the measurement run, always on, printed only by
+@@ -98,6 +98,9 @@
+ +
+ +static struct pong_count pong_counts[PONG_COUNT_NAMES];
+ +static struct pong_lines pong_lines[PONG_LINE_KEYS];
+++/* PID of the running WindowServer (pong_counts[0]), 0 when there is none. The display, touch and snapshot drivers read it. */
+++extern int pong_metal_pid;
+++int pong_metal_pid;
+ +static uint32_t pong_count_execs_total, pong_count_exits_total;
+ +static int32_t pong_count_max_pid;
+ +static uint64_t pong_health_samples[PONG_HEALTH_SAMPLES][PONG_HEALTH_WORDS];
+@@ -143,6 +146,9 @@
+ +	}
+ +	c->last_exec_ms = now;
+ +	c->exec_pid = pid;
+++	if (c == &pong_counts[0]) {
+++		os_atomic_store(&pong_metal_pid, pid, release);
+++	}
+ +}
+ +
+ +void
+@@ -160,6 +166,9 @@
+ +	c->last_exit_ms = pong_count_ms();
+ +	c->exit_pid = proc_getpid(p);
+ +	c->last_status = status;
+++	if (c == &pong_counts[0]) {
+++		(void)os_atomic_cmpxchg(&pong_metal_pid, c->exit_pid, 0, relaxed);
+++	}
+ +	if (sig != 0 && sig != 0177) {
+ +		c->signaled++;
+ +	} else if (sig == 0 && ((status >> 8) & 0xff) != 0) {
+@@ -167,7 +176,7 @@
+ +	}
+ +	c->last_ns = (reason != OS_REASON_NULL) ? reason->osr_namespace : 0;
+ +	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
+- }
+++}
+ +
+ +/* One console line (without its newline, at most the caller's buffer), from pong-ramlog's console hook. */
+ +void
+@@ -305,7 +314,7 @@
+  
+  #define PONG_PRAM_SIG           0x43474244u     /* Linux PERSISTENT_RAM_SIG ("DBGC") */
+  #define PONG_RING_MAGIC         0x32474e50u     /* "PNG2": scrambled data, header with complements */
+-@@ -485,6 +492,9 @@
++@@ -479,6 +486,9 @@
+  
+  	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
+  	pong_note(line);
+@@ -315,7 +324,7 @@
+  	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
+  	if ((int32_t)r >= 0) {
+  		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
+-@@ -598,6 +608,19 @@
++@@ -584,6 +594,19 @@
+  		pong_wdt_last = now;
+  		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
+  	}
+@@ -335,7 +344,7 @@
+  	if (pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
+  		pong_warm_reset("no console output for pong-quiet seconds");
+  	} else if (pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
+-@@ -678,6 +701,16 @@
++@@ -631,6 +654,16 @@
+  pong_ramlog_putc(char c)
+  {
+  	pong_raw_putc(c);
 --- a/patches/xnu-12377/pong-bt-overlay.patch
 +++ b/patches/xnu-12377/pong-bt-overlay.patch
 @@ -1,6 +1,6 @@
@@ -305,6 +542,133 @@
  --- a/bsd/kern/kern_exit.c
  +++ b/bsd/kern/kern_exit.c
  @@ -3926,7 +3926,7 @@
+@@ -306,7 +306,7 @@
+  };
+  static const char *const pong_line_keys[PONG_LINE_KEYS] = { "WindowServer", "loginwindow", "pong-health" };
+  
+-@@ -4447,10 +4447,71 @@
++@@ -4039,10 +4039,71 @@
+  	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
+  }
+  
+--- a/patches/xnu-12377/pong-dev-controls.patch
++++ b/patches/xnu-12377/pong-dev-controls.patch
+@@ -1,64 +1,6 @@
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4004,6 +4004,7 @@
+- 	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
+- 	struct pong_surface surfaces[PONG_SURFACES];
+- };
+-+static unsigned pong_metal_observe = 1;
+- static struct pong_ws_run pong_ws[16];
+- static uint32_t pong_ws_runs, pong_applies;
+- static uint32_t pong_bgra_applies;
+-@@ -4050,6 +4051,9 @@
+- void
+- pong_metal_sample(int pid)
+- {
+-+	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		return;
+-+	}
+- 	static const uint8_t main_id[16] = { 0x8b,0x1e,0x17,0xc6,0x72,0xd6,0x30,0x17,0x91,0xa4,0x91,0x60,0x22,0xe3,0x61,0x2e };
+- 	static const uint8_t sub_id[16] = { 0x7c,0x9b,0x5f,0xa1,0x84,0x6d,0x3c,0xde,0x85,0xd2,0x75,0x05,0x88,0x40,0x91,0x33 };
+- 	static const uint8_t sky_id[16] = { 0x33,0x18,0x22,0xb1,0x1c,0x9f,0x36,0x7b,0xad,0xd2,0x31,0x0d,0xde,0xef,0xf7,0xc9 };
+-@@ -4119,6 +4123,9 @@
+- void
+- pong_metal_dst_lock(int pid, uint64_t lr, uint64_t sp, uint64_t client, uint32_t sid, uint32_t rc)
+- {
+-+	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		return;
+-+	}
+- 	struct pong_ws_run *r = pong_ws_find(pid);
+- 	if (!r || !os_atomic_load(&r->dst_ids, acquire) || lr != r->slide + 0x1876b780cULL ||
+- 	    os_atomic_load(&r->dst_at, acquire) || !os_atomic_cmpxchg(&r->busy, 0, 1, acquire)) {
+-@@ -4173,6 +4180,9 @@
+- void
+- pong_metal_surface(int pid, uint64_t lr, uint64_t client, uint32_t sid, uint32_t selector)
+- {
+-+	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		return;
+-+	}
+- 	struct pong_ws_run *r = pong_ws_find(pid);
+- 	bool lock = selector == 2;
+- 	if (!r || !os_atomic_load(&r->dst_ids, acquire) ||
+-@@ -4246,6 +4256,9 @@
+- void
+- pong_metal_alignment(uint64_t far, uint64_t pc)
+- {
+-+	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		return;
+-+	}
+- 	int pid = os_atomic_load(&pong_metal_pid, acquire);
+- 	if (!pid || pid != proc_getpid(current_proc())) {
+- 		return;
+-@@ -4273,6 +4286,9 @@
+- void
+- pong_metal_dst_abort(int pid)
+- {
+-+	if (!os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		return;
+-+	}
+- 	struct pong_ws_run *r = pong_ws_find(pid);
+- 	uint64_t addr, value = 0;
+- 	const char prefix[] = "Unimplemented pixel format of ";
+-@@ -4560,6 +4576,62 @@
++@@ -4169,6 +4169,59 @@
+  SYSCTL_PROC(_kern, OID_AUTO, pong_run, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+      sysctl_pong_run, "S", "pong USB console: take one command (root, read only)");
+  
+@@ -68,6 +10,8 @@
+ +extern int pong_touch_request(unsigned);
+ +extern unsigned pong_smp_report;
+ +unsigned pong_smp_report = 1;
+++extern unsigned pong_metal_mode;
+++unsigned pong_metal_mode = 1; /* the Metal driver, kern.pong_metal */
+ +
+ +static int
+ +sysctl_pong_touch SYSCTL_HANDLER_ARGS
+@@ -89,7 +33,6 @@
+ +SYSCTL_PROC(_kern, OID_AUTO, pong_touch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+ +    NULL, 0, sysctl_pong_touch, "I", "Pong touch bits 1 clock 2 conditional reset 4 ID 8 poll 32 FIFO takeover 64 GPI, 0 cancel");
+ +
+-+extern void pong_smp_line(const char *);
+ +static int
+ +sysctl_pong_report SYSCTL_HANDLER_ARGS
+ +{
+@@ -103,10 +46,6 @@
+ +	if (error || !req->newptr) {
+ +		return error;
+ +	}
+-+	if (value == 2 && flag == &pong_metal_observe) {
+-+		pong_metal_summary(pong_smp_line);
+-+		return 0;
+-+	}
+ +	if ((unsigned)value > 1) {
+ +		return EINVAL;
+ +	}
+@@ -114,20 +53,10 @@
+ +	return 0;
+ +}
+ +SYSCTL_PROC(_kern, OID_AUTO, pong_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+-+    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong WS sampling 0 off 1 on 2 dump now");
+++    &pong_metal_mode, 0, sysctl_pong_report, "I", "Pong Metal driver: 0 or 1 legacy");
+ +SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+ +    &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
+ +
+  static uint32_t pong_reset_pending;
+  bool pong_take_reset_request(void);
+  
+-@@ -4649,6 +4721,8 @@
+- 			note(line);
+- 		}
+- 	}
+--	pong_metal_summary(note);
+-+	if (os_atomic_load(&pong_metal_observe, relaxed)) {
+-+		pong_metal_summary(note);
+-+	}
+- 	note("pong-count: end\n");
+- }
 --- a/patches/xnu-12377/pong-dyld-flags-commpage.patch
 +++ /dev/null
 @@ -1,29 +0,0 @@
@@ -337,17 +701,1295 @@
 - 	load_init_program(p);
 - 	lock_trace = 1;
 - }
+--- a/patches/xnu-12377/pong-fbsnap.patch
++++ b/patches/xnu-12377/pong-fbsnap.patch
+@@ -1,6 +1,6 @@
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4704,6 +4704,40 @@
++@@ -4293,6 +4293,40 @@
+  SYSCTL_PROC(_kern, OID_AUTO, pong_reset_now, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
+      sysctl_pong_reset_now, "I", "pong probe: request a warm reset (root, write only)");
+  
+--- a/patches/xnu-12377/pong-gpu-abort.patch
++++ b/patches/xnu-12377/pong-gpu-abort.patch
+@@ -1,15 +1,9 @@
+ --- a/osfmk/arm64/sleh.c
+ +++ b/osfmk/arm64/sleh.c
+-@@ -617,11 +617,29 @@
+- 		bool matched = (esr & 64) ?
+- 		    (pc == (uintptr_t)pong_touch_str32_insn || pc == (uintptr_t)pong_touch_str64_insn) :
+- 		    (pc == (uintptr_t)pong_touch_ldr32_insn || pc == (uintptr_t)pong_touch_ldr64_insn);
+- 		if (matched && far == saved_state64(state)->x[0]) {
+- 			add_saved_state_pc(state, 8);
+- 			return;
++@@ -623,6 +623,24 @@
+  		}
+  	}
+-+
++ 
+ +	/* Pong GPU one-shot, analogous to ml_memory_probe below. Only a synchronous
+ +	 * same-EL data abort, valid FAR equal to the I/O operand, external abort
+ +	 * outside a walk and the labeled instruction with matching direction.
+@@ -27,6 +21,7 @@
+ +			return;
+ +		}
+ +	}
+- 
+++
+  	/*
+  	 * A probe of memory that may not be the kernel's (ml_memory_probe): only a synchronous external abort
++ 	 * at the single labeled load instruction is skipped; async SErrors and other PCs are never claimed.
+--- a/patches/xnu-12377/pong-managed-wc.patch
++++ b/patches/xnu-12377/pong-managed-wc.patch
+@@ -18,7 +18,7 @@
+  #if HAS_FEAT_XS
+ --- a/osfmk/arm/pmap/pmap.c
+ +++ b/osfmk/arm/pmap/pmap.c
+-@@ -11038,6 +11038,10 @@
++@@ -11030,6 +11030,10 @@
+  	} while (!OSCompareAndSwap16(pp_attr_current, pp_attr_template, &pp_attr_table[pai]));
+  }
+  
+@@ -29,7 +29,7 @@
+  /**
+   * Batch updates the cache attributes of a list of pages in three passes.
+   *
+-@@ -11124,6 +11128,15 @@
++@@ -11116,6 +11120,15 @@
+  			if (wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) {
+  				rt_cache_flush_pass_needed = true;
+  			}
+@@ -45,7 +45,7 @@
+  
+  			pvh_unlock(pai);
+  
+-@@ -11220,6 +11233,24 @@
++@@ -11212,6 +11225,24 @@
+  #endif /* XNU_MONITOR */
+  	}
+  
+--- a/patches/xnu-12377/pong-metal-observe.patch
++++ /dev/null
+@@ -1,537 +0,0 @@
+-Pong 26C5035r observation only. Record validation context and site counts.
+-Sample the current WS, its display destination, successful surface locks,
+-resident leaf cache attributes and the first alignment exception. Preserve
+-trap results and exception delivery. Dump bounded records via pong-bootcount.
+-
+---- a/bsd/kern/ubc_subr.c
+-+++ b/bsd/kern/ubc_subr.c
+-@@ -7247,6 +7247,8 @@
+- 		}
+- 		memcpy(at, f->replacement, f->length);
+- 		written++;
+-+		extern void pong_metal_applied(uint64_t);
+-+		pong_metal_applied(f->offset);
+- 		if (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {
+- 			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, f->offset, f->length);
+- 		}
+---- a/bsd/dev/arm/systemcalls.c
+-+++ b/bsd/dev/arm/systemcalls.c
+-@@ -184,6 +184,15 @@
+- 	}
+- #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+- 
+-+	extern int pong_metal_pid;
+-+	extern void pong_metal_sample(int);
+-+	if (__improbable(pid > 0 && pid == __atomic_load_n(&pong_metal_pid, __ATOMIC_RELAXED))) {
+-+		pong_metal_sample(pid);
+-+		if (syscode == SYS___pthread_kill && uthread->uu_arg[1] == 6) {
+-+			extern void pong_metal_dst_abort(int);
+-+			pong_metal_dst_abort(pid);
+-+		}
+-+	}
+- 	if (pong_trace) {
+- 		char pong_path[96];
+- 		user_addr_t pong_pa = 0;
+---- a/bsd/kern/kern_exit.c
+-+++ b/bsd/kern/kern_exit.c
+-@@ -3973,6 +3973,389 @@
+- 	return (uint32_t)(ns / NSEC_PER_MSEC);
+- }
+- 
+-+/* One WindowServer normally, up to 16 lifetimes in the abort-loop control.
+-+ * Publish records once. No allocation, locks or lookups in the timer or VM observer. */
+-+extern uint32_t cs_text_fixup_parsed, cs_text_fixup_applied;
+-+extern int pong_metal_pid;
+-+int pong_metal_pid;
+-+void pong_metal_applied(uint64_t offset);
+-+void pong_metal_sample(int pid);
+-+void pong_metal_dst_lock(int, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t);
+-+void pong_metal_dst_abort(int pid);
+-+extern void pong_metal_display_summary(void (*note)(const char *));
+-+
+-+extern uint32_t pong_metal_page(uint64_t, uint32_t);
+-+void pong_metal_surface(int, uint64_t, uint64_t, uint32_t, uint32_t);
+-+void pong_metal_alignment(uint64_t, uint64_t);
+-+
+-+/* Published once, then update counters and the first resident samples.
+-+ * Reserve the final slot for the first verified display destination. */
+-+#define PONG_SURFACES 24
+-+struct pong_surface {
+-+	uint64_t base, size;
+-+	uint32_t sid, mode, fmt, width, height, stride, locks, unlocks, in, out;
+-+};
+-+struct pong_ws_run {
+-+	int pid, status;
+-+	uint32_t start, end, next, samples, errors, ids, busy, passed, metal, sw, active;
+-+	uint64_t slide;
+-+	uint32_t dst_ids, locks, sw_locks, dst_count, dst_miss, dst_at, dst_rc, index, bpc, format;
+-+	uint32_t aborted, bad_format, dst_sid, mapping, events, dropped;
+-+	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
+-+	struct pong_surface surfaces[PONG_SURFACES];
+-+};
+-+static struct pong_ws_run pong_ws[16];
+-+static uint32_t pong_ws_runs, pong_applies;
+-+static uint32_t pong_bgra_applies;
+-+static struct {
+-+	int pid;
+-+	char name[MAXCOMLEN + 1];
+-+	uint32_t at, ready;
+-+} pong_apply[8];
+-+
+-+void
+-+pong_metal_applied(uint64_t offset)
+-+{
+-+	if (offset == 0x5de5c20) {
+-+		os_atomic_inc(&pong_bgra_applies, relaxed);
+-+		return;
+-+	}
+-+	if (offset != 0x24dfe68) {
+-+		return;
+-+	}
+-+	uint32_t i = os_atomic_inc_orig(&pong_applies, relaxed);
+-+	if (i < 8) {
+-+		proc_t p = current_proc();
+-+		pong_apply[i].pid = proc_getpid(p);
+-+		memcpy(pong_apply[i].name, p->p_comm, MAXCOMLEN);
+-+		pong_apply[i].at = pong_count_ms();
+-+		os_atomic_store(&pong_apply[i].ready, 1, release);
+-+	}
+-+}
+-+
+-+static struct pong_ws_run *
+-+pong_ws_find(int pid)
+-+{
+-+	for (int i = 15; i >= 0; --i) {
+-+		if (os_atomic_load(&pong_ws[i].pid, acquire) == pid) {
+-+			return &pong_ws[i];
+-+		}
+-+	}
+-+	return NULL;
+-+}
+-+
+-+/* These are dyld's own telemetry fields, as in the corpse collector above.
+-+ * All cache addresses here are unslid. Never read the instruction to trigger
+-+ * a fixup. Only report completion after seeing dispatch_once's done value. */
+-+void
+-+pong_metal_sample(int pid)
+-+{
+-+	static const uint8_t main_id[16] = { 0x8b,0x1e,0x17,0xc6,0x72,0xd6,0x30,0x17,0x91,0xa4,0x91,0x60,0x22,0xe3,0x61,0x2e };
+-+	static const uint8_t sub_id[16] = { 0x7c,0x9b,0x5f,0xa1,0x84,0x6d,0x3c,0xde,0x85,0xd2,0x75,0x05,0x88,0x40,0x91,0x33 };
+-+	static const uint8_t sky_id[16] = { 0x33,0x18,0x22,0xb1,0x1c,0x9f,0x36,0x7b,0xad,0xd2,0x31,0x0d,0xde,0xef,0xf7,0xc9 };
+-+	struct pong_ws_run *r = pong_ws_find(pid);
+-+	uint32_t now = pong_count_ms();
+-+	if (!r || now < os_atomic_load(&r->next, relaxed) || !os_atomic_cmpxchg(&r->busy, 0, 1, acquire)) {
+-+		return;
+-+	}
+-+	os_atomic_store(&r->next, now + (r->passed ? 1000 : 100), relaxed);
+-+	if (r->ids != 3) {
+-+		struct user64_dyld_all_image_infos d;
+-+		uint8_t id[16];
+-+		user_addr_t addr = task_get_all_image_info_addr(current_task());
+-+		if (!addr || copyin(addr, &d, sizeof(d)) || d.sharedCacheSlide > 0xffffffffULL ||
+-+		    (d.sharedCacheSlide & 0x3fff) || memcmp(d.sharedCacheUUID, main_id, 16)) {
+-+			goto missed;
+-+		}
+-+		r->ids = 1;
+-+		r->slide = d.sharedCacheSlide;
+-+		if (copyin(0x180400058ULL + r->slide, id, 16) || memcmp(id, sub_id, 16)) {
+-+			goto missed;
+-+		}
+-+		r->ids = 2;
+-+		if (copyin(0x1826b0660ULL + r->slide, id, 16) || memcmp(id, sky_id, 16)) {
+-+			goto missed;
+-+		}
+-+		r->ids = 3;
+-+	}
+-+	if (!os_atomic_load(&r->dst_ids, relaxed)) {
+-+		static const uint8_t sub3[16] = { 0x12,0xc0,0x90,0x24,0xbd,0x03,0x32,0x1f,0x98,0x9a,0x28,0x51,0x2b,0x59,0x71,0xdd };
+-+		static const uint8_t ca[16] = { 0x3d,0x77,0xa9,0x3f,0xc7,0xf5,0x36,0x7c,0x92,0x34,0x35,0xd1,0x9b,0xc4,0x49,0x44 };
+-+		static const uint8_t io[16] = { 0x30,0x07,0x44,0xbd,0xe7,0x57,0x30,0x41,0xac,0x85,0xe8,0xa1,0x3e,0x92,0x78,0xf9 };
+-+		uint8_t id[16];
+-+		if (!copyin(0x188400058ULL + r->slide, id, 16) && !memcmp(id, sub3, 16) &&
+-+		    !copyin(0x18de25118ULL + r->slide, id, 16) && !memcmp(id, ca, 16) &&
+-+		    !copyin(0x1876b5ed8ULL + r->slide, id, 16) && !memcmp(id, io, 16)) {
+-+			os_atomic_store(&r->dst_ids, 1, release);
+-+		}
+-+	}
+-+	uint64_t once;
+-+	uint8_t metal, sw;
+-+	uint32_t active;
+-+	if (copyin(0x1eb1b7640ULL + r->slide, &once, sizeof(once)) ||
+-+	    copyin(0x1eb1b7638ULL + r->slide, &metal, sizeof(metal)) ||
+-+	    copyin(0x1eb1b6fb0ULL + r->slide, &sw, sizeof(sw)) ||
+-+	    copyin(0x1eb1b6f64ULL + r->slide, &active, sizeof(active))) {
+-+		goto missed;
+-+	}
+-+	r->samples++;
+-+	r->metal = metal & 1;
+-+	r->sw = sw & 1;
+-+	r->active = active <= 2 ? active : 99;
+-+	if (!r->passed && once == UINT64_MAX) {
+-+		r->passed = now;
+-+	}
+-+	os_atomic_store(&r->busy, 0, release);
+-+	return;
+-+missed:
+-+	r->errors++;
+-+	os_atomic_store(&r->busy, 0, release);
+-+}
+-+
+-+/* 26C5035r only. A display lock proves render_update's non-null result.
+-+ * The lock client saves CompositorSW's x19 (destination) at sp+0x28.
+-+ * Compare return PCs by low address bits for telemetry only. No pointer,
+-+ * image data or free-form user string reaches the log. */
+-+void
+-+pong_metal_dst_lock(int pid, uint64_t lr, uint64_t sp, uint64_t client, uint32_t sid, uint32_t rc)
+-+{
+-+	struct pong_ws_run *r = pong_ws_find(pid);
+-+	if (!r || !os_atomic_load(&r->dst_ids, acquire) || lr != r->slide + 0x1876b780cULL ||
+-+	    os_atomic_load(&r->dst_at, acquire) || !os_atomic_cmpxchg(&r->busy, 0, 1, acquire)) {
+-+		return;
+-+	}
+-+	const uint64_t pc_mask = 0xfffffffffULL;
+-+	uint64_t frame[3], parent;
+-+	uint32_t type, ident, idx, fmt;
+-+	uint8_t depth;
+-+	if (r->dst_at || r->locks >= 4096) {
+-+		goto out;
+-+	}
+-+	r->locks++;
+-+	if (sp < 0x4000 || sp > UINT64_MAX - 0xc0 || (sp & 15) ||
+-+	    copyin(sp + 0x28, frame, sizeof(frame))) {
+-+		goto miss;
+-+	}
+-+	if ((frame[2] & pc_mask) != 0x182b2e5f0ULL + r->slide) {
+-+		goto out;
+-+	}
+-+	r->sw_locks++;
+-+	if (frame[1] != sp + 0xb0 || copyin(sp + 0xb8, &parent, sizeof(parent))) {
+-+		goto miss;
+-+	}
+-+	if ((parent & pc_mask) != 0x182ad231cULL + r->slide) {
+-+		goto out;
+-+	}
+-+	r->dst_count++;
+-+	uint64_t dst = frame[0];
+-+	if (dst < 0x4000 || dst > UINT64_MAX - 0x58 || client < 0x4000 || client > UINT64_MAX - 0xbc ||
+-+	    copyin(dst + 0x10, &type, sizeof(type)) || type != 2 ||
+-+	    copyin(dst + 0x44, &idx, sizeof(idx)) || copyin(dst + 0x54, &depth, sizeof(depth)) ||
+-+	    copyin(client + 0x88, &ident, sizeof(ident)) || ident != sid ||
+-+	    copyin(client + 0xb8, &fmt, sizeof(fmt))) {
+-+		goto miss;
+-+	}
+-+	r->index = idx;
+-+	r->bpc = depth;
+-+	r->format = fmt;
+-+	r->dst_rc = rc;
+-+	r->dst_sid = sid;
+-+	os_atomic_store(&r->dst_at, pong_count_ms(), release);
+-+	goto out;
+-+miss:
+-+	r->dst_miss++;
+-+out:
+-+	os_atomic_store(&r->busy, 0, release);
+-+}
+-+
+-+/* 26C5035r IOSurfaceClient getters. A successful lock can precede
+-+ * demand paging. Retry at unlock, without touching pixel memory. */
+-+void
+-+pong_metal_surface(int pid, uint64_t lr, uint64_t client, uint32_t sid, uint32_t selector)
+-+{
+-+	struct pong_ws_run *r = pong_ws_find(pid);
+-+	bool lock = selector == 2;
+-+	if (!r || !os_atomic_load(&r->dst_ids, acquire) ||
+-+	    lr != r->slide + (lock ? 0x1876b780cULL : 0x1876b78ccULL)) {
+-+		return;
+-+	}
+-+	if (os_atomic_inc_orig(&r->events, relaxed) >= 8192 ||
+-+	    !os_atomic_cmpxchg(&r->mapping, 0, 1, acquire)) {
+-+		os_atomic_inc(&r->dropped, relaxed);
+-+		return;
+-+	}
+-+	struct {
+-+		uint64_t base, unused[2];
+-+		uint32_t ident, pad;
+-+		uint64_t size, width, height, stride, offset;
+-+		uint32_t fmt, spare[6], mode;
+-+	} info;
+-+	_Static_assert(sizeof(info) == 0x68, "IOSurfaceClient +0x70..0xd7");
+-+	if (!sid || client < 0x4000 || client > UINT64_MAX - 0xd8 ||
+-+	    copyin(client + 0x70, &info, sizeof(info)) || info.ident != sid ||
+-+	    !info.base || !info.size || info.size > (1ULL << 32) ||
+-+	    info.base > UINT64_MAX - info.size || info.offset >= info.size) {
+-+		goto missed;
+-+	}
+-+	struct pong_surface *s = NULL;
+-+	bool display = os_atomic_load(&r->dst_at, acquire) && r->dst_sid == sid;
+-+	for (unsigned i = 0; i < PONG_SURFACES; ++i) {
+-+		struct pong_surface *slot = &r->surfaces[i];
+-+		if (slot->sid == sid && slot->base == info.base && slot->size == info.size) {
+-+			s = slot;
+-+			break;
+-+		}
+-+		if (!slot->sid && !s && (i + 1 < PONG_SURFACES || display)) {
+-+			s = slot;
+-+		}
+-+	}
+-+	if (!s || (!s->sid && !lock)) {
+-+		goto missed;
+-+	}
+-+	if (!s->sid) {
+-+		s->base = info.base;
+-+		s->size = info.size;
+-+		s->width = (uint32_t)info.width;
+-+		s->height = (uint32_t)info.height;
+-+		s->stride = (uint32_t)info.stride;
+-+		s->fmt = info.fmt;
+-+		s->mode = info.mode;
+-+		os_atomic_store(&s->sid, sid, release);
+-+	}
+-+	os_atomic_inc(lock ? &s->locks : &s->unlocks, relaxed);
+-+	uint32_t *sample = lock ? &s->in : &s->out;
+-+	if (!os_atomic_load(sample, relaxed)) {
+-+		uint32_t page = pong_metal_page(info.base + info.offset, 0);
+-+		if (!page) {
+-+			page = pong_metal_page(info.base + info.size / 2, 0);
+-+		}
+-+		if (!page) {
+-+			page = pong_metal_page(info.base + info.size - 1, 0);
+-+		}
+-+		os_atomic_store(sample, page, release);
+-+	}
+-+	goto out;
+-+missed:
+-+	os_atomic_inc(&r->dropped, relaxed);
+-+out:
+-+	os_atomic_store(&r->mapping, 0, release);
+-+}
+-+
+-+/* Correlate a recurring alignment fault with a still-locked range.
+-+ * This does not emulate, suppress or change delivery of the exception. */
+-+void
+-+pong_metal_alignment(uint64_t far, uint64_t pc)
+-+{
+-+	int pid = os_atomic_load(&pong_metal_pid, acquire);
+-+	if (!pid || pid != proc_getpid(current_proc())) {
+-+		return;
+-+	}
+-+	struct pong_ws_run *r = pong_ws_find(pid);
+-+	if (!r || !os_atomic_cmpxchg(&r->align_busy, 0, 1, acquire)) {
+-+		return;
+-+	}
+-+	for (unsigned i = 0; i < PONG_SURFACES; ++i) {
+-+		struct pong_surface *s = &r->surfaces[i];
+-+		uint32_t sid = os_atomic_load(&s->sid, acquire);
+-+		if (sid && far >= s->base && far - s->base < s->size &&
+-+		    os_atomic_load(&s->locks, relaxed) > os_atomic_load(&s->unlocks, relaxed)) {
+-+			r->align_sid = sid;
+-+			break;
+-+		}
+-+	}
+-+	r->align_page = pong_metal_page(far, 0);
+-+	r->align_low = (uint32_t)(far & 15);
+-+	r->align_pattern = os_atomic_load(&r->dst_ids, acquire) && pc == r->slide + 0x1855dc894ULL;
+-+	os_atomic_store(&r->align_at, pong_count_ms(), release);
+-+}
+-+
+-+/* On SIGABRT check only SkyLight's format exception annotation. */
+-+void
+-+pong_metal_dst_abort(int pid)
+-+{
+-+	struct pong_ws_run *r = pong_ws_find(pid);
+-+	uint64_t addr, value = 0;
+-+	const char prefix[] = "Unimplemented pixel format of ";
+-+	const char suffix[] = " used in WSCompositeDestinationCreateWithIOSurface.";
+-+	char buf[112];
+-+	if (!r || !os_atomic_load(&r->dst_ids, acquire) ||
+-+	    copyin(0x1eb1aea40ULL + r->slide, &addr, sizeof(addr)) || !addr ||
+-+	    copyinstr(addr, buf, sizeof(buf), NULL) || strncmp(buf, prefix, sizeof(prefix) - 1)) {
+-+		return;
+-+	}
+-+	const char *p = buf + sizeof(prefix) - 1;
+-+	bool negative = (*p == '-');
+-+	p += negative;
+-+	if (*p < '0' || *p > '9') {
+-+		return;
+-+	}
+-+	while (*p >= '0' && *p <= '9') {
+-+		value = value * 10 + (unsigned)(*p++ - '0');
+-+		if (value > 0x80000000ULL - !negative) {
+-+			return;
+-+		}
+-+	}
+-+	if (!strcmp(p, suffix)) {
+-+		r->bad_format = negative ? 0u - (uint32_t)value : (uint32_t)value;
+-+		os_atomic_store(&r->aborted, pong_count_ms(), release);
+-+	}
+-+}
+-+
+-+static void
+-+pong_metal_summary(void (*note)(const char *))
+-+{
+-+	char line[240];
+-+	uint32_t now = pong_count_ms();
+-+	snprintf(line, sizeof(line), "pong-metal: fix .01+0x24dfe68 va=0x1828dfe68 parsed=%u applied=%u site=%u WSruns=%u t=%u\n",
+-+	    cs_text_fixup_parsed, cs_text_fixup_applied, pong_applies, pong_ws_runs, now);
+-+	note(line);
+-+	snprintf(line, sizeof(line), "pong-metal: BGRA .03+0x5de5c20 va=0x18e1e5c2c site=%u\n", pong_bgra_applies);
+-+	note(line);
+-+	for (unsigned i = 0; i < 8; ++i) {
+-+		if (os_atomic_load(&pong_apply[i].ready, acquire)) {
+-+			snprintf(line, sizeof(line), "pong-metal: write %u pid=%d %s t=%u\n", i + 1,
+-+			    pong_apply[i].pid, pong_apply[i].name, pong_apply[i].at);
+-+			note(line);
+-+		}
+-+	}
+-+	for (unsigned i = 0; i < 16; ++i) {
+-+		struct pong_ws_run *r = &pong_ws[i];
+-+		int pid = os_atomic_load(&r->pid, acquire);
+-+		if (pid) {
+-+			uint32_t end = r->end;
+-+			snprintf(line, sizeof(line), "pong-metal: WS pid=%d start=%u end=%u life=%u status=%x ids=%u samples=%u miss=%u "
+-+			    "pass=%u metal=%u sw=%u active=%u\n", pid, r->start, end, (end ? end : now) - r->start,
+-+			    (unsigned)r->status, r->ids, r->samples, r->errors, r->passed, r->metal, r->sw, r->active);
+-+			note(line);
+-+			uint32_t at = os_atomic_load(&r->dst_at, acquire);
+-+			uint32_t aborted = os_atomic_load(&r->aborted, acquire);
+-+			snprintf(line, sizeof(line), "pong-metal: dst pid=%d ids=%u locks=%u sw=%u display=%u miss=%u "
+-+			    "created=%u lock=%x idx=%u bpc=%u fmt=%08x abort=%u badfmt=%08x\n",
+-+			    pid, r->dst_ids, r->locks, r->sw_locks, r->dst_count, r->dst_miss, at, r->dst_rc,
+-+			    r->index, r->bpc, r->format, aborted, r->bad_format);
+-+			note(line);
+-+			uint32_t fault = os_atomic_load(&r->align_at, acquire);
+-+			snprintf(line, sizeof(line), "pong-metal: maps pid=%d dst=%u events=%u dropped=%u align=%u sid=%u "
+-+			    "page=%03x low=%u pattern=%u\n", pid, at ? r->dst_sid : 0, os_atomic_load(&r->events, relaxed),
+-+			    os_atomic_load(&r->dropped, relaxed), fault, fault ? r->align_sid : 0, fault ? r->align_page : 0,
+-+			    fault ? r->align_low : 0, fault ? r->align_pattern : 0);
+-+			note(line);
+-+			for (unsigned j = 0; j < PONG_SURFACES; ++j) {
+-+				struct pong_surface *s = &r->surfaces[j];
+-+				uint32_t sid = os_atomic_load(&s->sid, acquire);
+-+				if (sid) {
+-+					snprintf(line, sizeof(line), "pong-metal: map pid=%d sid=%u %ux%u stride=%u fmt=%08x "
+-+					    "mode=%x lock=%u/%03x unlock=%u/%03x\n", pid, sid, s->width, s->height, s->stride,
+-+					    s->fmt, s->mode, os_atomic_load(&s->locks, relaxed), os_atomic_load(&s->in, acquire),
+-+					    os_atomic_load(&s->unlocks, relaxed), os_atomic_load(&s->out, acquire));
+-+					note(line);
+-+				}
+-+			}
+-+		}
+-+	}
+-+	pong_metal_display_summary(note);
+-+}
+-+
+- static struct pong_count *
+- pong_count_find(proc_t p)
+- {
+-@@ -4004,6 +4387,15 @@
+- 	}
+- 	c->last_exec_ms = now;
+- 	c->exec_pid = pid;
+-+	if (c == &pong_counts[0]) {
+-+		uint32_t i = os_atomic_inc_orig(&pong_ws_runs, relaxed);
+-+		if (i < 16) {
+-+			pong_ws[i].start = now;
+-+			pong_ws[i].next = now + 1000;
+-+			os_atomic_store(&pong_ws[i].pid, pid, release);
+-+			os_atomic_store(&pong_metal_pid, pid, release);
+-+		}
+-+	}
+- }
+- 
+- void
+-@@ -4021,6 +4413,14 @@
+- 	c->last_exit_ms = pong_count_ms();
+- 	c->exit_pid = proc_getpid(p);
+- 	c->last_status = status;
+-+	if (c == &pong_counts[0]) {
+-+		struct pong_ws_run *r = pong_ws_find(c->exit_pid);
+-+		if (r) {
+-+			r->status = status;
+-+			r->end = c->last_exit_ms;
+-+			(void)os_atomic_cmpxchg(&pong_metal_pid, r->pid, 0, relaxed);
+-+		}
+-+	}
+- 	if (sig != 0 && sig != 0177) {
+- 		c->signaled++;
+- 	} else if (sig == 0 && ((status >> 8) & 0xff) != 0) {
+-@@ -4180,5 +4580,6 @@
+- 			note(line);
+- 		}
+- 	}
+-+	pong_metal_summary(note);
+- 	note("pong-count: end\n");
+- }
+---- a/osfmk/arm64/bsd_arm64.c
+-+++ b/osfmk/arm64/bsd_arm64.c
+-@@ -310,6 +310,22 @@
+- 		pong_systrace_log(pong_pid, -call_number, '>', NULL, (uint64_t)args.arg1, (uint64_t)args.arg2, (uint64_t)args.arg3, 0, NULL);
+- 	}
+- 	retval = mach_call(&args);
+-+	/* IOSurfaceClientLock/Unlock return through IOConnectTrap3. */
+-+	if (__improbable(call_number == 100 && (args.arg2 == 2 || args.arg2 == 3) && is_saved_state64(state))) {
+-+		extern int pong_metal_pid;
+-+		extern void pong_metal_dst_lock(int, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t);
+-+		int pid = __atomic_load_n(&pong_metal_pid, __ATOMIC_ACQUIRE);
+-+		if (pid > 0 && pid == task_pid(current_task())) {
+-+			extern void pong_metal_surface(int, uint64_t, uint64_t, uint32_t, uint32_t);
+-+			uint64_t lr = get_saved_state_lr(state), client = get_saved_state_reg(state, 20);
+-+			if (args.arg2 == 2) {
+-+				pong_metal_dst_lock(pid, lr, get_saved_state_sp(state), client, (uint32_t)args.arg3, (uint32_t)retval);
+-+			}
+-+			if (retval == KERN_SUCCESS) {
+-+				pong_metal_surface(pid, lr, client, (uint32_t)args.arg3, (uint32_t)args.arg2);
+-+			}
+-+		}
+-+	}
+- 	if (pong_trace) {
+- 		pong_systrace_log(pong_pid, -call_number, '<', NULL, 0, 0, 0, (uint64_t)retval, NULL);
+- 	}
+---- a/osfmk/arm64/sleh.c
+-+++ b/osfmk/arm64/sleh.c
+-@@ -2131,6 +2131,8 @@
+- 			 * exception. Misaligned atomic emulation
+- 			 * timeouts fall in this category.
+- 			 */
+-+			extern void pong_metal_alignment(uint64_t, uint64_t);
+-+			pong_metal_alignment(VM_USER_STRIP_TBI(fault_addr), get_saved_state_pc(state));
+- 			codes[0] = EXC_ARM_DA_ALIGN;
+- 		}
+- 	} else if (is_parity_error(fault_code)) {
+---- a/osfmk/arm/pmap/pmap.c
+-+++ b/osfmk/arm/pmap/pmap.c
+-@@ -6955,6 +6955,34 @@
+- 	}
+- }
+- 
+-+/* One resident leaf, no fault-in and no addresses in the result. The
+-+ * kernel caller holds the source and GOP mappings through the CPU copy.
+-+ * For WS use only the current user pmap under its shared lock. */
+-+uint32_t pong_metal_page(uint64_t, uint32_t);
+-+uint32_t
+-+pong_metal_page(uint64_t va, uint32_t kernel)
+-+{
+-+	pmap_t map = kernel ? kernel_pmap : vm_map_pmap(current_thread()->map);
+-+	if (!map || (!kernel && map == kernel_pmap) || va < map->min || va >= map->max) {
+-+		return 0;
+-+	}
+-+	if (!kernel) {
+-+		pmap_lock(map, PMAP_LOCK_SHARED);
+-+	}
+-+	pt_entry_t *leaf = pmap_pte(map, va);
+-+	pt_entry_t pte = leaf ? *(volatile pt_entry_t *)leaf : 0;
+-+	if (!kernel) {
+-+		pmap_unlock(map, PMAP_LOCK_SHARED);
+-+	}
+-+	if ((pte & ARM_PTE_TYPE_MASK) != ARM_PTE_TYPE_VALID) {
+-+		return 0;
+-+	}
+-+	pmap_paddr_t pa = pte_to_pa(pte);
+-+	uint64_t mair = __builtin_arm_rsr64("MAIR_EL1");
+-+	uint32_t attr = (uint32_t)(mair >> (8 * ARM_TTE_EXTRACT_ATTRINDX(pte))) & 255;
+-+	return attr | 0x100u | (pa_valid(pa) ? 0x200u : 0) | (is_dram_addr(pa) ? 0x400u : 0);
+-+}
+-+
+- MARK_AS_PMAP_TEXT pmap_paddr_t
+- pmap_find_pa_internal(
+- 	pmap_t pmap,
+--- a/patches/xnu-12377/pong-nmetal.patch
++++ b/patches/xnu-12377/pong-nmetal.patch
+@@ -139,20 +139,13 @@
+  	for (uint32_t i = 0; i < count; ++i) {
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4630,9 +4630,28 @@
++@@ -4223,6 +4223,25 @@
+  	if (error || !req->newptr) {
+  		return error;
+  	}
+--	if (value == 2 && flag == &pong_metal_observe) {
+--		pong_metal_summary(pong_smp_line);
+--		return 0;
+-+	if (flag == &pong_metal_observe) {
+++	if (flag == &pong_metal_mode) {
+ +		extern int pong_nmetal_select(unsigned);
+ +		static unsigned busy;
+-+		if (value == 3) {
+-+			pong_metal_summary(pong_smp_line);
+-+			return 0;
+-+		}
+ +		if ((unsigned)value > 2) {
+ +			return EINVAL;
+ +		}
+@@ -168,15 +161,16 @@
+ +		}
+ +		os_atomic_store(&busy, 0, release);
+ +		return error;
+- 	}
+++	}
+  	if ((unsigned)value > 1) {
+  		return EINVAL;
+-@@ -4641,7 +4660,7 @@
++ 	}
++@@ -4230,7 +4249,7 @@
+  	return 0;
+  }
+  SYSCTL_PROC(_kern, OID_AUTO, pong_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+--    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong WS sampling 0 off 1 on 2 dump now");
+-+    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong Metal 0 legacy sampling off 1 legacy 2 V2 next client 3 dump");
++-    &pong_metal_mode, 0, sysctl_pong_report, "I", "Pong Metal driver: 0 or 1 legacy");
+++    &pong_metal_mode, 0, sysctl_pong_report, "I", "Pong Metal driver for programs that start from now on: 0 or 1 legacy, 2 V2");
+  SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+      &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
+  
+--- /dev/null
++++ b/patches/xnu-12377/pong-page-attributes.patch
+@@ -0,0 +1,29 @@
++--- a/osfmk/arm/pmap/pmap.c
+++++ b/osfmk/arm/pmap/pmap.c
++@@ -6955,6 +6955,26 @@
++ 	}
++ }
++ 
+++/* How a kernel address is mapped now, for the display driver: bits 0-7 its MAIR attribute byte, 8 valid, 9 managed, 10 DRAM.
+++ * 0 when nothing is mapped there. No fault-in and no address in the result. The caller holds the mapping. */
+++uint32_t pong_metal_page(uint64_t, uint32_t);
+++uint32_t
+++pong_metal_page(uint64_t va, uint32_t kernel)
+++{
+++	if (!kernel || va < kernel_pmap->min || va >= kernel_pmap->max) {
+++		return 0;
+++	}
+++	pt_entry_t *leaf = pmap_pte(kernel_pmap, va);
+++	pt_entry_t pte = leaf ? *(volatile pt_entry_t *)leaf : 0;
+++	if ((pte & ARM_PTE_TYPE_MASK) != ARM_PTE_TYPE_VALID) {
+++		return 0;
+++	}
+++	pmap_paddr_t pa = pte_to_pa(pte);
+++	uint64_t mair = __builtin_arm_rsr64("MAIR_EL1");
+++	uint32_t attr = (uint32_t)(mair >> (8 * ARM_TTE_EXTRACT_ATTRINDX(pte))) & 255;
+++	return attr | 0x100u | (pa_valid(pa) ? 0x200u : 0) | (is_dram_addr(pa) ? 0x400u : 0);
+++}
+++
++ MARK_AS_PMAP_TEXT pmap_paddr_t
++ pmap_find_pa_internal(
++ 	pmap_t pmap,
+--- a/patches/xnu-12377/pong-probe.patch
++++ b/patches/xnu-12377/pong-probe.patch
+@@ -4,7 +4,7 @@
+ 
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4091,6 +4091,38 @@
++@@ -4100,6 +4100,38 @@
+  SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
+      "pong measurement run: owner diagnostic samples (write-only)");
+  
+@@ -45,7 +45,7 @@
+  {
+ --- a/osfmk/console/serial_console.c
+ +++ b/osfmk/console/serial_console.c
+-@@ -608,6 +608,12 @@
++@@ -594,6 +594,12 @@
+  		pong_wdt_last = now;
+  		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
+  	}
+--- a/patches/xnu-12377/pong-ramlog-graphics.patch
++++ b/patches/xnu-12377/pong-ramlog-graphics.patch
+@@ -6,7 +6,7 @@
+ where console_io_allowed() would panic. No change while the flag is clear (vc-text=1 never sets it).
+ --- a/osfmk/console/serial_console.c
+ +++ b/osfmk/console/serial_console.c
+-@@ -723,6 +723,20 @@
++@@ -676,6 +676,20 @@
+  }
+  #endif /* __arm64__ */
+  
+@@ -27,7 +27,7 @@
+  /**
+   * Helper function for outputting a character to the underlying console
+   * (either video or serial) with the possibility of sleeping waiting for
+-@@ -770,6 +784,7 @@
++@@ -723,6 +737,7 @@
+  _cnputs(char *c, int size, bool poll)
+  {
+  	if (disableConsoleOutput) {
+@@ -35,7 +35,7 @@
+  		return;
+  	}
+  
+-@@ -1014,7 +1029,13 @@
++@@ -967,7 +982,13 @@
+  void
+  console_write(char *str, int size)
+  {
+@@ -50,7 +50,7 @@
+  		return;
+  	}
+  
+-@@ -1100,6 +1121,7 @@
++@@ -1053,6 +1074,7 @@
+  console_write_unbuffered(char c)
+  {
+  	if (disableConsoleOutput) {
+--- a/patches/xnu-12377/pong-ramlog-smp.patch
++++ b/patches/xnu-12377/pong-ramlog-smp.patch
+@@ -8,7 +8,7 @@
+  
+  void pong_ramlog_init(void);
+  void pong_panic_reset(void);
+-@@ -398,8 +399,99 @@
++@@ -392,8 +393,99 @@
+  	rh[7] = ~used;
+  }
+  
+@@ -109,7 +109,7 @@
+  {
+  	if (c == '\r') {
+  		return;
+-@@ -414,6 +506,7 @@
++@@ -408,6 +500,7 @@
+  		pong_md_hdr[2] = pong_md_used;
+  	}
+  	if (pong_ro_rings != 0) {
+@@ -117,7 +117,7 @@
+  		uint32_t at = pong_ro_next;
+  		pong_ro_next = (at + 1 == pong_ro_cap) ? 0 : at + 1;
+  		if (pong_ro_used < pong_ro_cap) {
+-@@ -427,13 +520,41 @@
++@@ -421,13 +514,41 @@
+  	}
+  }
+  
+@@ -160,7 +160,7 @@
+  	}
+  }
+  
+-@@ -562,6 +683,7 @@
++@@ -556,6 +677,7 @@
+  	uint64_t paddr = 0, wdt = 0, r_set = ~0ULL, r_on = ~0ULL;
+  	char line[200];
+  
+@@ -168,7 +168,7 @@
+  	pong_freq = __builtin_arm_rsr64("CNTFRQ_EL0");
+  	if (PE_parse_boot_argn("pong-wdt", &wdt, sizeof(wdt)) && wdt != 0 && pong_freq != 0) {
+  		r_set = (uint32_t)pong_smc(PONG_GH_WDT_SET_TIME, 30000, 32000, 0, NULL);
+-@@ -613,6 +735,9 @@
++@@ -607,6 +729,9 @@
+  			}
+  		}
+  	}
+@@ -178,7 +178,7 @@
+  	snprintf(line, sizeof(line), "pong: ramlog md_UEFI_LOG %s, ramoops %u rings of %u bytes; counter %llu at %llu Hz\n",
+  	    pong_md_hdr != NULL ? "on" : "off", pong_ro_rings, pong_ro_cap, pong_cnt(), pong_freq);
+  	pong_note(line);
+-@@ -759,18 +884,9 @@
++@@ -712,18 +837,9 @@
+  static inline void
+  pong_ramlog_putc(char c)
+  {
+--- a/patches/xnu-12377/pong-reset.patch
++++ b/patches/xnu-12377/pong-reset.patch
+@@ -8,7 +8,7 @@
+  static char pong_count_line[160];
+  static uint32_t pong_count_line_len;
+  
+-@@ -609,6 +608,80 @@
++@@ -603,6 +602,80 @@
+  
+  /* Only a received command can grant time. Petting, TX, automatic
+   * replays, enumeration and userspace polls cannot extend the deadline. */
+@@ -89,7 +89,7 @@
+  static uint64_t pong_usb_until;
+  static uint32_t pong_usb_reset_pending;
+  void pong_usb_dump_done(unsigned mode);
+-@@ -689,9 +762,7 @@
++@@ -683,9 +756,7 @@
+  
+  	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
+  	pong_note(line);
+@@ -100,7 +100,7 @@
+  	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
+  	if ((int32_t)r >= 0) {
+  		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
+-@@ -709,6 +780,65 @@
++@@ -703,6 +774,65 @@
+  	pong_note(line);
+  	pong_wdt_on = false;
+  	pong_quiet = 0;
+@@ -166,7 +166,7 @@
+  }
+  
+  void
+-@@ -769,6 +899,25 @@
++@@ -763,6 +893,25 @@
+  			}
+  		}
+  	}
+@@ -181,18 +181,18 @@
+ +			}
+ +		}
+ +	}
+-+	extern unsigned pong_vsync_enabled, pong_metal_observe;
+++	extern unsigned pong_vsync_enabled, pong_metal_mode;
+ +	unsigned clock = 1, metal = 1;
+ +	if (PE_parse_boot_argn("pong-vsync", &clock, sizeof(clock)) && !clock) {
+ +		pong_vsync_enabled = 0;
+ +	}
+ +	if (PE_parse_boot_argn("pong-metal", &metal, sizeof(metal)) && !metal) {
+-+		pong_metal_observe = 0;
+++		pong_metal_mode = 0;
+ +	}
+  	/* Single boot CPU. No byte writer or USB reader can see a partial map. */
+  	__builtin_arm_dmb(0xf);
+  	__atomic_store_n(&pong_log_ready, true, __ATOMIC_RELEASE);
+-@@ -805,36 +954,38 @@
++@@ -791,36 +940,38 @@
+  	uint64_t now = pong_cnt();
+  	uint64_t interval = 0;
+  
+@@ -304,18 +304,6 @@
+  	panic_plain("%s %s (start: %llu, end: %llu)%s", prefix, duration, start_mt, end_mt, cpi);
+  }
+  
+---- a/bsd/kern/kern_exit.c
+-+++ b/bsd/kern/kern_exit.c
+-@@ -4004,7 +4004,8 @@
+- 	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
+- 	struct pong_surface surfaces[PONG_SURFACES];
+- };
+--static unsigned pong_metal_observe = 1;
+-+extern unsigned pong_metal_observe;
+-+unsigned pong_metal_observe = 1;
+- static struct pong_ws_run pong_ws[16];
+- static uint32_t pong_ws_runs, pong_applies;
+- static uint32_t pong_bgra_applies;
+ --- a/bsd/kern/kern_sysctl.c
+ +++ b/bsd/kern/kern_sysctl.c
+ @@ -2816,6 +2816,12 @@
+--- a/patches/xnu-12377/pong-smp.patch
++++ b/patches/xnu-12377/pong-smp.patch
+@@ -1,6 +1,6 @@
+ --- a/osfmk/console/serial_console.c
+ +++ b/osfmk/console/serial_console.c
+-@@ -435,6 +435,21 @@
++@@ -429,6 +429,21 @@
+  	while (*s != '\0') {
+  		pong_raw_putc(*s++);
+  	}
+@@ -22,16 +22,16 @@
+  }
+  
+  /* Only a received command can grant time. Petting, TX, automatic
+-@@ -621,7 +636,7 @@
+- 		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
+- 		pong_note(line);
++@@ -607,7 +622,7 @@
++ 	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
++ 		pong_quiet = quiet * pong_freq;
+  	}
+ -	pong_last_out = pong_cnt();
+ +	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
+  }
+  
+  /* 1 s timer from EARLY_BOOT on: pets, the pong-quiet and pong-wdt deadlines. Runs at interrupt level. */
+-@@ -662,7 +677,10 @@
++@@ -648,7 +663,10 @@
+  		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
+  		pong_count_summary(pong_note);
+  	}
+@@ -43,7 +43,7 @@
+  		pong_warm_reset("no console output for pong-quiet seconds");
+  	} else if (!held && pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
+  		pong_warm_reset("pong-wdt deadline");
+-@@ -752,7 +770,7 @@
++@@ -705,7 +723,7 @@
+  		pong_count_line[pos] = c;
+  		__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
+  	}
+--- a/patches/xnu-12377/pong-smp4.patch
++++ b/patches/xnu-12377/pong-smp4.patch
+@@ -473,7 +473,7 @@
+  vm_map_address_t
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4514,6 +4514,15 @@
++@@ -4107,6 +4107,15 @@
+  	char line[512];
+  };
+  static struct pong_run pong_job;
+@@ -489,7 +489,7 @@
+  enum { PONG_EMPTY, PONG_READY, PONG_TAKING };
+  static uint32_t pong_job_state, pong_dtr;
+  extern bool pong_usb_active(void);
+-@@ -4567,6 +4576,9 @@
++@@ -4160,6 +4169,9 @@
+  	int error = 0;
+  	if (pong_usb_active()) {
+  		error = SYSCTL_OUT(req, &pong_job, sizeof(pong_job));
+@@ -529,7 +529,7 @@
+  	if (constty) {
+ --- a/osfmk/console/serial_console.c
+ +++ b/osfmk/console/serial_console.c
+-@@ -491,7 +491,7 @@
++@@ -485,7 +485,7 @@
+  }
+  
+  static void
+@@ -538,7 +538,7 @@
+  {
+  	if (c == '\r') {
+  		return;
+-@@ -502,8 +502,10 @@
++@@ -496,8 +496,10 @@
+  		if (pong_md_used < pong_md_cap) {
+  			pong_md_used++;
+  		}
+@@ -551,7 +551,7 @@
+  	}
+  	if (pong_ro_rings != 0) {
+  		pong_log_bytes++;
+-@@ -515,9 +517,41 @@
++@@ -509,9 +511,41 @@
+  		for (uint32_t i = 0; i < pong_ro_rings; i++) {
+  			volatile uint8_t *r = pong_ro_ring[i];
+  			r[PONG_RING_HDR + at] = (uint8_t)c ^ pong_mask(i, at);
+@@ -596,7 +596,7 @@
+  }
+  
+  static bool
+-@@ -531,7 +565,7 @@
++@@ -525,7 +559,7 @@
+  		(void)__atomic_fetch_add(&pong_log_drops, 1u, __ATOMIC_RELAXED);
+  		return false;
+  	}
+--- a/patches/xnu-12377/pong-systrace.patch
++++ /dev/null
+@@ -1,194 +0,0 @@
+---- a/osfmk/console/serial_console.c
+-+++ b/osfmk/console/serial_console.c
+-@@ -302,6 +302,12 @@
+- static uint64_t pong_freq, pong_wdt_armed, pong_wdt_span, pong_wdt_last;
+- static bool pong_wdt_on, pong_wdt_noted, pong_panic_reset_ran, pong_dload_cleared, pong_pet_error;
+- static uint64_t pong_last_out, pong_quiet;
+-+/* pong-systrace=<max pid>: BSD syscalls and Mach traps of pids 1..max into the RAM copies only (not the console), on
+-+ * entry (">") and return ("<"), at most pong-systrace-lines lines (default 50000; the rings keep the newest).
+-+ * Hooks in bsd/dev/arm/systemcalls.c and osfmk/arm64/bsd_arm64.c (UniXNU-pong pong-systrace.patch). */
+-+extern uint32_t pong_systrace_max;
+-+uint32_t pong_systrace_max;
+-+static uint32_t pong_systrace_left;
+- static timer_call_data_t pong_tick_call;
+- 
+- static inline uint64_t
+-@@ -570,6 +576,14 @@
+- 	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
+- 		pong_quiet = quiet * pong_freq;
+- 	}
+-+	uint64_t st = 0, st_lines = 50000;
+-+	if (PE_parse_boot_argn("pong-systrace", &st, sizeof(st)) && st != 0 && pong_ro_rings != 0) {
+-+		(void)PE_parse_boot_argn("pong-systrace-lines", &st_lines, sizeof(st_lines));
+-+		pong_systrace_left = (uint32_t)st_lines;
+-+		pong_systrace_max = (uint32_t)st;
+-+		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
+-+		pong_note(line);
+-+	}
+- 	pong_last_out = pong_cnt();
+- }
+- 
+-@@ -627,6 +641,39 @@
+- 	pong_warm_reset("panic");
+- }
+- 
+-+void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+-+    uint64_t ret, const char *path);
+-+
+-+/* One trace line: "sc <ms> <pid> ><code> name(a0, a1, a2) path" or "sc <ms> <pid> <<code> name err <a0> rv <ret>".
+-+ * BSD syscalls have code >= 0, Mach traps the negative trap number. Interrupts off around the ring write (cpus=1). */
+-+void
+-+pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+-+    uint64_t ret, const char *path)
+-+{
+-+	char line[224];
+-+	uint64_t ms = (pong_freq >= 1000) ? pong_cnt() / (pong_freq / 1000) : 0;
+-+	boolean_t istate;
+-+
+-+	if (pong_systrace_left == 0) {
+-+		return;
+-+	}
+-+	if (phase == '>') {
+-+		snprintf(line, sizeof(line), "sc %llu %d >%d %s(%#llx, %#llx, %#llx)%s%s\n", ms, pid, code, name != NULL ? name : "",
+-+		    a0, a1, a2, (path != NULL && path[0] != '\0') ? " " : "", path != NULL ? path : "");
+-+	} else {
+-+		snprintf(line, sizeof(line), "sc %llu %d <%d %s err %llu rv %#llx\n", ms, pid, code, name != NULL ? name : "", a0, ret);
+-+	}
+-+	istate = ml_set_interrupts_enabled(FALSE);
+-+	if (pong_systrace_left != 0) {
+-+		pong_systrace_left--;
+-+		pong_note(line);
+-+		if (pong_systrace_left == 0) {
+-+			pong_note("sc: pong-systrace line budget used up\n");
+-+		}
+-+	}
+-+	(void)ml_set_interrupts_enabled(istate);
+-+}
+-+
+- static inline void
+- pong_ramlog_putc(char c)
+- {
+---- a/bsd/dev/arm/systemcalls.c
+-+++ b/bsd/dev/arm/systemcalls.c
+-@@ -32,6 +32,12 @@
+- 
+- #include <security/audit/audit.h>
+- 
+-+/* pong (UniXNU-pong pong-systrace.patch): syscall trace into the RAM log, osfmk/console/serial_console.c. */
+-+extern uint32_t pong_systrace_max;
+-+extern void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+-+    uint64_t ret, const char *path);
+-+extern const char *syscallnames[];
+-+
+- #if CONFIG_MACF
+- #include <security/mac_framework.h>
+- #endif
+-@@ -149,6 +155,7 @@
+- 	}
+- #endif
+- 	pid = proc_pid(proc);
+-+	bool pong_trace = __improbable(pong_systrace_max != 0) && pid > 0 && (uint32_t)pid <= pong_systrace_max;
+- 
+- #ifdef CONFIG_IOCOUNT_TRACE
+- 	uthread->uu_iocount = 0;
+-@@ -176,10 +183,59 @@
+- 		}
+- 	}
+- #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+-+
+-+	if (pong_trace) {
+-+		char pong_path[96];
+-+		user_addr_t pong_pa = 0;
+-+		size_t pong_len = 0;
+-+
+-+		pong_path[0] = '\0';
+-+		switch (syscode) {
+-+		case SYS_open: case SYS_unlink: case SYS_chdir: case SYS_access: case SYS_readlink: case SYS_execve:
+-+		case SYS_mkdir: case SYS_getattrlist: case SYS_stat64: case SYS_lstat64: case SYS_statfs64: case SYS_open_nocancel:
+-+		case SYS_sysctlbyname:
+-+			pong_pa = (user_addr_t)uthread->uu_arg[0];
+-+			break;
+-+		case SYS_sysctl: {
+-+			/* The MIB, and for sysctl.name2oid ({0, 3}, what sysctlbyname uses) the name being looked up. */
+-+			int pong_mib[4] = { 0, 0, 0, 0 };
+-+			uint64_t pong_n = uthread->uu_arg[1] < 4 ? uthread->uu_arg[1] : 4;
+-+
+-+			if (pong_n != 0 && copyin((user_addr_t)uthread->uu_arg[0], pong_mib, (size_t)pong_n * sizeof(int)) == 0) {
+-+				int pong_used = snprintf(pong_path, sizeof(pong_path), "mib %d.%d.%d.%d n%llu", pong_mib[0], pong_mib[1],
+-+				    pong_mib[2], pong_mib[3], uthread->uu_arg[1]);
+- 
+-+				if (pong_mib[0] == 0 && pong_mib[1] == 3 && uthread->uu_arg[4] != 0 && pong_used > 0 &&
+-+				    (size_t)pong_used + 2 < sizeof(pong_path)) {
+-+					pong_path[pong_used] = ' ';
+-+					if (copyinstr((user_addr_t)uthread->uu_arg[4], pong_path + pong_used + 1,
+-+					    sizeof(pong_path) - (size_t)pong_used - 1, &pong_len) == EFAULT) {
+-+						pong_path[pong_used] = '\0';
+-+					}
+-+				}
+-+			}
+-+			break;
+-+		}
+-+		case SYS_posix_spawn: case SYS_openat: case SYS_openat_nocancel: case SYS_faccessat: case SYS_fstatat64:
+-+		case SYS_readlinkat:
+-+			pong_pa = (user_addr_t)uthread->uu_arg[1];
+-+			break;
+-+		default:
+-+			break;
+-+		}
+-+		if (pong_pa != 0 && copyinstr(pong_pa, pong_path, sizeof(pong_path), &pong_len) == EFAULT) {
+-+			pong_path[0] = '\0';
+-+		}
+-+		pong_path[sizeof(pong_path) - 1] = '\0';
+-+		pong_systrace_log(pid, code, '>', syscallnames[syscode], uthread->uu_arg[0], uthread->uu_arg[1],
+-+		    uthread->uu_arg[2], 0, pong_path);
+-+	}
+- 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+- 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+- 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+-+	if (pong_trace) {
+-+		pong_systrace_log(pid, code, '<', syscallnames[syscode], (uint64_t)error, 0, 0, (uint64_t)uthread->uu_rval[0], NULL);
+-+	}
+- 
+- #if CONFIG_MACF
+- skip_syscall:
+---- a/osfmk/arm64/bsd_arm64.c
+-+++ b/osfmk/arm64/bsd_arm64.c
+-@@ -55,6 +55,11 @@
+- 
+- #if CONFIG_MACF
+- #include <security/mac_mach_internal.h>
+-+
+-+/* pong (UniXNU-pong pong-systrace.patch): Mach trap trace into the RAM log, osfmk/console/serial_console.c. */
+-+extern uint32_t pong_systrace_max;
+-+extern void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+-+    uint64_t ret, const char *path);
+- #endif
+- 
+- extern void throttle_lowpri_io(int);
+-@@ -209,6 +214,8 @@
+- 	int call_number = get_saved_state_svc_number(state);
+- 	int64_t exc_code;
+- 	int argc;
+-+	bool pong_trace = false;
+-+	int pong_pid = 0;
+- 
+- 	struct uthread *ut = get_bsdthread_info(current_thread());
+- 	uthread_reset_proc_refcount(ut);
+-@@ -295,7 +302,17 @@
+- #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+- 
+- 
+-+	if (__improbable(pong_systrace_max != 0)) {
+-+		pong_pid = task_pid(current_task());
+-+		pong_trace = pong_pid > 0 && (uint32_t)pong_pid <= pong_systrace_max;
+-+	}
+-+	if (pong_trace) {
+-+		pong_systrace_log(pong_pid, -call_number, '>', NULL, (uint64_t)args.arg1, (uint64_t)args.arg2, (uint64_t)args.arg3, 0, NULL);
+-+	}
+- 	retval = mach_call(&args);
+-+	if (pong_trace) {
+-+		pong_systrace_log(pong_pid, -call_number, '<', NULL, 0, 0, 0, (uint64_t)retval, NULL);
+-+	}
+- 
+- skip_machcall:
+- 
+--- a/patches/xnu-12377/pong-usb-console.patch
++++ b/patches/xnu-12377/pong-usb-console.patch
+@@ -2,7 +2,7 @@
+ 
+ --- a/osfmk/console/serial_console.c
+ +++ b/osfmk/console/serial_console.c
+-@@ -437,6 +437,33 @@
++@@ -431,6 +431,33 @@
+  	}
+  }
+  
+@@ -36,7 +36,7 @@
+  static void
+  pong_wdt_pet(void)
+  {
+-@@ -444,7 +471,7 @@
++@@ -438,7 +465,7 @@
+  	if (now - pong_wdt_last < pong_freq) {
+  		return;
+  	}
+@@ -45,7 +45,7 @@
+  		pong_wdt_on = false;
+  		if (!pong_wdt_noted) {
+  			pong_wdt_noted = true;
+-@@ -604,12 +631,20 @@
++@@ -590,12 +617,20 @@
+  	uint64_t now = pong_cnt();
+  	uint64_t interval = 0;
+  
+@@ -68,7 +68,7 @@
+  		pong_count_dumped_at = 0;
+  		pong_warm_reset("pong-health probe complete");
+  		return; /* PSCI returned: pong_warm_reset has stopped pets. */
+-@@ -627,9 +662,9 @@
++@@ -613,9 +648,9 @@
+  		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
+  		pong_count_summary(pong_note);
+  	}
+@@ -82,7 +82,7 @@
+  	nanoseconds_to_absolutetime(NSEC_PER_SEC, &interval);
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4091,6 +4091,75 @@
++@@ -4100,6 +4100,75 @@
+  SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
+      "pong measurement run: owner diagnostic samples (write-only)");
+  
+--- a/patches/xnu-12377/pong-vsync.patch
++++ b/patches/xnu-12377/pong-vsync.patch
+@@ -1,6 +1,6 @@
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -4632,6 +4632,33 @@
++@@ -4234,6 +4234,33 @@
+  SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+      &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
+  
 --- a/patches/xnu-12377/series
 +++ b/patches/xnu-12377/series
-@@ -12,8 +12,6 @@
- # Debug loop: boot-arg pong-systrace=<max pid> logs every BSD syscall and Mach trap of those pids (entry and return)
- # into the pong-ramlog copies only; tools/pong-xnu-log.py decodes them with the rest of the console.
- pong-systrace.patch
+@@ -9,11 +9,6 @@
+ # Debug loop: a copy of every console byte in RAM (boot-arg pong-ramlog=<pa>), kept as a Linux persistent_ram ("DBGC")
+ # buffer; on pong it is Nothing's bootloader-log buffer, which crash-dump mode exports as md_UEFI_LOG.
+ pong-ramlog.patch
+-# Debug loop: boot-arg pong-systrace=<max pid> logs every BSD syscall and Mach trap of those pids (entry and return)
+-# into the pong-ramlog copies only; tools/pong-xnu-log.py decodes them with the rest of the console.
+-pong-systrace.patch
 -# dyld reads its flags only from the commpage: publish the dyld_flags boot-arg there before launchd.
 -pong-dyld-flags-commpage.patch
  # Sysctls the macOS 27.3 userland needs that xnu-12377 lacks (security.mac.lockdown_mode_state_public: launchd aborts).
  pong-userland-sysctls.patch
  # Software IOAESAccelerator (UniXNU SoftwareAES, embedded by scripts/build-pong-aes.py), started after IOKitBSDInit:
+@@ -24,6 +19,7 @@
+ # Measurement run: per-name exec/exit counters, first/last WindowServer, loginwindow and pong-health
+ # console lines, kern.pong_health samples from the owner job
+ # org.unixnu.pong-health, printed by pong-ramlog at half the pong-wdt span, 10 s before its end, and at a pong reset.
++# Also pong_metal_pid, the PID of the running WindowServer, for the display, touch and snapshot drivers.
+ pong-bootcount.patch
+ # pong (2026-12-20): a graphics console (vc-text=0, display handoff) sets disableConsoleOutput; keep feeding the RAM log.
+ pong-ramlog-graphics.patch
+@@ -35,8 +31,8 @@
+ pong-smp.patch
+ # IRQ-safe byte writes and validated snapshots for PongUsb.
+ pong-ramlog-smp.patch
+-# Dev baseline. Keep the observer before the managed WC change.
+-pong-metal-observe.patch
++# How a kernel address is mapped (cache attribute, managed, DRAM), for the display driver.
++pong-page-attributes.patch
+ pong-managed-wc.patch
+ # Live controls under kern.pong_* for the USB run shell.
+ pong-dev-controls.patch
+--- a/scripts/build-pong-display.py
++++ b/scripts/build-pong-display.py
+@@ -85,11 +85,10 @@
+      'extern "C" unsigned native_legacy_refresh_hz(void) {'),
+     # The swap event ring: 64 Ki x 16 B = 1 MiB wired at start -> 4 Ki x 16 B. Indices are masked with cap-1.
+     ('const uint32_t cap=65536;', 'const uint32_t cap=4096;'),
+-    # Pass each completed CPU copy's request and still-mapped source to the
+-    # observer. Preserve the measured interval and every transfer decision.
++    # Pass each completed CPU copy's request to the observer, which then forgets its
++    # tag. Preserve the measured interval and every transfer decision.
+     ('extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);',
+-     'extern "C" void native_legacy_copy_timing_observed(uint64_t,uint64_t,const void *,'
+-     'const void *,uint64_t,uint64_t,const uint32_t *,uint32_t,uint32_t);'),
++     'extern "C" void native_legacy_copy_timing_observed(uint64_t,uint64_t,const void *);'),
+     # PE_initialize_console(kPEDisableScreen) makes gc_pause() set disableConsoleOutput on a phone without a UART, which
+     # stops _cnputc and with it the RAM log and the quiet watchdog's view of console activity (PongLegacyDisplayProbe.cpp).
+     ('        vc_progress_set(FALSE,0);\n        PE_initialize_console(nullptr,kPEDisableScreen);\n',
+@@ -421,8 +420,7 @@
+     for size, expected in [('length', 2), ('stored', 1)]:
+         old = f'native_legacy_copy_timing_observed(copyEnd-copyStart,{size});'
+         require(text.count(old) == expected, 'CPU copy observer sites changed')
+-        text = text.replace(old, old[:-2] + ',request,reinterpret_cast<const void *>(source->getVirtualAddress()),'
+-                            'source->getLength(),sourceStride,srcRect,bpp,format);')
++        text = text.replace(old, old[:-2] + ',request);')
+     require(text.count(WEAK_IMPORT) == WEAK_IMPORTS, f'expected {WEAK_IMPORTS} weak imports in NativeLegacyDisplay.cpp')
+     text = text.replace(WEAK_IMPORT, '') + f'\n// pong: the optional hooks, absent on this board.\n#include "{KIT / ABSENT}"\n'
+     copy.write_text(text)
 --- a/scripts/build-pong-smp.py
 +++ b/scripts/build-pong-smp.py
 @@ -11,7 +11,7 @@
@@ -365,14 +2007,34 @@
  subprocess.run(['xcrun', 'ar', 'rcs', archive, obj], check=True)
 -print('Pong SMP: instrumented ArmCpu built from 1e2da726 with component ABI checks')
 +print('Pong SMP: instrumented ArmCpu built from 3c8744f with component ABI checks')
+--- a/scripts/verify-pong-image.py
++++ b/scripts/verify-pong-image.py
+@@ -323,7 +323,7 @@
+ check(all(w in args_line for w in want) and 'debug=0x14e' not in args_line,
+       'kernel args: pong-ramoops, pong-wdt, pong-quiet, pong-panic-reset, pong-dload-off (unattended loop) and debug=0x144')
+ check(all(s in kc for s in (b'_pong_ramlog_init', b'_pong_panic_reset', b'pong-ramoops', b'pong-panic-reset', b'pong-dload-off',
+-                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log', b'published in the commpage',
++                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'published in the commpage',
+                            b'pong AES registered IOAESAccelerator', b'NativeAES',
+                            b'image4 kernel v2 complete', b'PONG step %u GCC before MMIO')),
+       'kernel built with pong-ramlog.patch r8+ (symbols and boot-arg names present)')
 --- a/scripts/verify-pong-root-image.py
 +++ b/scripts/verify-pong-root-image.py
+@@ -552,7 +552,7 @@
+ check(kc == (OUT / 'kernel/kernel.macho').read_bytes(), f'kernel.macho in the FAT = the prelinked kernel (sha {sha(kc)[:12]})')
+ # Round 2 is deliberately a single diagnostic configuration.
+ expected_args = (
+-    'exec-log=1 pong-systrace=0 apfs-boot-shim=1 native-source-storage=1 native-ufs-root=1 '
++    'exec-log=1 apfs-boot-shim=1 native-source-storage=1 native-ufs-root=1 '
+     'data-persist=0 window-auto=0 log=0 launchd_log_serial=1 -v vc-text=0 cpus=8 smp=1 armcpu-edge=1 armcpu-self-ipi=1 pong-smp-fix=31 '
+     'debug=0x144 keepsyms=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 '
+     'pong-ramoops=0x85200000 pong-wdt=31536000 pong-dbg=1 pong-inject=1 timebase-hz=24000000 pong-panic-reset=8 pong-dload-off=1 '
 @@ -631,11 +631,13 @@
  check(all(s in kc for s in (b'exec: pid %d', b'exit: pid %d', b'PONG requires data-persist=0',
                              b'PONG owner root accepted, OS read-only')), 'round2 diagnostics and root guards present')
  check(all(s in kc for s in (b'_pong_ramlog_init', b'_pong_panic_reset', b'pong-ramoops', b'pong-panic-reset', b'pong-dload-off',
 -                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log', b'published in the commpage',
-+                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log',
++                           b'pong-quiet', b'SYSTEM_RESET2 warm',
                             b'pong AES registered IOAESAccelerator', b'NativeAES',
                             b'image4 kernel v2 complete', b'PONG step %u GCC before MMIO', b'PONG wake: power %x -> %x',
 -                           b'PONG signed %s %s', b'no media published', b'UniXNUBlockStorageDevice')),
@@ -384,3 +2046,29 @@
  check(all(s in kc for s in (b'_pong_ethernet_probe', b'pong-eth: en0 controller up, mode %u', b'pong-eth-name',
                             b'pong-eth: t=%llus timesync mgr=%d', b'IONetworkStackUserCommand', b'PongEthernet')),
        'kernel built with PongEthernet (en0 for the TimeSync clock: probe, monitor, kernel naming fallback)')
+@@ -1111,20 +1113,11 @@
+       'metal: exact SkyLight timeout, QuartzCore BGRA and ROI culling guard fixups in /chosen')
+ check(chosen.get('text-fixups', b'').count(b'Language Chooser,') == 2,
+       'display2: both pinned Language Chooser background selections')
+-check(all(s in kc for s in (b'_pong_metal_dst_lock', b'_pong_metal_dst_abort',
+-                           b'pong-metal: BGRA .03+0x5de5c20', b'pong-metal: dst pid=',
+-                           b'idx=%u bpc=%u fmt=%08x', b'Unimplemented pixel format of ')),
+-      'metal: BGRA site, SW display destination, IOSurface format and abort telemetry')
+-check(all(s in kc for s in (b'_pong_metal_page', b'_pong_metal_surface', b'_pong_metal_alignment',
+-                           b'pong-metal: maps pid=', b'pong-metal: map pid=', b'mode=%x lock=%u/%03x',
+-                           b'pong-metal: first CPU t=', b'src=%03x gop=%03x')),
+-      'metal: WS lock and unlock mapping, alignment and first CPU copy attributes')
+-check(all(s in kc for s in (b'_cs_text_fixup_page', b'_pong_metal_sample', b'_pong_metal_applied',
+-                           b'pong-metal: fix .01+0x24dfe68 va=0x1828dfe68', b'pong-metal: write %u pid=',
+-                           b'pong-metal: WS pid=', b'pass=%u metal=%u sw=%u active=%u',
+-                           b'pong-metal: WS swaps pid=', b'CPU pid=%d copies=%u', b'changes=%u fmt=',
+-                           b'pong-metal: all validator=')),
+-      'metal: application, per-PID once, swap and CPU copy telemetry')
++check(all(s in kc for s in (b'_pong_metal_mode', b'pong_metal\0', b'pong-metal\0')),
++      'metal: the choice of the Metal driver, kern.pong_metal and pong-metal=')
++check(all(s in kc for s in (b'_pong_metal_page', b'_pong_metal_pid')),
++      'metal: page attributes and the PID of WindowServer for the drivers')
++check(b'_cs_text_fixup_page' in kc, 'metal: the text fixups are applied to code pages')
+ mm = node(root, 'chosen/memory-map')
+ check(all(mm.get(n) == bytes(16) for n in ('TrustCache', 'RootPolicies', 'PackedRAMDisk', 'GpuAddon'))
+       and 'RAMDisk' not in mm and 'ephemeral-storage' not in chosen,

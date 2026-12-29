@@ -1,5 +1,7 @@
-"""Build host: makes the starting point base45d, which is to UniXNU 45d3308 what merge7p is to 185d7ba. Run with HOME=~/pong-uefi-work/unibase-home, a
-root of its own, so that nothing of the present base is touched (it is only read). The Mac has the files beside this script.
+"""Build host: makes the starting point base45d, which is to UniXNU 45d3308 what merge7p is to 185d7ba, without our syscall trace and WindowServer observer
+in the kernel (pong-systrace.patch, pong-metal-observe.patch; the display driver's part of the second is pong-page-attributes.patch).
+Run with HOME=~/pong-uefi-work/unibase2-home, a root of its own, so that nothing of an earlier base is touched (they are only read). The Mac has the files
+beside this script. The first base45d, with those two patches, is in unibase-home (tag works-2026-12-29c).
 
   start.py checkout   UniXNU 45d3308 with our changes (unixnu.patch)
   start.py copy       the parts of merge7p under the new name, with start.patch
@@ -22,17 +24,24 @@ os.umask(0o077)
 HERE = Path(__file__).resolve().parent
 BASE = Path.home() / 'pong-uefi-work'
 MAIN = Path('/home/you/pong-uefi-work')
+LOOP = MAIN / 'unibase-home/pong-uefi-work/loop'  # the kit in use: its fastprelink.py knows the segment for read-only data that UniXNU has since 2f32611
 OLD, NEW = 'merge7p', 'base45d'
 COMMIT = '45d3308c932cc32ee3b604900ed4e347a4ba59d1'
 DISPLAY = '8bb92fc1e1704e56be1f21cc49e606846bc11f9b'  # the display driver stays: our patches for this panel are proven on this one
 REL = 'pong/macos-27.3-26C5035r/pong_macos'
 CLI, TRACK, SCRIPTS, BOARD = BASE / f'UniXNU-{NEW}', BASE / f'track-{NEW}', BASE / f'track-{NEW}/scripts', BASE / f'track-{NEW}/board-pmos'
 O, CHAIN = BASE / f'out-{NEW}' / REL, BASE / f'pong-root-chain-{NEW}.sh'
-PATCHES = 204  # 197, 12 new ones of UniXNU, less 3 that moved (counted once), csops-entitlements-teamid and our pong-dyld-flags-commpage
+# 197, 12 new ones of UniXNU, less 3 that moved (counted once), csops-entitlements-teamid and our pong-dyld-flags-commpage; then two gone and one new
+PATCHES = 203
+GONE = [f'patches/xnu-12377/pong-{n}.patch' for n in ('dyld-flags-commpage', 'metal-observe', 'systrace')]  # what merge7p's board has and this one has not
+ADDED = ['patches/xnu-12377/pong-page-attributes.patch']
 # The camera extension. The workspace merge8src got it by hand (notes/camext/host/trust.py), so merge7p itself lacks it; every image since 2026-12-21 has it.
 CAMERA = '730abd81ba217b909e704b93ae152330a2ad0a9f'
-# Kernel sources that are pinned and that UniXNU changed between the two bases. Every other pinned source must stay as it was, byte for byte.
-MOVED = {'bsd/kern/ubc_subr.c', 'osfmk/arm64/arm_vm_init.c', 'iokit/Kernel/IOUserClient.cpp', 'bsd/kern/kern_exec.c', 'bsd/vfs/vfs_syscalls.c'}
+# Kernel sources that are pinned and that UniXNU changed between the two bases, and those that pong-systrace and pong-metal-observe
+# had changed. Every other pinned source must stay as it was, byte for byte.
+MOVED = {'bsd/kern/ubc_subr.c', 'osfmk/arm64/arm_vm_init.c', 'iokit/Kernel/IOUserClient.cpp', 'bsd/kern/kern_exec.c', 'bsd/vfs/vfs_syscalls.c'} | {
+    'osfmk/console/serial_console.c', 'bsd/dev/arm/systemcalls.c', 'osfmk/arm64/bsd_arm64.c', 'bsd/kern/kern_exit.c', 'osfmk/arm64/sleh.c',
+    'osfmk/arm/pmap/pmap.c'}
 
 
 # HOME/loop.py is what build.py calls: the kit, with this root as its home. HOME/docker-limits, if it is there, holds options for `docker run`,
@@ -76,8 +85,12 @@ def root():
             (BASE / name).symlink_to(MAIN / name)
     if not (BASE / 'loop').exists():
         (BASE / 'loop/cache').mkdir(parents=True)
-        shutil.copytree(MAIN / 'loop/kit', BASE / 'loop/kit')
-        shutil.copytree(MAIN / 'loop/cache/sdk', BASE / 'loop/cache/sdk')
+        shutil.copytree(LOOP / 'kit', BASE / 'loop/kit', ignore=shutil.ignore_patterns('*.bak-*', '__pycache__'))
+        shutil.copytree(LOOP / 'cache/sdk', BASE / 'loop/cache/sdk')
+        # Since 29 December the kit refuses a file in a folder that the base has not, against typing errors. build.py sends all of image/ and says so.
+        swap(BASE / 'loop/kit/loop.py', ('def pick(name, wanted, board):', 'def pick(name, wanted, board, whole=False):'),
+             ('if wanted not in board and str(Path(wanted).parent) not in folders:', 'if not whole and wanted not in board and str(Path(wanted).parent) not in folders:'),
+             ("name = pick(item['name'], wanted, before)", "name = pick(item['name'], wanted, before, request.get('whole', False))"))
     (Path.home() / 'loop.py').write_text(KIT)
 
 
@@ -140,17 +153,28 @@ def texts():
     CHAIN.chmod(0o700)
     swap(CHAIN, ('197 patches', f'{PATCHES} patches'),
          ('48e074d233be2f616f4e6cda45ac75f63ca5825a2f6054cb1a0a61eab8e8f8fe', sha(CLI / 'scripts/unixnu/devicetree.py')),
-         ('docker run --pull=never', 'docker run ${PONG_DOCKER:-} --pull=never'))
+         ('docker run --pull=never', 'docker run ${PONG_DOCKER:-} --pull=never'),
+         # make.py gives the containers of this root names of their own, so that the same track can be built in another root at the same time
+         (f'--name "unixnu-pong-{NEW}"', f'--name "unixnu-pong-{NEW}"${{PONG_NAME:-}}'))
     swap(SCRIPTS / 'pong-kernel-root-n.sh', ('-j 60', '-j "${JOBS:-60}"'))
     swap(SCRIPTS / 'stage.py', ('len(plan)==197', f'len(plan)=={PATCHES}'), ('results, 197 patches', f'results, {PATCHES} patches'))
-    swap(SCRIPTS / 'check-stamp.py', ('len(paths) != 197', f'len(paths) != {PATCHES}'))
+    swap(SCRIPTS / 'check-stamp.py', ('len(paths) != 197', f'len(paths) != {PATCHES}'), ("'pong-metal-observe.patch'", "'pong-page-attributes.patch'"))
+    swap(SCRIPTS / 'pong-image-root-n.sh', (' --kernel-arg pong-systrace=0', ''))
+    # What the observer took is gone from kern.pong_metal: 3 printed its numbers and is refused now. The tests ask for everything else as before.
+    swap(TRACK / 'test-metal.py', ('assert(!command(3)&&dumps==1&&command(4)==EINVAL', 'assert(command(3)==EINVAL&&command(4)==EINVAL'), ('static int dumps,dirs', 'static int dirs'),
+         ('#define pong_metal_summary(cb) (++dumps)\n', ''), ('invalid input, dump, USB', 'invalid input, USB'))
+    for name in ('test-metal.py', 'test-boot.py'):
+        text = (TRACK / name).read_text()
+        assert 'pong_metal_observe' in text
+        (TRACK / name).write_text(text.replace('pong_metal_observe', 'pong_metal_mode'))
     text = (SCRIPTS / 'compare.py').read_text()
     products = text[text.index('KERNEL={'):text.index('}', text.index('KERNEL={')) + 1]
     swap(SCRIPTS / 'compare.py', ("removeprefix('/home/you/pong-uefi-work/')", f"removeprefix('{BASE}/').removeprefix('{MAIN}/')"),
          ("rows(t/'parent'/f.name,'dpu5')", f"rows(t/'parent'/f.name,'{OLD}')"),
-         ("    assert a.keys()<=b.keys()\n", "    assert a.keys()-b.keys()==({'patches/xnu-12377/pong-dyld-flags-commpage.patch'} if k=='board' else set())\n"),
-         # another XNU, but the same drivers: the archives of GPU, USB, Ethernet, Wi-Fi, HID and display come out byte for byte as merge7p has them
-         (products, "KERNEL={'kernel.macho'}"),
+         ("    assert a.keys()<=b.keys()\n", f"    assert [sorted(a.keys()-b.keys()),sorted(b.keys()-a.keys())]==([{GONE},{ADDED}] if k=='board' else [[],[]])\n"),
+         # another XNU, and drivers that call the observer no more: GPU and display. The archives of USB, Ethernet, Wi-Fi and HID come out byte for byte
+         # as merge7p has them.
+         (products, "KERNEL={'kernel.macho','libPongGpu.a','libNativeLegacyDisplay.late.a','build-report.json'}"),
          ("list(diff)==['boot-shims.bin','owner-trust.bundle']", "list(diff)==['owner-trust.bundle']"),
          ("# dpu5's own HID build, copied when this track was made: main keeps working in track-dpu5.", f"# {OLD}'s own HID build, copied when this track was made."),
          ("for base,rep in [('dpu5',a)", f"for base,rep in [('{OLD}',a)"), ("if base=='dpu5' else", f"if base=='{OLD}' else"),
@@ -274,7 +298,7 @@ def pins():
     for name in ('xnu-inputs.json', 'xnu-patches.list'):
         shutil.copyfile(O / name, TRACK / f'probe.{name}')
     names = [Path(l).name for l in (O / 'xnu-patches.list').read_text().splitlines()]
-    assert len(names) == PATCHES and 'csops-entitlements-teamid.patch' not in names, len(names)
+    assert len(names) == PATCHES and not {'csops-entitlements-teamid.patch', *(Path(n).name for n in GONE)} & set(names), len(names)
     gate = BOARD / 'scripts/verify-pong-root-image.py'
     text = gate.read_text()
     for name in sorted(MOVED):
