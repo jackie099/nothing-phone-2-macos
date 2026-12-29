@@ -151,54 +151,10 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_battery,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED
 
 // Optional local provisioning, checked once on the first ready desktop.
 // With the opt-in it still waits for an active USB console.
-#include <sys/vnode.h>
-#include <sys/stat.h>
-
-#define OWNER_DIR "/private/var/root/.pong-adsp"
-static int check_owner(vnode_t node,vfs_context_t ctx,int directory,off_t *size){
- struct vnode_attr attr={0};
- VATTR_INIT(&attr);
- VATTR_WANTED(&attr,va_uid);VATTR_WANTED(&attr,va_mode);
- VATTR_WANTED(&attr,va_nlink);VATTR_WANTED(&attr,va_data_size);
- VATTR_WANTED(&attr,va_acl);
- int error=vnode_getattr(node,&attr,ctx);
- if(VATTR_IS_SUPPORTED(&attr,va_acl)&&attr.va_acl){
-  int entries=attr.va_acl->acl_entrycount;
-  kauth_acl_free(attr.va_acl);
-  if(entries)return EACCES;
- }
- if(error||!VATTR_IS_SUPPORTED(&attr,va_uid)||
-    !VATTR_IS_SUPPORTED(&attr,va_mode)||attr.va_uid||
-    (attr.va_mode&07777)!=(directory?0700:0600))return EACCES;
- if(directory)return vnode_isdir(node)?0:EACCES;
- if(!vnode_isreg(node)||!VATTR_IS_SUPPORTED(&attr,va_nlink)||attr.va_nlink!=1||
-    !VATTR_IS_SUPPORTED(&attr,va_data_size))return EACCES;
- *size=attr.va_data_size;
- return 0;
-}
-
+int pong_owner_file(const char *directory,const char *name,void *bytes,uint32_t size);      // OwnerFile.c
 static int owner_file(uint8_t *bytes)
 {
-    vfs_context_t ctx=vfs_context_kernel();
-    vnode_t dir=NULL,file=NULL;
-    int rc=vnode_lookup(OWNER_DIR,VNODE_LOOKUP_NOFOLLOW_ANY,&dir,ctx);
-    if (rc) return rc;
-    off_t size=0;
-    rc=check_owner(dir,ctx,1,&size);
-    if (!rc) rc=vnode_lookupat(bytes?"adsp.mbn":"auto",VNODE_LOOKUP_NOFOLLOW_ANY|
-        VNODE_LOOKUP_NOCROSSMOUNT,&file,ctx,dir);
-    vnode_put(dir);
-    if (rc) return rc;
-    rc=check_owner(file,ctx,0,&size);
-    if (!rc && size!=(bytes?ADSP_BYTES:0)) rc=EINVAL;
-    if (!rc && bytes) {
-        int left=0;
-        rc=vn_rdwr(UIO_READ,file,(caddr_t)bytes,ADSP_BYTES,0,UIO_SYSSPACE,0,
-            vfs_context_ucred(ctx),&left,vfs_context_proc(ctx));
-        if (!rc && left) rc=EINVAL;
-    }
-    vnode_put(file);
-    return rc;
+    return pong_owner_file("/private/var/root/.pong-adsp",bytes?"adsp.mbn":"auto",bytes,bytes?ADSP_BYTES:0);
 }
 static bool manual_control(void)
 {

@@ -459,6 +459,43 @@ static void frames(Program &p,unsigned n,unsigned first,unsigned count,bool asyn
 static const Kind k={0,640,360,false};
 static Stream &session(Program &p,unsigned n,const Kind &kind=k) {ask_start(p,n,kind);Stream &s=stream(p,n);until([&] {return s.start_error<=0;});return s;}
 
+// The decoder's own start: the file of root's folder, which comes when the disk is mounted.
+static struct {const std::vector<uint8_t> *file; std::atomic<int> after{-1},ended{0},slept{0}; bool paused,refused;} disk;     // after: naps until it is there
+extern "C" {
+void pong_vt_auto_probe(void);
+int pong_owner_file(const char *directory,const char *name,void *bytes,uint32_t size);
+int pong_owner_file(const char *directory,const char *name,void *bytes,uint32_t size)
+{
+    CHECK(!strcmp(directory,"/private/var/root/.pong-iris") && !strcmp(name,"vpu20_4v.mbn"),"another file: %s %s",directory,name);
+    if (disk.after<0 || disk.slept<disk.after) return ENOENT;
+    if (disk.file->size()!=size) return EINVAL;
+    if (bytes) memcpy(bytes,disk.file->data(),size);
+    return 0;
+}
+void IOSleep(unsigned ms) {disk.slept++;usleep(ms);}
+void thread_deallocate(thread_t) {}
+kern_return_t thread_terminate(thread_t) {disk.ended++;return KERN_SUCCESS;}
+bool PE_parse_boot_argn(const char *name,void *to,int bytes)
+{
+    CHECK(!strcmp(name,"pong-vt") && bytes==4,"boot argument %s",name);
+    if (disk.refused) memset(to,0,4);
+    return disk.refused;
+}
+int vnode_lookup(const char *path,int,vnode_t *found,void *)
+{
+    CHECK(!strcmp(path,"/private/var/tmp/pong-video.pause"),"path %s",path);
+    if (disk.paused) *found=reinterpret_cast<vnode_t>(&disk);
+    return disk.paused ? 0 : ENOENT;
+}
+int vnode_put(vnode_t v) {CHECK(v==reinterpret_cast<vnode_t>(&disk),"a vnode of somebody else");return 0;}
+}
+static void own_start(const std::vector<uint8_t> *file,int after)
+{
+    disk.file=file;disk.after=after;disk.slept=disk.ended=0;
+    pong_vt_auto_probe();
+    for (int i=0;i<5000 && !disk.ended && !disk.refused;i++) usleep(1000);
+    CHECK(disk.ended==!disk.refused,"the start did not end");
+}
 int main(int argc,char **argv)
 {
     const bool broken=argc>2 && !strcmp(argv[2],"broken");
@@ -480,6 +517,19 @@ int main(int argc,char **argv)
     CHECK(text("pong_iris_status").find("operation 2 (")!=std::string::npos && text("pong_iris_status").find("before that: op=1 ")!=std::string::npos,"%s",text("pong_iris_status").c_str());
     SET("pong_iris_stop",1,0);SET("pong_iris_upload",0,0);SET("pong_iris_upload",3,0);
     SET("pong_vt",0,0);SET("pong_vt",1,ENOENT);
+    // By itself: no file, another file, one that is not ours, the pause file, the boot argument.
+    std::vector<uint8_t> other=firmware;
+    other[other.size()/2]^=1;
+    own_start(&firmware,-1);CHECK(disk.slept==480 && !vt_is_on(),"no disk: %d naps",disk.slept.load());
+    own_start(&clip,0);own_start(&other,0);
+    walk("by itself, nothing to use");
+    CHECK(!vt_is_on(),"on with a wrong file");
+    SET("pong_vt",1,ENOENT);
+    disk.refused=true;own_start(&firmware,0);disk.refused=false;
+    SET("pong_vt",1,ENOENT);
+    disk.paused=true;own_start(&firmware,3);disk.paused=false;
+    CHECK(!vt_is_on() && disk.slept==3,"on in spite of the pause file, %d naps",disk.slept.load());
+    SET("pong_iris_upload",3,0);SET("pong_vt",1,ENOENT);
     CHECK(upload(1,clip)==EAUTH && upload(2,firmware)==EAUTH,"%s: the wrong way round",state);
     SET("pong_vt",1,ENOENT);
     CHECK(!upload(1,firmware) && !upload(2,clip),"upload");
@@ -572,6 +622,19 @@ int main(int argc,char **argv)
     }
     CHECK(!while_they_run("pong_vt",0),"off at the end");
     SET("pong_iris_upload",3,0);SET("pong_vt",1,ENOENT);
+    own_start(&firmware,2);                                      // by itself, and a program that comes next decodes
+    CHECK(vt_is_on() && service() && disk.slept==2,"not on by itself, %d naps",disk.slept.load());
+    own_start(&firmware,0);                                      // once more changes nothing
+    {
+        Program &p=program();
+        Stream &s=session(p,1);
+        CHECK(s.started,"no session after its own start: %d",s.start_error);
+        frames(p,1,0,5,true);
+        CHECK(until([&] {return all_back(s);}) && s.right==5,"%u right after its own start",s.right);
+        p.close();
+    }
+    CHECK(!while_they_run("pong_vt",0),"off after its own start");
+    SET("pong_iris_upload",3,0);
     walk("at the end");
     const char *left="";
     CHECK(model_is_off(&left) && !seen.violations,"the phone: %s, %u violations",left,seen.violations);

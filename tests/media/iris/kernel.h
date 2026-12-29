@@ -40,6 +40,18 @@ wait_result_t lck_mtx_sleep_deadline(lck_mtx_t *l,int action,const void *event,i
 void thread_wakeup(const void *event);
 void clock_interval_to_deadline(uint32_t interval,uint32_t scale,uint64_t *deadline);
 kern_return_t kernel_thread_start(void (*run)(void *,wait_result_t),void *argument,thread_t *made);
+#define current_thread() ((thread_t)NULL)
+void thread_deallocate(thread_t t);
+kern_return_t thread_terminate(thread_t t);
+void IOSleep(unsigned ms);
+bool PE_parse_boot_argn(const char *name,void *to,int bytes);
+
+// ---- Files ----
+typedef struct vnode *vnode_t;
+enum {VNODE_LOOKUP_NOFOLLOW_ANY=0x20};
+#define vfs_context_kernel() NULL
+int vnode_lookup(const char *path,int flags,vnode_t *found,void *context);
+int vnode_put(vnode_t v);
 
 // ---- Memory: all of it is counted ----
 void *door_alloc(size_t n,bool zero);

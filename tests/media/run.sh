@@ -113,7 +113,7 @@ video_build() {         # plain|address|thread: the driver, VideoToolbox's side 
   for f in "$iris"/Iris*.c "$iris/iris_vpu_buffer.c" "$iris/PongIrisCore.c" "$adsp/QcomMdt.c" "$here/iris/model.c"; do must "${c[@]}" -c "$f" -o "$d/$(basename "$f").o" || return 1; done
   must "${c[@]}" "$d"/*.o "$here/iris/test.c" -lz -o "$d/driver" && must "${cpp[@]}" "$iris/PongVtHost.cpp" "$here/iris/vttest.cpp" "$d"/*.o -lz -o "$d/apps" || return 1
   for h in IOKit/{IOService,IOUserClient,IOBufferMemoryDescriptor,IOSharedDataQueue,IOKitKeys,IOLib}.h libkern/c++/{OSMetaClass,OSSymbol}.h libkern/crypto/sha2.h \
-      mach/kmod.h kern/{locks,sched_prim,thread,task,kalloc}.h sys/{systm,sysctl,kauth,conf,proc,uio_internal}.h miscfs/devfs/devfs.h; do
+      mach/kmod.h kern/{locks,sched_prim,thread,task,kalloc}.h sys/{systm,sysctl,kauth,conf,proc,uio_internal,vnode}.h pexpert/pexpert.h miscfs/devfs/devfs.h; do
     mkdir -p "$d/kernel/$(dirname "$h")"; echo '#include "kernel.h"' >"$d/kernel/$h"
   done
   must "${c[@]}" -Wno-unknown-pragmas -I"$d/kernel" -I"$here/iris" -c "$here/iris/door_control.c" -o "$d/control.o" &&

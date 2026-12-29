@@ -21,6 +21,7 @@ extern "C" void pong_keystore_probe(void);
 extern "C" void pong_usb_probe(void);
 extern "C" void pong_gpu_auto_probe(void);
 extern "C" void pong_adsp_auto_probe(void);
+extern "C" void pong_vt_auto_probe(void);
 extern "C" void pong_wifi_auto_probe(void);
 // AppleImage4's image4_kernel_v2_complete: a native BTI/B stub from build-pong-aes.py to its address in the pinned KC.
 extern "C" void image4_kernel_v2_complete(void);
@@ -112,6 +113,7 @@ extern "C" void pong_software_aes_probe(void)
     // gpu-ws: A730 bring-up and AGXAccelerator before WindowServer (pong-gpu-auto=0 disables).
     pong_gpu_auto_probe();
     pong_adsp_auto_probe();
+    pong_vt_auto_probe();
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else IOLog("pong AES worker creation failed\n");

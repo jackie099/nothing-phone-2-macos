@@ -1,8 +1,8 @@
 #!/bin/sh
 # pong-video-up.sh (root cron, @reboot, and again from pong-desktop-up.sh if that came too late): the hardware video decoder for every program.
-# It must be on before the desktop starts: a program asks VideoToolbox once, and one that started earlier decodes on the CPU for as long as it runs.
-# The moving wallpaper did: 4K, 170 to 450 % CPU on the lock screen. Cron starts 3 s before the wallpaper; this takes about 0.1 s and touches no
-# hardware, the first film does. Firmware from root's own directory. Pause: touch the pause file.
+# Since 29 December the kernel does this by itself as soon as the disk is there (package/Gpu/Iris/PongIrisControl.c); this is for older images and
+# does nothing where kern.pong_vt is 1 already. Too late, a program such as the moving wallpaper decodes on the CPU for as long as it runs.
+# Firmware from root's own directory. Pause, for both: touch the pause file.
 PATH=/usr/sbin:/usr/bin:/bin:/sbin
 F=/private/var/root/.pong-iris/vpu20_4v.mbn
 [ -r $F ] && [ ! -f /private/var/tmp/pong-video.pause ] && [ "$(sysctl -n kern.pong_vt 2>/dev/null)" = 0 ] || exit 0

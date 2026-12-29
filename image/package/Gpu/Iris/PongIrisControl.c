@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Root only, and nothing happens until asked for. One operation at a time, finished when the write returns.
+// Root only. One operation at a time, finished when the write returns. The decoder offers itself to programs as soon as the disk with
+// /private/var/root/.pong-iris/vpu20_4v.mbn is there (boot argument pong-vt=0: it does not); nothing else happens until asked for.
 //   kern.pong_iris          1 bus clocks, command db, SMMU (reads)   2 votes (read requests)   3 video clock block (reads)
 //                           4 PLL0 on and off   5 controller power on and off   6 with the core and the SMMU route
 //                           7 firmware loaded, started, stopped   8 firmware answers   9 decodes the clip and compares every picture
@@ -13,7 +14,7 @@
 //   kern.pong_iris_stop     1 ends operation 9 early
 //   kern.pong_iris_upload   1 take the firmware, 2 take a clip through /dev/pongiris   0 done: check and keep it   3 forget both
 //   /dev/pongiris           write only, while kern.pong_iris_upload is 1 or 2
-//   kern.pong_vt            1 offers the decoder to VideoToolbox, for programs started from now on; needs the firmware.  0 (default)
+//   kern.pong_vt            1 offers the decoder to VideoToolbox, for programs started from now on; needs the firmware.  0
 //                           ends that, and returns when the decoder is off. While it is on and in use, operations answer EBUSY.
 //   kern.pong_vt_status     who uses it, frames, times, failures
 #include <sys/param.h>
@@ -25,13 +26,18 @@
 #include <sys/fcntl.h>
 #include <sys/proc.h>
 #include <sys/uio_internal.h>
+#include <sys/vnode.h>
 #include <miscfs/devfs/devfs.h>
 #include <libkern/crypto/sha2.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
 #include "PongIris.h"
 #include "PongVtHost.h"
 int pong_vt_switch(bool on);            // PongVideoToolbox.cpp
+void IOSleep(unsigned ms);
+kern_return_t thread_terminate(thread_t thread);
 extern lck_mtx_t pong_vt_lock;
 
 static LCK_GRP_DECLARE(iris_group,"pong.iris");
@@ -248,6 +254,58 @@ static int vt_text SYSCTL_HANDLER_ARGS
     if (!root()) return EPERM;
     vt_status(text,sizeof text);
     return SYSCTL_OUT(req,text,strlen(text)+1);
+}
+// By itself, before the desktop: a program asks VideoToolbox for decoders once, and one that was too early decodes on the processor for as
+// long as it runs. The lock screen's film did: 170 % of a core. No hardware is touched before a film.
+#define OWN_FOLDER "/private/var/root/.pong-iris"
+#define OWN_PAUSE "/private/var/tmp/pong-video.pause"
+enum {OwnEvery=250, OwnTries=480};      // ms: two minutes
+int pong_owner_file(const char *directory,const char *name,void *bytes,uint32_t size);     // Adsp/OwnerFile.c
+void pong_vt_auto_probe(void);
+static int own_firmware(void)
+{
+    static const char name[]="vpu20_4v.mbn";
+    int error=pong_owner_file(OWN_FOLDER,name,NULL,IRIS_FIRMWARE_BYTES);
+    if (error) return error;
+    uint8_t *data=kalloc_data(IRIS_FIRMWARE_BYTES,Z_WAITOK);
+    if (!data) return ENOMEM;
+    error=pong_owner_file(OWN_FOLDER,name,data,IRIS_FIRMWARE_BYTES);
+    lck_mtx_lock(&iris_lock);
+    if (!error && (taking || serving || held[Firmware])) error=EBUSY;      // root was faster
+    if (!error) {
+        held[Firmware]=data;
+        data=NULL;
+        received=IRIS_FIRMWARE_BYTES;
+        __atomic_store_n(&taking,Firmware,__ATOMIC_RELAXED);
+        error=upload_end();
+    }
+    lck_mtx_unlock(&iris_lock);
+    if (data) kfree_data(data,IRIS_FIRMWARE_BYTES);
+    return error;
+}
+static void own_start(void *argument,wait_result_t result)
+{
+#pragma unused(argument,result)
+    int error=own_firmware();
+    for (unsigned n=0;error==ENOENT && n<OwnTries;n++) {
+        IOSleep(OwnEvery);
+        error=own_firmware();
+    }
+    vnode_t pause=NULL;
+    if (!error && !vnode_lookup(OWN_PAUSE,VNODE_LOOKUP_NOFOLLOW_ANY,&pause,vfs_context_kernel())) {
+        vnode_put(pause);
+        error=ECANCELED;
+    }
+    if (!error) error=pong_vt_switch(true);
+    printf("pong-vt: by itself, error %d\n",error);
+    thread_terminate(current_thread());
+}
+void pong_vt_auto_probe(void)
+{
+    unsigned on=1;
+    thread_t thread=NULL;
+    PE_parse_boot_argn("pong-vt",&on,sizeof on);
+    if (on && kernel_thread_start(own_start,NULL,&thread)==KERN_SUCCESS) thread_deallocate(thread);
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_iris,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,iris_control,"I",
     "Pong video decoder 1 look 2 votes 3 clocks 4 PLL0 5 controller 6 core 7 firmware 8 answer 9 decode 10 streams 11 damage");
