@@ -1390,7 +1390,7 @@ struct Driver {
             IOLog("pong-dpu: compressed front off, fault=%u errors=%x\n",fault,stats.packedErrors.get());
         }
         // The same for the scaler, once compressed pictures are out of question: the CPU shrinks and copies again.
-        if(large && (fault==Fault || fault==Latch || fault==Stalled)) {
+        if(large && (fault==Fault || fault==Latch || fault==Stalled || fault==Store)) {
             stats.shrinkFaults.add();
             if(!largePacked) {
                 __atomic_store_n(&scaling,0u,__ATOMIC_RELAXED);
