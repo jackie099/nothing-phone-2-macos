@@ -365,6 +365,7 @@ static bool connect() {
 static unsigned seq,field;
 static uint64_t nextBattery,batteryLimit;
 static Round batteryRound;
+static Report batteryReport;
 static bool batteryTick(){
     if(!pmic->up || stop())return false;
     if(ms()<nextBattery)return true;
@@ -386,7 +387,7 @@ static bool batteryTick(){
     do ++field; while(field<All && !batteryRound.asks(field));
     if(field<All)return true;
     field=0;
-    if (!sample.complete() || !smp() || stop() || !publishBattery(sample)) return false;
+    if (!sample.complete() || !smp() || stop() || (batteryReport.due(sample,ms()) && !publishBattery(sample))) return false;
     char line[220],temp[20]="unavailable",input[48]="";
     if (sample.temp()) snprintf(temp,sizeof temp,"%d",sample.value[Temperature]);
     if (sample.input()) snprintf(input,sizeof input," usb_mV=%d usb_mA=%d",sample.value[UsbVoltage]/1000,sample.value[UsbCurrent]/1000);

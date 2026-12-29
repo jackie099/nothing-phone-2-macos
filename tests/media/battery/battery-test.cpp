@@ -85,6 +85,29 @@ int main() {
   Round fresh{}; rounds = fresh; sample = {};
   round();
   SAY(sample.complete() && !sample.temp() && !sample.cycles() && !sample.mah(ChargeFull), "refused readings");
-  if (!wrong) puts("times, charger, capacity and cycles, asked when they are due");
+
+  // Health, as UniXNU-sheng judges it (ShengBattmgr.c): worse than 80 % of the design capacity, or a bad word from the gauge.
+  firmware[{Battery, 0}] = 2; firmware[{Battery, 17}] = 4400000; firmware[{Battery, 1}] = 1; firmware[{Battery, 5}] = 94;
+  rounds = fresh; sample = {}; round();
+  SAY(was(Battery, 1) && was(Battery, 5) && sample.good() && sample.left() == 94, "%d %%", sample.left());
+  round();
+  SAY(!was(Battery, 1) && !was(Battery, 5) && sample.good() && sample.left() == 94, "health asked every time");
+  for (int32_t bad : {2, 3, 4, 5, 7, 79}) { sample.value[Health] = bad == 79 ? 1 : bad; sample.value[Life] = bad == 79 ? 79 : 100; SAY(!sample.good(), "%d", bad); }
+  for (int32_t fine : {0, 1, 11, 12}) { sample.value[Health] = fine; sample.value[Life] = 80; SAY(sample.good(), "%d", fine); }
+  sample.value[Life] = 0; SAY(sample.left() == 94 && sample.good(), "4400 of 4700 mAh are %d %%", sample.left());
+  sample.valid &= ~(1u << Life | 1u << ChargeFull); SAY(!sample.left() && sample.good(), "an unknown battery is no bad one");
+
+  // macOS hears at once what a person sees, the rest once a minute.
+  Report report{};
+  SAY(report.due(sample, 1000), "the first one");
+  unsigned told = 0;
+  for (uint64_t t = 6000; t <= 121000; t += 5000) { sample.value[Voltage] += 1000; sample.value[Current] -= 1000; told += report.due(sample, t); }
+  SAY(told == 2, "%u reports in two minutes", told);
+  const auto change = [&](unsigned f, int32_t v) { sample.value[f] = v; return report.due(sample, 122000) && !report.due(sample, 122001); };
+  SAY(change(Usb, 1) && change(Usb, 0), "cable");
+  SAY(change(Status, 1) && change(Status, 4), "charging");
+  SAY(change(Capacity, 7949) && !change(Capacity, 7950 - 40), "percent");
+  SAY(change(Health, 5), "health");
+  if (!wrong) puts("times, charger, capacity, cycles and health, asked and told when they are due");
   return wrong != 0;
 }

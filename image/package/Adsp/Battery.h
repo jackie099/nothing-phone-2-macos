@@ -3,7 +3,7 @@
 #include <stdint.h>
 enum Field { Status, Present, Capacity, Voltage, Current, Usb, Temperature, UsbVoltage, UsbCurrent, Count, // from Temperature on: nice to have
     // Not every time, see Round. From Chengdong-Yu/UniXNU-pong 93c2abb, drivers/PongPower/{ShengBattmgr.c,PongBattery.cpp}.
-    TimeToFull=Count, TimeToEmpty, UsbType, UsbMost, UsbLimit, Charge, ChargeFull, ChargeDesign, Cycles, All };
+    TimeToFull=Count, TimeToEmpty, UsbType, UsbMost, UsbLimit, Charge, ChargeFull, ChargeDesign, Cycles, Health, Life, All };
 struct Sample {
     int32_t value[All];
     unsigned valid;
@@ -27,6 +27,18 @@ struct Sample {
     }
     int mah(unsigned f) const {return has(f) && value[f]>0 && value[f]<=20000000 ? value[f]/1000 : 0;}
     int cycles() const {return has(Cycles) && value[Cycles]>0 && value[Cycles]<100000 ? value[Cycles] : 0;}
+    // What is left of the design capacity in percent, and whether that and the gauge's own word (0 unknown, 1 good, 11 warm, 12 cool) are fine.
+    // From UniXNU-sheng, package/ShengBattmgr.c.
+    int left() const {
+        if (has(Life) && value[Life]>=1 && value[Life]<=120) return value[Life]>100 ? 100 : value[Life];
+        const int full=mah(ChargeFull),design=mah(ChargeDesign);
+        const int percent=full && design ? int((int64_t(full)*100+design/2)/design) : 0;
+        return percent>100 ? 100 : percent;
+    }
+    bool good() const {
+        const int word=has(Health) ? value[Health] : 0;
+        return (word==0 || word==1 || word==11 || word==12) && (!left() || left()>=80);
+    }
     // What the charger offers, not what the phone takes, which is nothing once the battery is full.
     int adapterMa() const {
         int ma=mah(UsbMost);
@@ -52,7 +64,7 @@ struct Sample {
     }
 };
 // Which of the other fields a round of questions asks, every 5 s. The times and the charger: when the cable changes, and once a minute.
-// Capacity and cycles: every ten minutes. What is not asked keeps its last answer, but nothing about a cable outlives that cable.
+// Capacity, cycles and health: every ten minutes. What is not asked keeps its last answer, but nothing about a cable outlives that cable.
 struct Round {
     unsigned number;
     int cable;
@@ -73,6 +85,18 @@ struct Round {
         return often && (f==TimeToEmpty ? !cable : cable);
     }
 };
+// Each report to macOS wakes powerd, the menu bar and more. What a person sees change goes out at once, the rest once a minute, as with Apple's batteries.
+struct Report {
+    uint64_t next;
+    unsigned shown;
+    bool due(const Sample &s,uint64_t now) {
+        const unsigned seen=1u<<31 | unsigned(s.percent()) | unsigned(s.value[Status])<<8 | unsigned(s.value[Usb])<<12 | unsigned(s.good())<<13;
+        if (seen==shown && now<next) return false;
+        shown=seen;
+        next=now+60000;
+        return true;
+    }
+};
 // SM8350 wire protocol used by SM8475. One request outstanding.
 // No notification subscription and no externally supplied owner/opcode/property.
 struct Query {
@@ -80,7 +104,7 @@ struct Query {
     unsigned field;
     bool pending, answered;
     void prepare(unsigned f) {
-        const unsigned properties[All]={0,2,4,7,9,0,12,1,3,19,20,7,4,5,14,17,16,15};
+        const unsigned properties[All]={0,2,4,7,9,0,12,1,3,19,20,7,4,5,14,17,16,15,1,5};
         field=f;
         words[0]=32778; words[1]=1; words[2]=f==Usb || f==UsbVoltage || f==UsbCurrent || (f>=UsbType && f<=UsbLimit) ? 0x32 : 0x30;
         words[3]=0; words[4]=properties[f]; words[5]=0;

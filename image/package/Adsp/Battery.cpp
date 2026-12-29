@@ -14,6 +14,7 @@ extern "C" void battery_init(void) __asm__("__GLOBAL__sub_I_Battery.cpp");
 
 class PongBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(PongBattery)
+    bool named=false;
     void extra(const char *key,OSObject *object) {
         const OSSymbol *name=OSSymbol::withCString(key);
         if (object && name) setPSProperty(name,object);
@@ -23,6 +24,39 @@ class PongBattery : public IOPMPowerSource {
         OSNumber *n=OSNumber::withNumber((unsigned long long)value,32);
         extra(key,n);
         OSSafeReleaseNULL(n);
+    }
+    // Two groups that powerd and System Settings read, and a name for the battery, without which powerd keeps no history of its health
+    // and complains with eight lines at each report. From UniXNU-sheng 10ff217, package/ShengBattery.cpp.
+    struct Pair {const char *key;int value;};
+    void group(const char *key,const Pair *pairs,unsigned count) {
+        OSDictionary *d=OSDictionary::withCapacity(count);
+        if (!d) return;
+        for (unsigned i=0;i<count;++i) {
+            OSNumber *n=OSNumber::withNumber((unsigned long long)pairs[i].value,32);
+            if (n) d->setObject(pairs[i].key,n);
+            OSSafeReleaseNULL(n);
+        }
+        extra(key,d);
+        d->release();
+    }
+    void health(const Sample &s) {
+        if (!named) {
+            const OSSymbol *name=OSSymbol::withCString("PONG-BAT-0001");
+            if (name) {setSerial(const_cast<OSSymbol *>(name));named=true;}
+            OSSafeReleaseNULL(name);
+        }
+        OSString *word=OSString::withCString(s.good() ? "Good" : "Check Battery");
+        extra(kIOPMPSBatteryHealthKey,word);
+        OSSafeReleaseNULL(word);
+        number("PermanentFailureStatus",0);
+        if (s.left()) number("MaximumCapacityPercent",s.left());
+        const int full=s.mah(ChargeFull);
+        const Pair battery[]={{"PermanentFailureStatus",0},{"StateOfCharge",s.percent()},{"CycleCount",s.cycles()},
+            {"DesignCapacity",s.mah(ChargeDesign)},{"NominalChargeCapacity",full},{"FullChargeCapacity",full}};
+        group("BatteryData",battery,full && s.mah(ChargeDesign) ? 6 : 3);
+        const bool charging=s.value[Status]==1;
+        const Pair charger[]={{"IsCharging",charging},{"NotChargingReason",s.value[Usb] && !charging},{"SlowChargingReason",0}};
+        group("ChargerData",charger,3);
     }
     void adapter(const Sample &s) {
         OSDictionary *d=OSDictionary::withCapacity(4);
@@ -60,6 +94,7 @@ public:
             number("NominalChargeCapacity",s.mah(ChargeFull));
         }
         if (s.mah(ChargeDesign)) number("DesignCapacity",s.mah(ChargeDesign));
+        health(s);
         adapter(s);
         number("InstantAmperage",s.ma());
         extra("FullyCharged",s.value[Status]==4 ? kOSBooleanTrue : kOSBooleanFalse);
