@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|battery|quiet ...]: host tests of
+# run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|battery|lights|quiet ...]: host tests of
 # sound, camera, video decoder, sensors and the doorbells that let workers sleep, on the Mac (arm64). They compile the files of image/
 # as they are against made-up hardware. No phone, no network. Tests in real time (camera-device, usb, quiet) can fail on a busy Mac.
 # Without a name: everything but camera-mistakes and video-all, which take several minutes and are for a change of the driver or of a test:
@@ -261,6 +261,18 @@ ucsi() {
 # What the battery is asked, and what macOS is told (package/Adsp/Battery.h).
 battery_one() { clang++ -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$adsp" "$here/battery/battery-test.cpp" -o "$work/battery" && limit 60 "$work/battery"; }
 battery() { check "battery" battery_one; done_with_these; }
+
+# ---- Lights on the back ----
+lights_one() {          # the driver's own code, with the registers simulated
+  local d=$work/lights; mkdir -p "$d"
+  grep -v '^#include <' "$package/Lights/PongAw20036Device.cpp" | sed -e 's/\*reinterpret_cast<volatile uint32_t \*>(base + off) = n;/sim_write(base + off, n);/' \
+    -e 's/unsigned n = \*reinterpret_cast<volatile uint32_t \*>(base + off);/unsigned n = sim_read(base + off);/' >"$d/device.inc"
+  [[ $(grep -c 'sim_write(base\|sim_read(base' "$d/device.inc") == 2 ]] || { echo "the source has moved"; return 1; }
+  clang -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$package/Usb/Host" -c "$package/Usb/Host/GeniI2c.c" -o "$d/bus.o" &&
+    clang++ -std=c++20 -g -O1 -Wall -Wextra -Werror -Wno-format -Wno-unused-parameter -fsanitize=address,undefined -I"$d" -I"$package/Lights" -I"$package/Usb/Host" "$here/lights/lights_test.cpp" "$d/bus.o" -o "$d/lights" &&
+    limit 60 "$d/lights"
+}
+lights() { check "lights on the back" lights_one; done_with_these; }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
   local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"
@@ -284,9 +296,9 @@ quiet() {
 }
 
 if [[ ${1:-} == camera-mistakes ]]; then shift; exec "$here/camera/mistakes.sh" "$@"; fi
-for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi battery quiet}"; do for p in $part; do
+for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi battery lights quiet}"; do for p in $part; do
   case $p in
-    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|battery|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
+    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|battery|lights|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
     *) echo "no such part: $p"; exit 2;;
   esac
 done; done

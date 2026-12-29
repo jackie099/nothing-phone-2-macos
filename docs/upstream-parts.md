@@ -24,7 +24,7 @@ State of 2026-12-29. Read in the code, not in descriptions. "Proven" means seen 
 | Video decoder | `package/Gpu/Iris`: H.264, HEVC and VP9, 8 and 10 bits, 4K. Proven: 3200 pictures right, 0 wrong | C `PongIris2.cpp` under the shared QcomIris: the same three. The shared code also has AV1 and encoders, both for SM8550: Iris 2 has no AV1, and the encoder is compiled out in C | **keep ours**. The answer "HEVC can be played" (#8) is in since ea2bfdf |
 | Camera | `package/Gpu/PongCamera*`, `phone/camera`: three cameras, 30 pictures/s, exposure and gain in the sensor in whole flicker periods, white balance, BT.709 | QcomCamera: SM8550's receiver, brightening after the fact. C has no camera | **keep ours** |
 | Sensors | `package/Slpi` and a daemon: 68 sensors found; light, distance and acceleration proven; automatic brightness, rotation | C `PongSlpi.cpp`: the same five kinds in the I/O registry, light to CoreBrightness. QcomQshSensors: the same protocol, shared | **keep ours**: rotation and brightness hang on our daemon |
-| Lights on the back | nothing | C `PongGlyph.cpp` (AW20036 on QUP0 SE5); README: being rewritten | not taken: not finished there, a new bus here. Later |
+| Lights on the back | `Lights/PongAw20036*`, C 2e2665f; `PongLights.c` ours | C `PongAw20036Device.cpp`, which follows the screen's brightness like a glowing logo | taken 29 December, one brightness for all: `kern.pong_glyph` 0..128, off by itself. Seen by the main camera |
 
 ## Taken now
 

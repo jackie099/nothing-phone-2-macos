@@ -1037,6 +1037,8 @@ static void dumpSmmu() {
 
 // Linux phy-snps-eusb2.c, sm8475.dtsi: +0x3000 into a 16 KiB page.
 // The PHY shares L5B and L10C with the active root UFS. Do not change votes.
+extern "C" bool pong_qup5_lock(void);      // Lights/PongLights.c
+extern "C" void pong_qup5_unlock(void);
 #include "RepeaterProbe.h"
 static bool dumpPhy() {
   if ((gcc.r(kGccHsPhyBcr) & 1) || (gcc.r(kGccAhb2PhyBcr) & 1) || !cbcrOn(gcc.r(kGccEusb3Ref)) ||

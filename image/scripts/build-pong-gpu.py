@@ -139,6 +139,12 @@ for unit in sorted([*slpi.glob('*.c'),*slpi.glob('*.cpp')]):
     assert unit.stem not in {o.stem for o in objects}
     objects.append(compile_file(unit,('-I',str(slpi),'-I',str(adsp))))
     print('pong-slpi compiled',unit.name,flush=True)
+# The lights on the back. Their I2C core is the USB host role's, linked from there.
+lights=src.parent/'Lights'
+for unit in sorted([*lights.glob('*.c'),*lights.glob('*.cpp')]):
+    assert unit.stem not in {o.stem for o in objects}
+    objects.append(compile_file(unit,('-I',str(lights),'-I',str(src.parent/'Usb/Host'))))
+    print('pong-lights compiled',unit.name,flush=True)
 # VideoToolbox's door (Iris/PongVideoToolbox.cpp): its classes are registered when kern.pong_vt is set to 1 for the first time.
 init='__GLOBAL__sub_I_PongVideoToolbox.cpp'
 door=out/'PongVideoToolbox.o'

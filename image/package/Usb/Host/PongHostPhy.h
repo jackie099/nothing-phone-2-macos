@@ -4,14 +4,20 @@
  * Copyright (c) 2021-2022, Qualcomm Innovation Center, Inc.
  * Rail names, QUP5, NXP parameters and addresses are Pong REC DT values.
  *
- * Chengdong-Yu/UniXNU-pong 93c2abb drivers/PongUsb/PongUsbPhy.h, included by PongHostRole.h inside namespace PongUsb. Only used while the
+ * Chengdong-Yu/UniXNU-pong 2e2665f drivers/PongUsb/PongUsbPhy.h, included by PongHostRole.h inside namespace PongUsb. Only used while the
  * port is switched to host and back. What is different from there, and why:
  *  - No rail and XO votes. The firmware's keep running for our device mode, and the PHY shares L5B and L10C with the root's UFS.
  *  - The power domain and the clocks are checked, never switched on: our device mode has not started without them.
  *  - Shared registers (the QUP votes, the two pads) are only written when they differ. Only the page with the two pads is mapped,
  *    because GPIO 28-31 belong to TrustZone and reading them resets the phone.
- *  - Mapped with the pages and the SPMI functions that PongUsb.cpp has already. This worker is the only user of QUP5 in this image.
+ *  - Mapped with the pages and the SPMI functions that PongUsb.cpp has already.
+ * QUP5 is shared with the lights on the back: whoever uses it holds pong_qup5_lock (Lights/PongLights.c) and sets the engine up anew.
  */
+struct Qup5Owner {
+ bool locked;
+ Qup5Owner():locked(pong_qup5_lock()){}
+ ~Qup5Owner(){if(locked)pong_qup5_unlock();}
+};
 static Map usbPins;
 static Map &usbRepeaterBus=qup;
 static GeniI2c repeater;
@@ -67,7 +73,7 @@ static bool programEusb2Phy() {
  IOSleep(2);
  return true;
 }
-static bool prepareRepeater() {
+static bool prepareRepeaterBusLocked() {
  // QUP0 SE5 is shared on Pong. Reuse its I2C microcode and leave all other
  // engines/pins alone: the Type-C switch is another device on this bus.
  constexpr unsigned qupVotes=(1u<<6)|(1u<<7)|(1u<<15);
@@ -84,8 +90,8 @@ static bool prepareRepeater() {
  }
  if((gcc.r(0x62008)&qupVotes)!=qupVotes)return phyFail("QUP5 vote did not latch");
  if(!usbRepeaterBus.open(0x994000,0x4000))return phyFail("QUP5 mapping");
- // Never steal a firmware transaction or replace the I2C microcode.
- if(usbRepeaterBus.r(0x40)&3u)return phyFail("QUP5 transaction still active");
+ // Never steal a firmware transaction or replace the I2C microcode; one that is just ending may end.
+ if(!phyWait(usbRepeaterBus,0x40,3u,0u,20))return phyFail("QUP5 transaction still active");
  if(((usbRepeaterBus.r(GENI_FW_REVISION)>>8)&255)!=GENI_PROTO_I2C)return phyFail("QUP5 is not running the I2C firmware");
  // Pong DT/cape pinctrl: QUP5 on GPIO206/207, function1, pull-up/2mA.
  // The USB firmware stop can restore those pads to GPIO; retain all other
@@ -113,6 +119,10 @@ static bool prepareRepeater() {
  if(geni_i2c_prepare(&repeater,&io,0x4f,&configuration)) {
   IOLog("PongUSB: QUP5 inherited protocol/timing=%x\n",configuration);return phyFail("repeater I2C firmware/timing unavailable");
  }
+ return true;
+}
+static bool prepareRepeaterLocked() {
+ if(!prepareRepeaterBusLocked())return false;
  // An actual NXP response proves its inherited PM8350c GPIO7 reset has
  // released. Do not use guessed SPMI writes to force somebody else's GPIO.
  uint8_t revision=0,id[3]={};
@@ -126,26 +136,15 @@ static bool prepareRepeater() {
  return true;
 }
 
-static bool readRepeaterStatus(uint8_t &deviceStatus,uint8_t &linkStatus)
+static bool readRepeaterStatusLocked(uint8_t &deviceStatus,uint8_t &linkStatus)
 {
- return repeaterTransfer(true,0x0f,0,&deviceStatus) &&
+ return prepareRepeaterBusLocked() && repeaterTransfer(true,0x0f,0,&deviceStatus) &&
         repeaterTransfer(true,0x10,0,&linkStatus);
 }
 
-static bool hostPhyPowered()
+static bool pulseRepeaterReset(bool &releasedHigh)
 {
- if(!boardRepeaterReady && !prepareRepeater())return false;
- if(!(gcc.r(UsbPowerDomain)&(1u<<31)))return phyFail("USB30 GDSC off at Host handoff");
- for(unsigned clock:UsbClocks) // the two AXI clocks may be off while idle, see votedOn()
-  if(!votedOn(gcc.r(clock)) && !phyWait(gcc,clock,0x80000001u,1u,100))return phyFail("USB clock off at Host handoff");
- uint8_t deviceStatus=0,linkStatus=0;
- if(!readRepeaterStatus(deviceStatus,linkStatus))return phyFail("NXP repeater status unavailable");
- IOLog("Pong USB host: board power ready, NXP device=%#x link=%#x\n",deviceStatus,linkStatus);
- return true;
-}
-
-static bool pulseRepeaterReset()
-{
+ releasedHigh=false;
  constexpr unsigned ResetPpid=0x28e, Type=0x04, Subtype=0x05, Mode=0x40, Output=0x44, Enable=0x46;
  static PongSpmi::Window config, observer, channel, arbiter;
  static int apid=-1;
@@ -162,43 +161,105 @@ static bool pulseRepeaterReset()
         type,subtype,mode,output,enable);
   return false;
  }
- auto write=[&](uint8_t value) {
+ auto write=[&](uint8_t value,uint32_t &status,uint8_t &actual) {
+  actual=0xff;
   channel.w(0x10,value);
   channel.w(0,Output<<4);
-  uint8_t actual=0;
-  return !PongSpmi::done(channel) && read(Output,actual) && actual==value;
+  for(unsigned tries=0;tries<20 && (status=PongSpmi::done(channel))==0x80000000u;tries++); // 20 ms in all
+  return !status && read(Output,actual) && actual==value;
  };
  const uint8_t softwareHigh=(output&~0x8fu)|0x80u;
- if(output!=softwareHigh && !write(softwareHigh))return false;
- const bool asserted=write(softwareHigh&~0x80u);
+ uint32_t assertStatus=0,releaseStatus=0;
+ uint8_t assertValue=0xff,releaseValue=0xff;
+ if(output!=softwareHigh && !write(softwareHigh,releaseStatus,releaseValue))return false;
+ const bool asserted=write(softwareHigh&~0x80u,assertStatus,assertValue);
  IOSleep(2);
- const bool released=write(softwareHigh);
- IOSleep(5);
- IOLog("Pong USB host: PM8350C GPIO7 reset original=%#x assert=%d release=%d\n",
-       output,asserted,released);
- return asserted && released;
+ // Always retry releasing GPIO7: the repeater must never be left held in reset.
+ for(unsigned attempt=0;attempt<3 && !releasedHigh;++attempt) {
+  if(attempt)IOSleep(5);
+  releasedHigh=write(softwareHigh,releaseStatus,releaseValue);
+ }
+ IOSleep(15);
+ IOLog("Pong USB host: PM8350C GPIO7 reset original=%#x assert=%d(%x,%#x) release=%d(%x,%#x)\n",
+       output,asserted,assertStatus,assertValue,releasedHigh,releaseStatus,releaseValue);
+ return asserted && releasedHigh;
+}
+
+static bool waitRepeaterAutoLocked(unsigned timeoutMs)
+{
+ constexpr uint8_t LinkControl=0x02, Revision=0x13;
+ const uint64_t deadline=phyNow()+timeoutMs;
+ do {
+  uint8_t revision=0,mode=0xff;
+  if(phyWait(usbRepeaterBus,0x40,3u,0u,10) &&
+     repeaterTransfer(true,Revision,0,&revision) && revision && revision!=0xff &&
+     repeaterTransfer(true,LinkControl,0,&mode)) {
+   if(mode) {
+    (void)repeaterTransfer(false,LinkControl,0);
+    IOSleep(2);
+    mode=0xff;
+    (void)repeaterTransfer(true,LinkControl,0,&mode);
+   }
+   if(!mode)return programRepeaterTuning() || phyFail("NXP tuning did not restore after reset");
+  }
+  IOSleep(5);
+ }while(phyNow()<deadline);
+ IOLog("Pong USB host: NXP wait timeout error=%u irq=%#x bus=%#x\n",
+       repeater.error,repeater.error_status,usbRepeaterBus.r(0x40));
+ return false;
+}
+
+static bool resetRepeaterForRoleChangeLocked()
+{
+ constexpr uint8_t ResetControl=0x01, LinkControl=0x02;
+ if(!boardRepeaterReady)return phyFail("NXP role-change reset unavailable");
+ if(!prepareRepeaterBusLocked())return false;
+ // Fast path: a repeater that answers and is not stuck in the device role (1) keeps
+ // its automatic dual role without a disruptive reset pulse.
+ uint8_t device=0,link=0,revision=0,mode=0xff;
+ if(repeaterTransfer(true,0x13,0,&revision) && revision && revision!=0xff &&
+    repeaterTransfer(true,0x0f,0,&device) && repeaterTransfer(true,0x10,0,&link) &&
+    repeaterTransfer(true,LinkControl,0,&mode)) {
+  if((device&3u)!=1u && !mode)return programRepeaterTuning() || phyFail("NXP tuning failed");
+  if(mode) {
+   (void)repeaterTransfer(false,LinkControl,0);
+   IOSleep(2);
+  }
+ }
+ // The reset pin first; the chip's own reset over I2C only if that did not bring it back.
+ bool releasedHigh=false;
+ const bool pulsed=pulseRepeaterReset(releasedHigh);
+ if((pulsed || releasedHigh) && prepareRepeaterBusLocked() && waitRepeaterAutoLocked(200))return true;
+ if(prepareRepeaterBusLocked()) {
+  const bool acknowledged=repeaterTransfer(false,ResetControl,1);
+  IOLog("Pong USB host: NXP soft reset ack=%d GENI error=%u irq=%#x\n",
+        acknowledged,repeater.error,acknowledged?0:repeater.error_status);
+  IOSleep(10);
+  if(prepareRepeaterBusLocked() && waitRepeaterAutoLocked(200))return true;
+ }
+ return phyFail("NXP did not return to automatic mode");
 }
 
 static bool resetRepeaterForRoleChange()
 {
- constexpr uint8_t ResetControl=0x01, LinkControl=0x02, Revision=0x13;
- if(!boardRepeaterReady)
-  return phyFail("NXP role-change reset unavailable");
- if(!pulseRepeaterReset()) {
-  const bool acknowledged=repeaterTransfer(false,ResetControl,1);
-  IOLog("Pong USB host: NXP soft reset ack=%d GENI error=%u irq=%#x\n",
-        acknowledged, repeater.error, acknowledged?0:repeater.error_status);
+ Qup5Owner bus;
+ return bus.locked && resetRepeaterForRoleChangeLocked();
+}
+
+static bool hostPhyPowered()
+{
+ Qup5Owner bus;
+ if(!bus.locked || (!boardRepeaterReady && !prepareRepeaterLocked()))return false;
+ if(!(gcc.r(UsbPowerDomain)&(1u<<31)))return phyFail("USB30 GDSC off at Host handoff");
+ for(unsigned clock:UsbClocks) // the two AXI clocks may be off while idle, see votedOn()
+  if(!votedOn(gcc.r(clock)) && !phyWait(gcc,clock,0x80000001u,1u,100))return phyFail("USB clock off at Host handoff");
+ uint8_t deviceStatus=0,linkStatus=0;
+ if(!readRepeaterStatusLocked(deviceStatus,linkStatus)) {
+  IOLog("Pong USB host: NXP status read failed error=%u irq=%#x; attempting recovery\n",repeater.error,repeater.error_status);
+  if(!resetRepeaterForRoleChangeLocked() || !readRepeaterStatusLocked(deviceStatus,linkStatus))return phyFail("NXP repeater status unavailable");
  }
- const uint64_t deadline=phyNow()+40;
- do {
-  IOSleep(2);
-  uint8_t revision=0,mode=0xff;
-  if(phyWait(usbRepeaterBus,0x40,1,0,5) &&
-     repeaterTransfer(true,Revision,0,&revision) && revision && revision!=0xff &&
-     repeaterTransfer(true,LinkControl,0,&mode) && !mode)
-   return programRepeaterTuning() || phyFail("NXP tuning did not restore after reset");
- }while(phyNow()<deadline);
- return phyFail("NXP did not return to automatic mode");
+ IOLog("Pong USB host: board power ready, NXP device=%#x link=%#x\n",deviceStatus,linkStatus);
+ return true;
 }
 
 static bool reinitializeHostPhy()

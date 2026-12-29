@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * Included in PongUsb. SM8475 Pong: i2c5 @ 994000, NXP eUSB2 at 4f,
- * sharing the bus with the type-C switch. Nothing else in this image uses
- * QUP5. Do not use alongside a new consumer without a bus lock.
+ * sharing the bus with the type-C switch and the lights on the back. Runs once
+ * at the start, before anybody can ask for either.
  * GENI register facts: Linux geni-se.h and i2c-qcom-geni.c, PongPower
  * GeniI2c.h (3b0cf3e). Use an inherited idle polling FIFO only. No clock,
  * pad, packing, IRQ enable, DMA, rail, reset or repeater configuration.
