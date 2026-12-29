@@ -39,6 +39,7 @@ extern uint64_t pong_gpu_touch_at;                      // TouchReports.h: when 
 extern uint64_t pong_cpu_idle_mach(int cpu);            // sched_clutch.c
 extern uint32_t pong_edge_frames;                       // sched_clutch.c: frames queued to the display
 extern void pong_cpufreq_touch(void);
+extern uint32_t pong_clock_idle_sent(void);              // PongClockIdle.c
 extern uint32_t pong_cpufreq_khz(unsigned domain);
 
 enum { CpuCount=8,WindowMs=8,QuietMs=20,TouchMs=50,DarkMs=100 };
@@ -257,8 +258,8 @@ static int sysctl_pong_cpufreq_stats SYSCTL_HANDLER_ARGS {
     if(!text)return ENOMEM;
     lck_mtx_lock(&cpufreq_lock);
     const char *why=cpufreq_look();
-    size_t used=scnprintf(text,size,"mode=%d error=\"%s\" look=\"%s\" steps=%llu touch=%d moving=%d dark=%d domains=0x%x\n",cf.mode,cf.error,
-        why?why:"ok",cf.steps,cf.now.touch,cf.now.frames,cf.now.dark,domains);
+    size_t used=scnprintf(text,size,"mode=%d error=\"%s\" look=\"%s\" steps=%llu touch=%d moving=%d dark=%d domains=0x%x messages=%u\n",cf.mode,cf.error,
+        why?why:"ok",cf.steps,cf.now.touch,cf.now.frames,cf.now.dark,domains,pong_clock_idle_sent());
     for(unsigned d=0;d<PongCpuDomains;d++) {
         const struct pong_cpu_table *t=&cf.table[d];
         uint32_t row=0,running=0;

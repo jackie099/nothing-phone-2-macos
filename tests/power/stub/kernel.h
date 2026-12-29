@@ -1,4 +1,4 @@
-/* As much of the kernel as PongMemVote.c, PongCpuFreq.c, PongTemps.c, PongHeat.c and PongLlcc.c use. */
+/* As much of the kernel as PongMemVote.c, PongCpuFreq.c, PongTemps.c, PongHeat.c, PongLlcc.c and PongClockIdle.c use. */
 #ifndef STUB_KERNEL_H
 #define STUB_KERNEL_H
 #include <errno.h>

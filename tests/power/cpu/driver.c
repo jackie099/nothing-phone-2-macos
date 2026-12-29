@@ -14,6 +14,7 @@ static uint64_t idles[CpuCount];
 uint64_t pong_cpu_idle_mach(int c) {return idles[c];}
 void pong_memvote_touch(void) {}
 void blocked(void) {}
+uint32_t pong_clock_idle_sent(void) {return 0;}
 static unsigned rings; void pong_quiet_ring(unsigned who) {assert(who==PongQuietGpu);rings++;}
 static uint32_t block[PongCpuDomains][PongEpssSize/4],tsens[2][64],srot[2][2]={{0x20080001,0x7ffff},{0x20080001,0x3ffff}};
 static unsigned loads,stores,maps,writable,refuse_load,refuse_store; // the n-th from now is refused

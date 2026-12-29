@@ -33,7 +33,7 @@ memvote() {
 }
 cpu() {
   local s t
-  for s in address undefined; do for t in host heat driver; do check "cpu, $t ($s)" host $s cpu/$t.c; done; done
+  for s in address undefined; do for t in host heat driver idle; do check "cpu, $t ($s)" host $s cpu/$t.c; done; done
   mkdir "$work/irq"; check "cpu, interrupt that never ends" irq
 }
 irq() {
