@@ -152,13 +152,14 @@ static void failures()
     {   // A flag that stays until it is cleared (seen elsewhere) is not taken for a second drop
         Model m;PongIfpc p;p.io=m.ops();m.sticky=true;m.start();
         CHECK(!p.sleep());
+        CHECK(within(5000,[&]{return m.off!=0;}));      // Else the first doorbell is dropped or not, as the Mac pleases
         for(uint32_t i=1;i<20;++i) {
             CHECK(p.ring(i) && m.wptr==i);
             CHECK(within(5000,[&]{return m.intStatus!=0;}));
             m.intStatus=0;
             CHECK(within(5000,[&]{return m.off!=0;}));
         }
-        CHECK(p.dropped==18 && !p.forced && !p.dead);
+        CHECK(p.dropped==19 && !p.forced && !p.dead);
     }
     for(uint32_t reg : {IfpcOobSet,IfpcOobClear,IfpcOobInfo,IfpcFence,IfpcGxStatus}) {   // The bus refuses a register of the GMU
         Model m;PongIfpc p;p.io=m.ops();m.start();
