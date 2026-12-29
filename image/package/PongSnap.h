@@ -70,7 +70,7 @@ struct Presented {
     unsigned frame;
     int pid;
     uint64_t pitch;
-    bool blank;
+    bool blank, shrunk; // shrunk: the copy that is being made is of a larger surface, only strip() can read it back
     void invalidate() { pid = 0; blank = false; ++frame; }
     void filled(const void *request, uint64_t stride) {
         int tag = pong_fbsnap_tag(request, true);
@@ -78,10 +78,12 @@ struct Presented {
         pitch = stride;
         blank = pid != 0;
     }
+    // w and h: the surface. The whole of a larger one fills the panel as well, shrunk.
     int eligible(const void *request, uint32_t format, uint32_t planes,
-                 const uint32_t src[4], const uint32_t dst[4]) {
+                 const uint32_t src[4], const uint32_t dst[4], uint32_t w = Width, uint32_t h = Height) {
+        shrunk = !native_legacy_is_full_rect(src, Width, Height);
         if (format != 0x42475241 || planes ||
-            !native_legacy_is_full_rect(src, Width, Height) ||
+            (shrunk && !(zoom() == 1 && native_legacy_is_full_rect(src, w, h))) ||
             !native_legacy_is_full_rect(dst, Width, Height)) return 0;
         int tag = pong_fbsnap_tag(request, false);
         return tag > 0 && tag == currentWS() ? tag : 0;
@@ -89,7 +91,7 @@ struct Presented {
     // Called after kickOnce's IRQ, readiness, allocation and descriptor checks.
     uint32_t *begin(int tag) {
         invalidate();
-        return tag && threadOK() && claim() ? packet->pixels : nullptr;
+        return tag && !shrunk && threadOK() && claim() ? packet->pixels : nullptr;
     }
     // Only success after the paired stores and the presenter's DSB qualifies.
     void finish(int tag, uint64_t stride, uint32_t *sink, bool success) {

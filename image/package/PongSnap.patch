@@ -74,7 +74,7 @@
          __asm__ volatile("dsb sy" ::: "memory");
          if(!nativeFull) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
-+            const int ws=pongPresented.eligible(request,format,planes,srcRect,dstRect);
++            const int ws=pongPresented.eligible(request,format,planes,srcRect,dstRect,uint32_t(surfW),uint32_t(surfH));
 +            uint32_t *snap=pongPresented.begin(ws);
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
              const int blitted=PongMode::blit(

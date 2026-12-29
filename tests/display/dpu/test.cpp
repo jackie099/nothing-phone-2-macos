@@ -106,6 +106,8 @@ static unsigned teEdges(uint64_t t) {
  return teCount;
 }
 static void (*moment)();
+static unsigned pllReads;
+static unsigned largeSize,largeRow;         // a picture larger than the panel may be on screen as well (scale.cpp)
 static void setTime(uint64_t t){
  unsigned prev=seen?teEdges(us):(us*fps)/1000000;
  us=t;
@@ -131,7 +133,7 @@ static void setTime(uint64_t t){
     activeAddress=r[P+0x14];activePitch=r[P+0x24];activeWidth=r[P];
     if(activeAddress==Gop || activeAddress==Alias)
        assert(activeWidth==Full && activePitch==4320);
-    else assert(activeWidth==SizeOf && activePitch==FrameRow && r[C]==(ignoreHint?0x27:Enable));
+    else assert(((activeWidth==SizeOf && activePitch==FrameRow) || (largeSize && activeWidth==largeSize && activePitch==largeRow)) && r[C]==(ignoreHint?0x27:Enable));
     r[FlushPort]=0;
  }
  if(cape && automatic && frame!=prev)r[PP]|=0x100;
@@ -153,6 +155,7 @@ int pong_touch_ld32(uintptr_t a,unsigned *v){
  if(a==deny)return 1;
  if(a==abortOnce){abortOnce=0;return 1;}
  assert(a<0x150c8000 && a!=S+0x1120 && a!=S+0x1920);
+ if(a>=0xaf00000 && a<0xaf08000){assert(a==0xaf00010 || a==0xaf00014);pllReads++;} // the display PLL: two words, no others
  *v=unsigned(mockRead(a,r[a]));return 0;
 }
 int pong_touch_ld64(uintptr_t a,uint64_t *v){assert(a==C+0x20);
@@ -275,8 +278,18 @@ static void *pongStage(IOMemoryDescriptor *d,IOMemoryMap *v){
  staged=d;
  return pixels;
 }
-static void native_legacy_fill_pixels(void*,uint64_t,unsigned,unsigned,unsigned,unsigned){}
-namespace PongMode{template<bool> void copyRows(void*,unsigned,void*,unsigned,void*){}}
+static struct {unsigned fills,same,shrunk,blits,w,h,row;uint64_t bytes;} drawn; // which way the CPU made a picture
+static void native_legacy_fill_pixels(void*,uint64_t,unsigned,unsigned,unsigned,unsigned){drawn.fills++;}
+static int native_legacy_blit_scaled(void *,uint64_t to,uint64_t row,uint32_t w,uint32_t h,const void *,uint64_t bytes,uint64_t from,
+ const uint32_t src[4],const uint32_t dst[4],int half,const uint8_t *,uint32_t){
+ assert(to>=row*2412 && row==4320 && w==1080 && h==2412 && !half && !src[0] && !src[1] && !dst[0] && !dst[1] && dst[2]==w && dst[3]==h);
+ assert(from*src[3]<=bytes && from>=src[2]*4);
+ drawn.blits++;drawn.w=src[2];drawn.h=src[3];drawn.row=unsigned(from);drawn.bytes=bytes;return 1;
+}
+namespace PongMode{
+template<bool> void copyRows(void*,unsigned,void*,unsigned,void*){drawn.same++;}
+static void shrink(uint32_t *,const uint8_t *,uint64_t row,unsigned w,unsigned h){drawn.shrunk++;drawn.w=w;drawn.h=h;drawn.row=unsigned(row);}
+}
 namespace PongSnap{
 static unsigned state;
 static int currentWS(){return 59;}
@@ -359,6 +372,7 @@ static void reset(bool cmd=true,unsigned rate=60) {
  xfer=lostPP=oldPP=missPulse=stickyStart=false;
  linkUnsafe=dcsFailed=false;
  device={};stats={};fenceOK=false;r.clear();writes.clear();fps=rate;
+ largeSize=largeRow=0;drawn={};
  timestampRate=0;baseFrame=0;activeAddress=Gop;activeWidth=Full;activePitch=4320;
  midLine=ignoreTbi=frozenTe=ignoreHint=false;
  abortOnce=abortAfterStore=corrupt=inject=statusReads=statusValue=0;flipMask=1;
@@ -366,6 +380,7 @@ static void reset(bool cmd=true,unsigned rate=60) {
  stall=deny=0;usb=1;wc=0x744;stuck=hangBusy=noBusy=false;PongSnap::state=0;
  r[0x137004]=1;r[0xaf09000]=0x80000000;
  for(unsigned x:{0xa4,0xc,0x28,4,0x24})r[0xaf08000+x]=1;
+ r[0xaf080f0]=0x105;r[0xaf00010]=0x4e;r[0xaf00014]=0x2000;mdpHz=~0u;pllReads=0; // 500 MHz: 19.2 * 78.125 / 3
  r[M-0x1000]=0x80010000;r[D+4]=cmd?5:3;
  r[M+Ctl+0x14]=cmd?0xf0020000:0xf0000000;r[M+Ctl+0xfc]=0x10000;r[M+Ctl+0xf4]=2;
  r[M+Intf+0x288]=0x180044;r[M+Intf+0x284]=1;r[M+Intf+0x2b4]=cmd?0x80000001:0;

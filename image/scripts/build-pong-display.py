@@ -233,13 +233,14 @@ class NativeLegacyDisplay;'''),
                 PongDpu::device.stop(bootMapping,PongDpu::Changed);
                 return;
             }
-            const int pid=(!gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height)?
-                pongPresented.eligible(request,format,planes,srcRect,dstRect):0;
+            const int pid=(!gpuBypass && vsyncArmed && PongDpu::shape(surfW,surfH) &&
+                native_legacy_is_full_rect(srcRect,uint32_t(surfW),uint32_t(surfH)))?
+                pongPresented.eligible(request,format,planes,srcRect,dstRect,uint32_t(surfW),uint32_t(surfH)):0;
             PongDpu::stats.width.set(unsigned(surfW));PongDpu::stats.height.set(unsigned(surfH));
             PongDpu::stats.bytes.set(unsigned(memory->getLength()));PongDpu::stats.planes.set(planes);
             PongDpu::stats.tagged.set(pid>0);
             if(PongDpu::device.present(bootMapping,surface,memory,sourceStride,allocation,format,pid,
-                                        PongDpu::fenceOK)) {
+                                        PongDpu::fenceOK,surfW,surfH)) {
                 pongCompleteDpu(request,memory,length);
                 return;
             }
@@ -252,8 +253,9 @@ class NativeLegacyDisplay;'''),
             if(pongStale)pongPresented.invalidate();
             if(PongDpu::device.level)PongDpu::stats.copies.add();
             // Good means that level 4 could have shown it as well.
-            PongDpu::device.copied(ws>0 && !gpuBypass && vsyncArmed && surfW==PongMode::Width && surfH==PongMode::Height &&
-                PongDpu::allowedSurface(sourceStride,memory->getLength(),allocation));'''),
+            PongDpu::device.copied(ws>0 && !gpuBypass && vsyncArmed && PongDpu::shape(surfW,surfH) &&
+                native_legacy_is_full_rect(srcRect,uint32_t(surfW),uint32_t(surfH)) &&
+                PongDpu::allowedSurface(sourceStride,memory->getLength(),allocation,PongDpu::shape(surfW,surfH)));'''),
 ]
 
 

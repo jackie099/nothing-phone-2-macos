@@ -58,7 +58,7 @@ From Linux v6.18 `dpu_8_1_sm8450.h`, `dpu_hw_{sspp,lm,ctl}.c`, `sm8450.dtsi`. Of
 | | DPU 8.1 (ours) | Meaning for layers |
 |---|---|---|
 | Pipes | VIG0-3 at 0x4000 + n*0x2000, DMA0-3 at 0x24000 + n*0x2000 | no DMA4/5 as on 9.0. 1080 pixels fit one mixer, so no left/right split as on sheng |
-| Scaling, YUV | only VIG (QSEED3 3.1, CSC) | video needs a second VIG, the pointer fits an unscaled DMA |
+| Scaling, YUV | only VIG (QSEED3 3.1, CSC) | video needs a second VIG, the pointer fits an unscaled DMA. For the desktop itself: `scaling.md` |
 | Mixer | LM0 at 0x44000, 11 stages at 0x20 + n*0x18, line up to 5120 | enough. **We never read which mixer and stage the firmware uses;** LM0 is the likely one, and we do not map it |
 | Layer bits | CTL_LAYER 0x00, EXT 0x40, EXT2 0x70, EXT3 0xa0; no EXT4 | DMA0: bits 18-20, and bit 16 in EXT |
 | Fetch active | CTL 0xfc: VIG n = bit 16+n, DMA n = bit n | `survey()` accepts exactly one VIG bit |

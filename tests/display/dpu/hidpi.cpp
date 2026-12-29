@@ -61,7 +61,7 @@ static uint32_t crc(uint32_t c,uint32_t v){
 }
 static unsigned channel(uint32_t v,unsigned c){return (v>>(8*c))&255;}
 
-static void raster(){
+static void rasters(){
     using namespace PongMode;
     assert(zoom()==ZOOM && asked==1 && Width==W && Height==H && scale()==2/ZOOM && W/scale()==540 && H/scale()==1206);
     assert(zoom()==ZOOM && asked==1); // once per boot
@@ -189,14 +189,16 @@ static void snapshots(){
 }
 static void budget(){
     using namespace PongDpu;
-    const uint64_t span=(uint64_t(Pitch)*surfaceRows()+Page-1)&~uint64_t(Page-1),length=(span+CpuPage-1)&~uint64_t(CpuPage-1);
-    const uint64_t worst=(uint64_t(ZOOM==1?5120:3072)*surfaceRows()+Page-1)/Page;
-    static_assert(Bytes==229376 && SlotBytes==12u<<20 && SlotTables==6 && Scratch==52 && Window+Slots*SlotBytes==0x16000000);
-    assert(surfaceRows()==H && worst+4<=SlotTables*Entries && length<=SlotBytes-4*Page);
+    const uint64_t span=(uint64_t(Pitch)*high(raster())+Page-1)&~uint64_t(Page-1),length=(span+CpuPage-1)&~uint64_t(CpuPage-1);
+    const uint64_t worst=(uint64_t(ZOOM==1?5120:3072)*high(raster())+Page-1)/Page;
+    static_assert(Bytes==425984 && SlotBytes==24u<<20 && SlotTables==12 && Scratch==100 && Window+Slots*SlotBytes==0x1c000000);
+    static_assert(PlainBytes==12u<<20 && sizeOf(1080,2412)==Full && sizeOf(540,1206)==Half);
+    assert(raster()==sizeOf(W,H) && worst+4<=PlainBytes/Page && length<=PlainBytes-4*Page && room(raster())==PlainBytes-4*Page);
     assert(allowedSurface(Pitch,length,length) && allowedSurface(W*4,length,length));
     assert(!allowedSurface(W*4-4,length,length) && !allowedSurface(Pitch+2,length,length) && !allowedSurface(Pitch,length,Pitch*H-1));
-    assert(!allowedSurface((ZOOM==1?5120:3072)+4,SlotBytes-4*Page,SlotBytes-4*Page));
-    assert(allowedSurface(ZOOM==1?4320:2160,SlotBytes-4*Page,SlotBytes-4*Page));
+    assert(!allowedSurface((ZOOM==1?5120:3072)+4,PlainBytes-4*Page,PlainBytes-4*Page));
+    assert(allowedSurface(ZOOM==1?4320:2160,PlainBytes-4*Page,PlainBytes-4*Page));
+    assert(!allowedSurface(ZOOM==1?4320:2160,PlainBytes-3*Page,PlainBytes-4*Page)); // a larger slot is no reason to take more
     // the other raster's frames never pass
     assert(!allowedSurface(ZOOM==1?2304:4352,ZOOM==1?2785280:10502144,ZOOM==1?2785280:10502144));
     alignas(16384) static uint64_t arena[Bytes/8];
@@ -208,12 +210,12 @@ static void budget(){
         return arena[at/8+((iova>>12)&511)];
     };
     for(unsigned k=0;k<Slots;k++){
-        for(unsigned i=0;i<span/Page;i++)t.slot(k)[i]=(0x900000000+k*0x1000000ull+i*Page)|ScanPte;
+        for(unsigned i=0;i<span/Page;i++)t.slot(k)[i]=(0x900000000+k*0x2000000ull+i*Page)|ScanPte;
         t.guard(k,unsigned(span/Page));
     }
     for(unsigned k=0;k<Slots;k++)for(uint64_t off=0;off<SlotBytes;off+=Page){
         const uint64_t e=leaf(address(k)+off);
-        if(off<span)assert(e==((0x900000000+k*0x1000000ull+off)|ScanPte));
+        if(off<span)assert(e==((0x900000000+k*0x2000000ull+off)|ScanPte));
         else if(off<span+4*Page)assert(e==(t.pa(Scratch+(off-span)/Page)|Pte));
         else assert(!e);
     }
@@ -224,7 +226,43 @@ static void budget(){
            (unsigned long long)(span/Page),(unsigned long long)span,(unsigned long long)(length/CpuPage),3*length/1048576.,Slots,Slots*length/1048576.,
            unsigned(span/Page),SlotTables*Entries,(unsigned long long)worst+4,Bytes);
 }
+// A larger desktop: the picture of a snapshot, against the same filter in floating point, and who may be shown.
+static void larger(){
+    static const unsigned sizes[][3]={{1280,2858,5120},{1344,3002,5376},{1600,3574,6400}};
+    for(const auto &[w,h,row]:sizes){
+        std::vector<uint32_t> src(row/4*h,0xcccccccc),out(1080*2412+2,0xfeedface);
+        for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++)src[y*row/4+x]=seedOf(x,y);
+        // the last pixels of the source are the last bytes that may be read
+        std::vector<uint32_t> tight(src.begin(),src.begin()+row/4*(h-1)+w);
+        PongMode::shrink(out.data()+1,reinterpret_cast<const uint8_t *>(tight.data()),row,w,h);
+        assert(out.front()==0xfeedface && out.back()==0xfeedface);
+        for(unsigned y=0;y<2412;y+=(y<8 || y>2400?1:7))for(unsigned x=0;x<1080;x++){
+            const double fx=x*double(w)/1080,fy=y*double(h)/2412;const unsigned sx=unsigned(fx),sy=unsigned(fy),nx=sx+1<w?sx+1:sx,ny=sy+1<h?sy+1:sy;
+            for(unsigned c=0;c<4;c++){
+                const double top=channel(seedOf(sx,sy),c)*(1-(fx-sx))+channel(seedOf(nx,sy),c)*(fx-sx);
+                const double low=channel(seedOf(sx,ny),c)*(1-(fx-sx))+channel(seedOf(nx,ny),c)*(fx-sx);
+                const double want=top*(1-(fy-sy))+low*(fy-sy),got=channel(out[1+y*1080+x],c);
+                if(fx-sx>1/200. && fx-sx<1-1/200. && fy-sy>1/200. && fy-sy<1-1/200.)assert(got>want-5 && got<want+3);
+            }
+        }
+        const uint32_t whole[4]={0,0,w,h},panelRect[4]={0,0,W,H},part[4]={0,0,1080,2412};
+        assert(front.eligible(nullptr,0x42475241,0,whole,panelRect,w,h)==(ZOOM==1?59:0));
+        assert(!front.eligible(nullptr,0x42475241,0,whole,panelRect) && !front.eligible(nullptr,0x42475241,0,whole,part,w-1,h));
+        assert(!front.eligible(nullptr,0x42475241,1,whole,panelRect,w,h) && !front.eligible(nullptr,0x52476841,0,whole,panelRect,w,h));
+        // the copy of such a picture, and the read back of it for a snapshot
+        if(ZOOM!=1)continue;
+        assert(PongMode::blit(panel(),GopBytes,4320,src.data(),src.size()*4,row,whole,panelRect,false,nullptr,0xff000000));
+        assert(front.eligible(nullptr,0x42475241,0,whole,panelRect,w,h)==59);
+        PongSnap::state=PongSnap::Armed;assert(!front.begin(59) && PongSnap::state==PongSnap::Armed);PongSnap::state=PongSnap::Free;
+        front.finish(59,4320,nullptr,true);assert(front.pid==59);
+        PongSnap::attach(&display,&loop,serve);
+        decode(take(PongSnap::Whole),1,"gop");
+        PongSnap::detach(&display);
+        assert(front.eligible(nullptr,0x42475241,0,panelRect,panelRect)==59 && !front.shrunk);
+    }
+    puts("PASS larger desktops: bilinear snapshot within its bounds, whole surfaces only, copied ones can be read back");
+}
 int main(){
     argument=ZOOM==PongMode::DefaultZoom?-1:ZOOM; // the default needs no argument
-    raster();copies();snapshots();budget();
+    rasters();copies();snapshots();budget();larger();
 }

@@ -44,6 +44,18 @@ static int sysctl_pong_dpu_auto SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_dpu_auto, "I", "1 climb to zero-copy by itself and retry, 0 stay at the present level");
+extern int pong_dpu_scale(int);
+static int sysctl_pong_dpu_scale SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = pong_dpu_scale(-1);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    return value < 0 ? EINVAL : pong_dpu_scale(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_scale, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_dpu_scale, "I", "Larger desktops: 1 the display controller shrinks them, 0 the CPU does");
 extern int pong_ltpo_mode(void);
 extern int pong_ltpo_request(int);
 static int sysctl_pong_ltpo SYSCTL_HANDLER_ARGS
@@ -101,3 +113,17 @@ static int sysctl_pong_ubwc_stats SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_ubwc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_ubwc_stats, "A", "Pong compressed front buffer counters");
+
+extern int pong_dpu_scale_format(char *, size_t);
+static int sysctl_pong_dpu_scale_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char line[320];
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(line));
+    int n = pong_dpu_scale_format(line,sizeof(line));
+    if (n < 0 || (size_t)n >= sizeof(line)) return EOVERFLOW;
+    return SYSCTL_OUT(req, line, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_dpu_scale_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_dpu_scale_stats, "A", "Pong scaled picture counters");
