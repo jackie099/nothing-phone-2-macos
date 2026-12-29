@@ -12,6 +12,7 @@
 #include <pexpert/pexpert.h>
 #include <vm/vm_kern.h>
 #include "PmosGate.h"
+#include "PongTurn.h"
 namespace {
 #include "RootTransportLayout.h"
 #include "RootDiagnostics.h"
@@ -24,9 +25,9 @@ struct UfsHost {
   IOBufferMemoryDescriptor *dma = nullptr;
   uint8_t *virt = nullptr;
   uint64_t phys = 0, blocks = 0;
-  IOLock *lock = nullptr;
+  PongTurn turn;        // everything below, the controller and the DMA pages belong to its holder
   bool ready = false, poisoned = false;
-  uint64_t writeLba = 0; // one synchronous WRITE(10) under the host lock
+  uint64_t writeLba = 0; // one synchronous WRITE(10) in one turn
 };
 static UfsHost gHost;
 static uint32_t read32(uintptr_t base, unsigned offset) {
@@ -165,8 +166,7 @@ static bool hostBringUp(unsigned stage) {
   gRootDiagnostic.stage = "DMA allocation";
   gHost.dma = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
     IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous) | IOOptionBits(kIOMemoryMapperNone), kDmaBytes, 4096);
-  gHost.lock = IOLockAlloc();
-  if (!gHost.dma || !gHost.lock) return transportFailure("DMA allocation");
+  if (!gHost.dma || !gHost.turn.make()) return transportFailure("DMA allocation");
   gHost.virt = static_cast<uint8_t *>(gHost.dma->getBytesNoCopy());
   IOByteCount contiguous = 0;
   gHost.phys = gHost.dma->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);

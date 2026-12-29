@@ -82,7 +82,7 @@ static __attribute__((noinline)) void validateWrites(const ReadExtent &e) {
       read32(gHost.hc,0x58) || (read32(gHost.hc,0x20)&kUfsFatalStatus))
     denyPacket("write doorbell",base);
 }
-// The caller holds gHost.lock and has put the data into the write payload, on an idle host.
+// The caller has gHost.turn and has put the data into the write payload, on an idle host.
 static __attribute__((noinline)) IOReturn writeBatch(uint64_t lba,unsigned blocks,unsigned limit) {
   const uint64_t start=mach_absolute_time();
   if (!pmos::writeExtent(0,lba,blocks) || !limit || limit>kWriteSlots || limit>(gRootDiagnostic.cap&31)+1 ||
@@ -148,11 +148,11 @@ extern "C" unsigned pong_ufs_write(void) {
 }
 
 // One run of whole sectors, `rel` counted from the start of Data, taken from byte `at` of the request's buffer. The caller holds
-// NativeRamBlock::gate for the whole request, so no other Data read or write can get between its runs.
-extern "C" bool pong_data_extent(IOMemoryDescriptor *buf,uint64_t at,uint64_t rel,unsigned blocks,unsigned slots) {
-  if (!buf || !gHost.lock || blocks>pmos::maxBlocks || !pmos::inside(rel,blocks,0,pmos::dataBlocks)) return false;
+// NativeRamBlock::gate for the whole request, so no other Data write can get between its runs; a read may.
+extern "C" bool pong_data_extent(IOMemoryDescriptor *buf,uint64_t at,uint64_t rel,unsigned blocks,unsigned slots,unsigned urgency) {
+  if (!buf || !gHost.turn.lock || blocks>pmos::maxBlocks || !pmos::inside(rel,blocks,0,pmos::dataBlocks)) return false;
   const uint64_t lba=pmos::dataFirst+rel, bytes=uint64_t(blocks)*pmos::sector;
-  IOLockLock(gHost.lock);
+  gHost.turn.take(urgency);
   // The payload may be touched only on a healthy, idle host: after a timeout the controller can still fetch from it, and other bytes
   // there would go to the old sectors.
   bool ok=pongDataSelected && pongDataArmed && pongDataHealthy() && native_owner_root_accepted==1 && pmos::optedIn(PE_boot_args()) &&
@@ -163,7 +163,7 @@ extern "C" bool pong_data_extent(IOMemoryDescriptor *buf,uint64_t at,uint64_t re
     ++ioTime.errors;
     IOLog("PONG_UFS write failed lba=%llu blocks=%u slots=%u\n",(unsigned long long)lba,blocks,slots);
   }
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   return ok;
 }
 
@@ -172,7 +172,7 @@ extern "C" bool pong_data_extent(IOMemoryDescriptor *buf,uint64_t at,uint64_t re
 extern "C" int pong_ufs_write_select(unsigned next) {
   if (next>kWriteSlots) return EINVAL;
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
-  IOLockLock(gHost.lock);
+  gHost.turn.take();
   int rc=0;
   if (next) {
     if (!pongDataHealthy() || !pongDataArmed || native_owner_root_accepted!=1 || survey.valid!=255 ||
@@ -180,6 +180,6 @@ extern "C" int pong_ufs_write_select(unsigned next) {
     else if (next>pong_ufs_depth()) rc=EINVAL;
   }
   if (!rc) __atomic_store_n(&writeSlots,next,__ATOMIC_RELEASE);
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   return rc;
 }

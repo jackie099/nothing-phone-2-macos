@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Included after PongDataIO. Disk gate -> host lock. No control or root
-// path may request the disk gate with the host lock held.
+// Included after PongDataIO. Order: the turn for a write to Data, disk gate, the turn at the flash (gHost.turn). No control or root
+// path may request the disk gate in its turn.
 extern "C" unsigned pong_ufs_depth(void) {
   return __atomic_load_n(&readDepth,__ATOMIC_ACQUIRE);
 }
@@ -9,34 +9,33 @@ extern "C" bool pong_memvote_disk(void);
 extern "C" void pong_memvote_ufs_done(void);
 namespace {
 static uint64_t finalCopyTicks;
-static void lockForRead() {
+// Less urgent work takes a turn for each 256 KiB, so that an important read never waits for a whole MiB of it.
+static unsigned readTurn(unsigned urgency) { return urgency==PongTurn::Urgent ? kDataMax : kDataMax/4; }
+static void turnForRead(unsigned urgency) {
   uint64_t t=mach_absolute_time();
-  IOLockLock(gHost.lock);
+  gHost.turn.take(urgency);
   ioTime.locks+=mach_absolute_time()-t;
 }
 
 // Called with the private window snapshot reserved. The DMA copy here is
 // necessary: verified-table misses can issue nested transfers during verify.
-static IOReturn windowRead(uint64_t lba,uint32_t blocks,void *out) {
+static IOReturn windowRead(uint64_t lba,uint32_t blocks,void *out,unsigned urgency) {
   if (!out || !pmos::readRange(0,lba,blocks)) return kIOReturnBadArgument;
   pong_memvote_disk(); // fast DRAM, see PongFastMemory in PongDisk.h. Before the memory service runs this only counts. It may wait: no lock held
-  lockForRead();
-  const unsigned depth=pong_ufs_depth();
   IOReturn status=kIOReturnSuccess;
-  for (unsigned at=0; at<blocks;) {
-    unsigned n=blocks-at;
-    if (!depth && n>kLegacyMax/4096) n=kLegacyMax/4096;
+  for (unsigned at=0; at<blocks && status==kIOReturnSuccess;) {
+    turnForRead(urgency);
+    const unsigned depth=pong_ufs_depth(), most=(depth ? readTurn(urgency) : kLegacyMax)/4096;
+    const unsigned n=blocks-at<most ? blocks-at : most;
     status=depth ? readBatch(lba+at,n,depth) : hostRead4kLocked(0,lba+at,n);
-    if (status!=kIOReturnSuccess) {
-      if (!depth) ++ioTime.errors;
-      break;
-    }
-    uint64_t t=mach_absolute_time();
-    memcpy(static_cast<uint8_t *>(out)+at*4096,gHost.virt+(depth?kPayload:kDataOffset),n*4096);
-    ioTime.copy+=mach_absolute_time()-t;
-    at+=n;
+    if (status==kIOReturnSuccess) {
+      uint64_t t=mach_absolute_time();
+      memcpy(static_cast<uint8_t *>(out)+at*4096,gHost.virt+(depth?kPayload:kDataOffset),n*4096);
+      ioTime.copy+=mach_absolute_time()-t;
+      at+=n;
+    } else if (!depth) ++ioTime.errors;
+    gHost.turn.give();
   }
-  IOLockUnlock(gHost.lock);
   pong_memvote_ufs_done();
   return status;
 }
@@ -51,20 +50,20 @@ extern "C" void pong_ufs_copy_time(uint64_t ticks) {
   __atomic_fetch_add(&finalCopyTicks,ticks,__ATOMIC_RELAXED);
 }
 
-// The caller holds NativeRamBlock::gate and the I/O descriptor is prepared.
+// The I/O descriptor is prepared. Several may read at once, also beside a write: what they share belongs to gHost.turn.
 // No direct DMA to client pages. Mode 0 keeps the sector-at-a-time baseline.
 // A concurrent downshift can only reduce the size on the next chunk.
-extern "C" uint64_t pong_data_read(IOMemoryDescriptor *buf,uint64_t pos,uint64_t len) {
+extern "C" uint64_t pong_data_read(IOMemoryDescriptor *buf,uint64_t pos,uint64_t len,unsigned urgency) {
   if (!buf || buf->getDirection()!=kIODirectionIn || buf->getLength()<len ||
-      !gHost.lock || !pmos::inside(pos,len,0,pmos::dataBytes)) return 0;
+      !gHost.turn.lock || !pmos::inside(pos,len,0,pmos::dataBytes)) return 0;
   uint64_t done=0;
   while (done<len) {
     const uint64_t at=pos+done;
     const unsigned skip=at%pmos::sector;
     const uint64_t lba=pmos::dataFirst+at/pmos::sector;
-    lockForRead();
+    turnForRead(urgency);
     const unsigned depth=pong_ufs_depth();
-    const unsigned limit=depth?kDataMax:pmos::sector;
+    const unsigned limit=depth?readTurn(urgency):pmos::sector;
     unsigned take=limit-skip;
     if (take>len-done) take=unsigned(len-done);
     const unsigned blocks=(skip+take+pmos::sector-1)/pmos::sector;
@@ -79,7 +78,7 @@ extern "C" uint64_t pong_data_read(IOMemoryDescriptor *buf,uint64_t pos,uint64_t
       __atomic_fetch_add(&finalCopyTicks,mach_absolute_time()-t,__ATOMIC_RELAXED);
     }
     if (!ok) { pongDataFailed=true; ++ioTime.errors; }
-    IOLockUnlock(gHost.lock);
+    gHost.turn.give();
     if (!ok) break;
     done+=take;
   }
@@ -87,7 +86,7 @@ extern "C" uint64_t pong_data_read(IOMemoryDescriptor *buf,uint64_t pos,uint64_t
 }
 
 namespace {
-// Both callers hold gHost.lock. Keep the intermediate boot rows private
+// Both callers have gHost.turn. Keep the intermediate boot rows private
 // until all comparisons succeed, including for lock-free depth readers.
 static __attribute__((noinline)) int checkDepthLocked(unsigned old,unsigned next) {
   int rc=0;
@@ -166,10 +165,10 @@ static void applyBootDepthLocked() {
 extern "C" int pong_ufs_select(unsigned next) {
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
   pong_memvote_disk();
-  IOLockLock(gHost.lock);
+  gHost.turn.take();
   const int rc=checkDepthLocked(pong_ufs_depth(),next);
   if (!rc) __atomic_store_n(&readDepth,next,__ATOMIC_RELEASE);
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   pong_memvote_ufs_done();
   return rc;
 }
@@ -177,14 +176,14 @@ extern "C" int pong_ufs_select(unsigned next) {
 extern "C" int pong_ufs_format(char *out,size_t len) {
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE))
     return snprintf(out,len,"ready=0");
-  IOLockLock(gHost.lock);
+  gHost.turn.take();
   UfsTiming t=ioTime;
   const UfsWriteTiming w=writeTime;
   const unsigned depth=pong_ufs_depth(), ready=pongDataHealthy(), armed=pongDataArmed;
   const unsigned is=read32(gHost.hc,0x20);
   const unsigned gfsr=read32(gHost.smmu,0x48);
   const unsigned fsr=read32(gHost.cb,0x58)&kSmmuFsrFault;
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   const uint32_t *v=survey.mib;
   const unsigned n=survey.samples;
   return snprintf(out,len,

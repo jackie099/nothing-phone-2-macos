@@ -1,5 +1,5 @@
 // Included by NativeUfs.cpp after PongTransport.inc. Only the selected Data
-// object calls this interface. Host state and bounce pages use gHost.lock.
+// object calls this interface. Host state and bounce pages belong to gHost.turn.
 #include "PmosData.h"
 extern "C" volatile int native_owner_root_accepted;
 
@@ -12,8 +12,8 @@ static bool pongDataHealthy() {
 }
 }
 extern "C" bool pong_data_probe(uint8_t *scratch) {
-    if (!gHost.lock || !scratch) return false;
-    IOLockLock(gHost.lock);
+    if (!gHost.turn.lock || !scratch) return false;
+    gHost.turn.take();
     const bool ok=!pongDataChecked && pongDataHealthy() &&
         pmos::provisioned(PE_boot_args(),scratch,[](uint64_t lba,uint8_t *page) {
             if (hostRead4kLocked(0,lba,1)!=kIOReturnSuccess) return false;
@@ -24,13 +24,13 @@ extern "C" bool pong_data_probe(uint8_t *scratch) {
     pongDataArmed=false;
     pongDataSelected=ok;
     gHost.writeLba=0;
-    IOLockUnlock(gHost.lock);
+    gHost.turn.give();
     return ok;
 }
 // Called only after IOMedia selection and the signed root acceptance checkpoint.
 extern "C" bool pong_data_arm() {
-    if (!gHost.lock) return false;
-    IOLockLock(gHost.lock);
+    if (!gHost.turn.lock) return false;
+    gHost.turn.take();
     const bool ok=pongDataSelected && pongDataHealthy() && native_owner_root_accepted==1 &&
                   pmos::optedIn(PE_boot_args());
     pongDataArmed=ok;
@@ -39,14 +39,14 @@ extern "C" bool pong_data_arm() {
         bootDepthTried=true;
         applyBootDepthLocked();
     }
-    IOLockUnlock(gHost.lock);
+    gHost.turn.give();
     return ok;
 }
 extern "C" bool pong_data_sector(bool write,uint64_t rel,uint8_t *page) {
-    if (!page || !gHost.lock || rel>=pmos::dataBlocks) return false;
+    if (!page || !gHost.turn.lock || rel>=pmos::dataBlocks) return false;
     const uint64_t lba=pmos::dataFirst+rel;
     const uint64_t t=mach_absolute_time();
-    IOLockLock(gHost.lock);
+    gHost.turn.take(); // urgent for everybody: 4 KiB, with the disk gate held
     if (!write) ioTime.locks+=mach_absolute_time()-t;
     bool ok=false;
     if (pongDataSelected && pongDataHealthy()) {
@@ -72,6 +72,6 @@ extern "C" bool pong_data_sector(bool write,uint64_t rel,uint8_t *page) {
         }
     }
     if (!ok) { pongDataFailed=true; ++ioTime.errors; }
-    IOLockUnlock(gHost.lock);
+    gHost.turn.give();
     return ok;
 }

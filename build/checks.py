@@ -198,5 +198,5 @@ def boot(text, before, now):
 
 def dev5(text):
     """check-dev5.py holds the storage sources and their staged copies against storage-pmos.sha256, 29 files so far: PongWriteIO.inc is the 30th,
-    PmosQuery.h and PongQuery.inc are the 31st and 32nd."""
-    return swap(text, ("assert len(rows)==(29 if n=='pmos' else 21)", "assert len(rows)==(32 if n=='pmos' else 21)"))
+    PmosQuery.h, PongQuery.inc and PongTurn.h are the 31st to 33rd."""
+    return swap(text, ("assert len(rows)==(29 if n=='pmos' else 21)", "assert len(rows)==(33 if n=='pmos' else 21)"))

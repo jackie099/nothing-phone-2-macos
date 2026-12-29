@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Startup is exclusive. Runtime updates and snapshots use the host lock.
+// Startup is exclusive. Runtime updates and snapshots belong to gHost.turn.
 // The read-only clock sample is taken before transfer-list takeover.
 struct UfsTiming {
   uint64_t reads, bytes, writes, batches, polls, wait, cache, copy, setup, locks;

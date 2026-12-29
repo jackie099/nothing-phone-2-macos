@@ -16,7 +16,16 @@
    RamSparseDisk sparse = {};
    // A disk above 2 GiB keeps only the nonzero pages of its seed (SeedDisk.h), in memory proportional to the content, and is served by the
    // direct (store-backed) path alone: it needs the persistent store open read-write, or its requests fail.
-@@ -245,6 +247,10 @@
+@@ -98,6 +100,8 @@
+   IORWLock *flushRw = nullptr;
+   struct PageRange { uint64_t first, last; bool used; } ranges[kRanges] = {};
+   uint32_t inflight = 0;   // direct requests running without the gate (gate held to change it)
++  uint32_t pongRequests = 0;   // requests for the Data partition, from before they look at online
++  IOReturn pongReadWrite(IOMemoryDescriptor *, uint64_t, uint64_t, unsigned, IOStorageCompletion *);
+   bool storeAttached = false;
+   // Direct mode (the store is open read-write): changed pages live in the store window only, never in RAM; reads of them go to the
+   // window. A failed store write stops all further writes (a page the system was told is written must be on the medium).
+@@ -245,6 +249,10 @@
      IOLockLock(gate);
      if (storeAttached) { IOLockUnlock(gate); return; }
      storeAttached = true;
@@ -27,7 +36,7 @@
      unsigned mode = &native_ufs_store_mode ? native_ufs_store_mode() : 0;
      if (mode && (sparse.pages || isBig) && &native_ufs_store_open && &native_ufs_store_read && &native_ufs_store_write &&
          &native_ufs_store_sync && &native_ufs_store_gpt_check) {
-@@ -340,6 +346,12 @@
+@@ -340,6 +348,12 @@
      IOLockUnlock(gate);
    }
  
@@ -40,7 +49,7 @@
    bool available() const { return online && (memory || sparse.pages || isBig) && capacity; }
    bool seedInfo(uint64_t *base,uint64_t *bytes,uint8_t hash[32]) {
      if(!gate || !base || !bytes || !hash)return false;
-@@ -354,9 +366,9 @@
+@@ -354,9 +368,9 @@
    IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
    UInt32 doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
    char *getVendorString() override { return const_cast<char *>("Native"); }
@@ -52,20 +61,16 @@
    IOReturn reportBlockSize(UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
    IOReturn reportEjectability(bool *value) override { *value = false; return kIOReturnSuccess; }
    IOReturn reportMaxValidBlock(UInt64 *value) override { *value = capacity - 1; return kIOReturnSuccess; }
-@@ -366,6 +378,12 @@
+@@ -366,6 +380,8 @@
    IOReturn reportRemovability(bool *value) override { *value = false; return kIOReturnSuccess; }
    IOReturn reportWriteProtection(bool *value) override { *value = false; return kIOReturnSuccess; }
    IOReturn doSynchronizeCache() override {
-+    if (pong.scratch && gate) {
-+      IOLockLock(gate);
-+      bool ok=online && !pong.failed;
-+      IOLockUnlock(gate);
-+      return ok ? kIOReturnSuccess : kIOReturnIOError;
-+    }
++    // Each write was on the flash before it completed, so there is nothing to wait for.
++    if (pong.scratch) return __atomic_load_n(&online, __ATOMIC_SEQ_CST) && !pong.stopped() ? kIOReturnSuccess : kIOReturnIOError;
      if (!online) return kIOReturnNotReady;
      // Write through: every changed page is on the medium, with its bitmap bit, before its write completed (PersistOverlay.h).
      if (!writeBack) return kIOReturnSuccess;
-@@ -420,9 +438,14 @@
+@@ -420,9 +436,14 @@
      }
    }
    capacity = logical / 512;
@@ -81,7 +86,7 @@
      seedIdentity(big,context,[](SHA256_CTX &c){SHA256_Init(&c);},[](SHA256_CTX &c,const void *p,size_t n){SHA256_Update(&c,p,n);},
                   [](SHA256_CTX &c,uint8_t *out){SHA256_Final(out,&c);},seedHash);
      memory=nullptr;
-@@ -444,7 +467,13 @@
+@@ -444,7 +465,13 @@
      native_ram_block_seed_released = static_cast<uint32_t>(bytes >> 12);
    }
    memcpy(native_ram_block_seed_sha256,seedHash,32);
@@ -96,19 +101,62 @@
    native_ram_block_sparse=(sparse.pages||isBig)?1:0;
    native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
    // The medium is memory or, with the persistent store, flash: neither seeks. IOMediaBSDClient answers DKIOCISSOLIDSTATE from this
-@@ -534,7 +563,10 @@
-     }
-     IOLockUnlock(gate);return kIOReturnNotReady;
+@@ -468,20 +495,44 @@
+   for (const auto &limit : kLimits) {
+     if (OSNumber *number = OSNumber::withNumber(limit.value, 64)) { setProperty(limit.key, number); number->release(); }
    }
--  if(sparse.pages||isBig){
-+  if(pong.scratch){
-+    actual=pong.io(buffer,block*512,bytes);
-+    __atomic_fetch_add(buffer->getDirection()==kIODirectionOut ? &native_ram_block_writes : &native_ram_block_reads,1,__ATOMIC_RELAXED);
-+  }else if(sparse.pages||isBig){
-     struct Operations {
-       IOMemoryDescriptor *buffer;
-       uint8_t *allocate(){return static_cast<uint8_t *>(IOMallocZero(4096));}
-@@ -654,6 +686,7 @@
++  pong_storage_priorities(this);
+   online = true;
+   native_ram_block_ready = 1;
+   registerService();
+   return true;
++}
++
++// The Data partition (PongDisk.h). The kernel gives each request the priority of the program that waits for it.
++IOReturn NativeRamBlock::pongReadWrite(IOMemoryDescriptor *buffer, uint64_t at, uint64_t bytes, unsigned priority, IOStorageCompletion *completion)
++{
++  __atomic_fetch_add(&pongRequests, 1, __ATOMIC_SEQ_CST);
++  if (!__atomic_load_n(&online, __ATOMIC_SEQ_CST)) { __atomic_fetch_sub(&pongRequests, 1, __ATOMIC_SEQ_CST); return kIOReturnNotReady; }
++  const bool out = buffer->getDirection() == kIODirectionOut;
++  const uint64_t entered = mach_absolute_time();
++  uint64_t gated = entered;
++  const uint64_t actual = pong.request(gate, buffer, at, bytes, priority, &gated), spent = mach_absolute_time() - entered;
++  __atomic_fetch_add(out ? &native_ram_block_writes : &native_ram_block_reads, 1, __ATOMIC_RELAXED);
++  __atomic_fetch_add(out ? &native_data_io_writes : &native_data_io_reads, 1, __ATOMIC_RELAXED);
++  __atomic_fetch_add(out ? &native_data_io_write_bytes : &native_data_io_read_bytes, bytes, __ATOMIC_RELAXED);
++  __atomic_fetch_add(out ? &native_data_io_write_ticks : &native_data_io_read_ticks, spent, __ATOMIC_RELAXED);
++  __atomic_fetch_add(&native_data_io_gate_ticks, gated - entered, __ATOMIC_RELAXED);
++  for (uint64_t seen = __atomic_load_n(&native_data_io_max_ticks, __ATOMIC_RELAXED); spent > seen &&
++       !__atomic_compare_exchange_n(&native_data_io_max_ticks, &seen, spent, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED);) {}
++  if (actual != bytes) __atomic_fetch_add(&native_ram_block_failures, 1, __ATOMIC_RELAXED);
++  __atomic_fetch_sub(&pongRequests, 1, __ATOMIC_SEQ_CST);
++  completion->action(completion->target, completion->parameter, actual == bytes ? kIOReturnSuccess : kIOReturnIOError, actual);
++  return kIOReturnSuccess;
+ }
+ 
+ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 count,
+-    IOStorageAttributes *, IOStorageCompletion *completion)
++    IOStorageAttributes *attributes, IOStorageCompletion *completion)
+ {
+   if (!buffer || !completion || !completion->action || !count || block >= capacity ||
+       count > capacity - block || buffer->getLength() < count * 512 ||
+       (buffer->getDirection() != kIODirectionIn && buffer->getDirection() != kIODirectionOut)) return kIOReturnBadArgument;
+   if (!gate) return kIOReturnNotReady;
+   const uint64_t bytes = count * 512;
++  if (pong.scratch) return pongReadWrite(buffer, block * 512, bytes, attributes ? attributes->priority : 0, completion);
+   const uint64_t entered = mach_absolute_time();
+   IOLockLock(gate);
+   const uint64_t gated = mach_absolute_time();
+@@ -647,6 +698,8 @@
+     online = false;
+     while (inflight) IOLockSleep(gate, &inflight, THREAD_UNINT);
+     IOLockUnlock(gate);
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    while (__atomic_load_n(&pongRequests, __ATOMIC_SEQ_CST)) IOSleep(1);
+     if (bitLock && flushMutex && flushRw) flushStore(false);
+   }
+   IOBlockStorageDevice::stop(provider);
+@@ -654,6 +707,7 @@
  
  void NativeRamBlock::free()
  {
@@ -116,7 +164,7 @@
    if (flushCall) { thread_call_cancel_wait(flushCall); thread_call_free(flushCall); flushCall = nullptr; }
    if (dirtyBits) { IOFree(dirtyBits, dirtyBytes); dirtyBits = nullptr; dirtyBytes = 0; overlay.dirty = nullptr; }
    if (overlayBits) { IOFree(overlayBits, persist::bitmapBlocks(sparse.bytes / 4096) * persist::kBlock); overlayBits = nullptr; }
-@@ -700,6 +733,7 @@
+@@ -700,6 +754,7 @@
    if (!iterator) return 0;
    bool selected = false;
    unsigned matches = 0;
@@ -124,7 +172,7 @@
    dev_t candidate = NODEV;
    char candidatePath[64] = {};
    uint64_t base=0,bytes=0;uint8_t hash[32]={};
-@@ -720,6 +754,8 @@
+@@ -720,6 +775,8 @@
        if (!ram) continue;
        ram->attachStore();
        if (!ram->seedInfo(&base,&bytes,hash)) continue;
@@ -133,7 +181,7 @@
        candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
        snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());
        selected = true;
-@@ -727,7 +763,10 @@
+@@ -727,7 +784,10 @@
      }
    }
    iterator->release();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included after PerfIO.inc. The chip's WriteBooster: read its state, and switch it on or off, both only when a root sysctl asks.
 // Same rules as Linux (ufshcd.c: ufshcd_wb_probe, ufshcd_configure_wb, ufshcd_wb_force_disable) for a chip on Qualcomm's controller.
-// One query at a time, in slot 0 on an idle host under gHost.lock, so never beside a read or write. Nothing is sent twice.
+// One query at a time, in slot 0 on an idle host in gHost.turn, so never beside a read or write. Nothing is sent twice.
 #include "PmosQuery.h"
 namespace {
 // A command table of its own in the unused rest of the page of the first one. Tag 1 in slot 0, like the queries of the start.
@@ -10,7 +10,7 @@ static_assert(!(kQueryTable&127) && kUcdOffset+kPrdtOffset+16<=kQueryTable && kQ
 // Linux waits 1.5 s and asks up to three times. We cannot ask again, because a late answer would meet the next command, so we wait as long
 // as all three.
 constexpr unsigned kQueryUs=4500000;
-static bool flagSwitching; // only inside pong_ufs_wb_set, under gHost.lock
+static bool flagSwitching; // only inside pong_ufs_wb_set, in gHost.turn
 
 static void buildQuery(pmos::Query q) {
   uint8_t *u=gHost.virt+kQueryTable;
@@ -55,7 +55,7 @@ static __attribute__((noinline)) void validateQuery(pmos::Query q) {
 enum : unsigned { kQueryGood=0, kQueryOdd=0x100, kQueryNotAsked=0x200 };
 struct QueryAnswer { unsigned code; uint32_t value, length; const uint8_t *data; };
 
-// The caller holds gHost.lock. Success means a clean answer, which may be a refusal. In any other case nothing was sent (NotReady), or it is
+// The caller has gHost.turn. Success means a clean answer, which may be a refusal. In any other case nothing was sent (NotReady), or it is
 // unclear what the device did or still does, and the host stops as after a failed transfer (batchError).
 static __attribute__((noinline)) IOReturn sendQuery(pmos::Query q,QueryAnswer &a) {
   a={kQueryNotAsked,0,0,nullptr};
@@ -195,7 +195,7 @@ extern "C" int pong_ufs_wb_set(int next) {
   if (next!=0 && next!=1) return EINVAL;
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return EBUSY;
   pong_memvote_disk(); // a query's frames need fast DRAM too, see PongFastMemory in PongDisk.h
-  IOLockLock(gHost.lock);
+  gHost.turn.take();
   unsigned reason=kStopped;
   BoosterState s;
   // On needs what the fast writes need. Off only needs a host that answers.
@@ -225,7 +225,7 @@ extern "C" int pong_ufs_wb_set(int next) {
     }
   }
   boosterReason=reason;
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   pong_memvote_ufs_done();
   IOLog("PONG_UFS WriteBooster %s: %s\n",next ? "on" : "off",kReason[reason]);
   return reason==kFine ? 0 : reason==kNoBuffer ? ENOTSUP : reason==kWorn ? EDQUOT : EIO;
@@ -236,7 +236,7 @@ extern "C" int pong_ufs_wb(void) { return __atomic_load_n(&boosterSet,__ATOMIC_A
 extern "C" int pong_ufs_wb_format(char *out,size_t len) {
   if (!__atomic_load_n(&surveyReady,__ATOMIC_ACQUIRE)) return snprintf(out,len,"ready=0");
   pong_memvote_disk();
-  IOLockLock(gHost.lock);
+  gHost.turn.take();
   BoosterState s;
   const uint64_t t=mach_absolute_time();
   const IOReturn rc=askAllLocked(s);
@@ -244,7 +244,7 @@ extern "C" int pong_ufs_wb_format(char *out,size_t len) {
   const unsigned healthy=pongDataHealthy();
   const int set=boosterSet;
   const unsigned reason=boosterReason, errors=ioTime.errors;
-  IOLockUnlock(gHost.lock);
+  gHost.turn.give();
   pong_memvote_ufs_done();
   const uint64_t unitKiB=uint64_t(s.segment)*s.allocation/2;
   const unsigned *c=s.code;

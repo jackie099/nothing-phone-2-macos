@@ -85,12 +85,13 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   uint32_t bounceFree = 0;
   IOLock *windowLock = nullptr;   // guards bounceFree
   bool online = false;
-  uint8_t *takeBounce ()
+  uint8_t *takeBounce (unsigned urgency)
   {
     IOLockLock (windowLock);
-    if (!bounceFree) {
+    auto free = [&] { return urgency == PongTurn::Urgent ? bounceFree : bounceFree & (bounceFree - 1); };  // the last one is for urgent requests
+    if (!free ()) {
       const uint64_t t0 = mach_absolute_time ();
-      while (!bounceFree) IOLockSleep (windowLock, &bounceFree, THREAD_UNINT);
+      while (!free ()) IOLockSleep (windowLock, &bounceFree, THREAD_UNINT);
       __atomic_fetch_add (&gBounceWaits, 1, __ATOMIC_RELAXED);
       __atomic_fetch_add (&gBounceWaitTicks, mach_absolute_time () - t0, __ATOMIC_RELAXED);
     }
@@ -103,7 +104,7 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   {
     IOLockLock (windowLock);
     for (unsigned k = 0; k < kBounces; ++k) if (bounces[k] == buffer) bounceFree |= 1U << k;
-    IOLockWakeup (windowLock, &bounceFree, true);
+    IOLockWakeup (windowLock, &bounceFree, false);   // all of them: one buffer alone may not do for the first that wakes
     IOLockUnlock (windowLock);
   }
   struct vr_view verified = {};
@@ -586,6 +587,18 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
   return block->authenticatesVolume (uuid, digest) ? 1 : 0;
 }
 
+// Every Apple SSD has the Priority feature. Without it XNU holds back utility and background disk access itself, 15 and 25 ms after
+// each one while anybody else uses the disk (throttle_lowpri_io), also in a service that somebody urgent waits for. Both devices do
+// keep to the priority of a request: PongTurn.h.
+extern "C" void pong_storage_priorities (IOService *device)
+{
+  OSDictionary *features = OSDictionary::withCapacity (1);
+  if (features && features->setObject (kIOStorageFeaturePriority, kOSBooleanTrue)) {
+    device->setProperty (kIOStorageFeaturesKey, features);
+  }
+  OSSafeReleaseNULL (features);
+}
+
 bool NativeUfsBlock::start (IOService *provider)
 {
   if (!bounceFree || !windowLock || !IOBlockStorageDevice::start (provider)) {
@@ -613,13 +626,14 @@ bool NativeUfsBlock::start (IOService *provider)
   }
   OSSafeReleaseNULL (medium);
   OSSafeReleaseNULL (characteristics);
+  pong_storage_priorities (this);
   online = true;
   registerService ();
   return true;
 }
 
 IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 block, UInt64 count,
-                                           IOStorageAttributes *, IOStorageCompletion *completion)
+                                           IOStorageAttributes *attributes, IOStorageCompletion *completion)
 {
   if (!buffer || !completion || !completion->action || !count || block >= bytes / 512 ||
       count > bytes / 512 - block || buffer->getLength () < count * 512) {
@@ -635,11 +649,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     IOMemoryDescriptor *buffer;
     const vr_view *view;
     const VrootTable *table;   // cached table mode when view->hashes is null
+    unsigned urgency;
     void lock () {}     // the request's own bounce buffer holds its snapshot
     void unlock () {}
     IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
       uint64_t t0 = timerTicks ();
-      IOReturn r = windowRead (lba, blocks, out);
+      IOReturn r = windowRead (lba, blocks, out, urgency);
       __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
       return r;
     }
@@ -670,9 +685,9 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
       if (copied == length) __atomic_fetch_add (&native_ufs_block_reads, 1, __ATOMIC_RELAXED);
       return copied;
     }
-  } operations = { buffer, &verified, &table };
+  } operations = { buffer, &verified, &table, PongTurn::of (attributes ? attributes->priority : 0) };
   const uint64_t entered = mach_absolute_time ();
-  uint8_t *bounce = takeBounce ();
+  uint8_t *bounce = takeBounce (operations.urgency);
   UfsWindowResult outcome = ufsReadWindow (operations, absolute, bytes, block, count, bounce);
   giveBounce (bounce);
   __atomic_fetch_add (&gWindowRequests, 1, __ATOMIC_RELAXED);

@@ -78,7 +78,7 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
     prd[2] = 0;
     prd[3] = dataBytes - 1;
   }
-  // The host lock (or exclusive pre-publication startup) spans clear through completion.
+  // One turn (gHost.turn, or exclusive pre-publication startup) spans clear through completion.
   // This is the sole transfer doorbell path. Check the packet in the actual DMA descriptor.
   const uint8_t *u = gHost.virt + kUcdOffset;
   // Snapshot the checked packet and reread actual DMA memory on both sides
@@ -297,7 +297,7 @@ static IOReturn hostQueryRead (uint8_t opcode, uint8_t idn, uint32_t *value)
   return kIOReturnSuccess;
 }
 
-// These helpers use the shared DMA payload. The caller holds gHost.lock
+// These helpers use the shared DMA payload. The caller has gHost.turn
 // through command completion and any CPU access to that payload.
 static IOReturn hostRead4kLocked (uint8_t lun, uint64_t lba, uint32_t blocks)
 {
@@ -314,14 +314,14 @@ static IOReturn hostRead4kLocked (uint8_t lun, uint64_t lba, uint32_t blocks)
 // Bring-up reads still copy into a caller-owned buffer.
 static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
 {
-  if (!dst || !gHost.lock) return kIOReturnBadArgument;
-  IOLockLock (gHost.lock);
+  if (!dst || !gHost.turn.lock) return kIOReturnBadArgument;
+  gHost.turn.take ();   // urgent for everybody: it is short, and a page of the hash table holds up a whole request
   IOReturn status = hostRead4kLocked (lun, lba, blocks);
   if (status == kIOReturnSuccess) {
     uint64_t t=mach_absolute_time();
     memcpy (dst, gHost.virt + kDataOffset, blocks * 4096U);
     ioTime.copy+=mach_absolute_time()-t;
   }
-  IOLockUnlock (gHost.lock);
+  gHost.turn.give ();
   return status;
 }
