@@ -440,7 +440,7 @@ struct Driver {
     Tables table;
     IOBufferMemoryDescriptor *owner;
     Surface slots[Slots];
-    unsigned index,stride,fmt,op,saved[Fields],bank,oldSctlr,oldTcr,oldTcr2,oldMair;
+    unsigned index,stride,op,saved[Fields],bank,oldSctlr,oldTcr,oldTcr2,oldMair;
     uint64_t oldTtbr,startUs,lastUs;
     unsigned startTe,startIntf,lastFrame,shown,level,why,source;
     bool command,bankDirty,pipeDirty,scaled,measuring,confirmed,failed;
@@ -906,7 +906,7 @@ struct Driver {
             if(addr!=Gop)continue;
             stats.pipe.set(p);stats.stride.set(row);stats.fmt.set(f);stats.unpack.set(u);stats.op.set(o);
             if(i>=4 || index<4 || active!=(1u<<(16+i))) {reject(Path);continue;}
-            index=i;stride=row;fmt=f;op=o;
+            index=i;stride=row;op=o;
             if((rev==Cape && row!=4320) || size!=Full || out!=Full || row!=pitch || row<4320 || row>5120 ||
                !same(p+8,0) || !same(p+0x10,0) || !same(p+0x170,0) || !same(p+0xb4,0))reject(Geometry);
             if(!formatOK(f,u,o) || (rev==Cape && (f!=0x237ff || o!=0x80000000)))reject(Pixel);
