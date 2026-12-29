@@ -66,7 +66,7 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 | pong-bt-overlay | C macos-bluetooth-runtime | keep, see `upstream-parts.md` |
 | pong-dyld-flags-commpage | nothing | gone with the base: nothing passes `dyld_flags`, and the gate refuses a boot entry that would |
 | pong-smp, -smp-first, -smp4 | CPU, C ArmCpu | keep: start of the cores as this phone needs it (retry of CPU_ON) |
-| stage2-rootless-wait, pong-touch-abort, pong-gpu-abort, pong-ramlog*, pong-systrace, pong-bootcount, pong-probe, pong-usb-console, pong-metal-observe, pong-dev-controls, pong-vsync, pong-reset, pong-fbsnap, pong-nmetal | nothing that does the same | keep |
+| stage2-rootless-wait, pong-touch-abort, pong-gpu-abort, pong-ramlog*, pong-bootcount, pong-probe, pong-usb-console, pong-page-attributes, pong-dev-controls, pong-vsync, pong-reset, pong-fbsnap, pong-nmetal | nothing that does the same | keep |
 
 ## GPU kernel driver, clocks, heat, sleep
 

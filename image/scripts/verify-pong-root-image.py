@@ -552,7 +552,7 @@ with tempfile.TemporaryDirectory() as scratch:
 check(kc == (OUT / 'kernel/kernel.macho').read_bytes(), f'kernel.macho in the FAT = the prelinked kernel (sha {sha(kc)[:12]})')
 # Round 2 is deliberately a single diagnostic configuration.
 expected_args = (
-    'exec-log=1 pong-systrace=0 apfs-boot-shim=1 native-source-storage=1 native-ufs-root=1 '
+    'exec-log=1 apfs-boot-shim=1 native-source-storage=1 native-ufs-root=1 '
     'data-persist=0 window-auto=0 log=0 -v vc-text=0 cpus=8 smp=1 armcpu-edge=1 armcpu-self-ipi=1 pong-smp-fix=31 '
     'debug=0x144 keepsyms=1 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 validation_disables=0x31f6c '
     'pong-ramoops=0x85200000 pong-wdt=31536000 timebase-hz=24000000 timebase-user=1 pong-panic-reset=8 pong-dload-off=1 '
@@ -631,7 +631,7 @@ check(boot_report['image_sha256'] == sha(boot) and boot_report['image_bytes'] ==
 check(all(s in kc for s in (b'exec: pid %d', b'exit: pid %d', b'PONG requires data-persist=0',
                             b'PONG owner root accepted, OS read-only')), 'round2 diagnostics and root guards present')
 check(all(s in kc for s in (b'_pong_ramlog_init', b'_pong_panic_reset', b'pong-ramoops', b'pong-panic-reset', b'pong-dload-off',
-                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log',
+                           b'pong-quiet', b'SYSTEM_RESET2 warm',
                            b'pong AES registered IOAESAccelerator', b'NativeAES',
                            b'image4 kernel v2 complete', b'PONG step %u GCC before MMIO', b'PONG wake: power %x -> %x',
                            b'PONG signed %s %s', b'no media published', b'UniXNUBlockStorageDevice')) and
@@ -1117,20 +1117,11 @@ check(chosen.get('text-fixups') == (b'dyld_shared_cache_arm64e.01,24dfe68,750200
       'metal: exact SkyLight timeout, QuartzCore BGRA and ROI culling guard fixups in /chosen')
 check(chosen.get('text-fixups', b'').count(b'Language Chooser,') == 2,
       'display2: both pinned Language Chooser background selections')
-check(all(s in kc for s in (b'_pong_metal_dst_lock', b'_pong_metal_dst_abort',
-                           b'pong-metal: BGRA .03+0x5de5c20', b'pong-metal: dst pid=',
-                           b'idx=%u bpc=%u fmt=%08x', b'Unimplemented pixel format of ')),
-      'metal: BGRA site, SW display destination, IOSurface format and abort telemetry')
-check(all(s in kc for s in (b'_pong_metal_page', b'_pong_metal_surface', b'_pong_metal_alignment',
-                           b'pong-metal: maps pid=', b'pong-metal: map pid=', b'mode=%x lock=%u/%03x',
-                           b'pong-metal: first CPU t=', b'src=%03x gop=%03x')),
-      'metal: WS lock and unlock mapping, alignment and first CPU copy attributes')
-check(all(s in kc for s in (b'_cs_text_fixup_page', b'_pong_metal_sample', b'_pong_metal_applied',
-                           b'pong-metal: fix .01+0x24dfe68 va=0x1828dfe68', b'pong-metal: write %u pid=',
-                           b'pong-metal: WS pid=', b'pass=%u metal=%u sw=%u active=%u',
-                           b'pong-metal: WS swaps pid=', b'CPU pid=%d copies=%u', b'changes=%u fmt=',
-                           b'pong-metal: all validator=')),
-      'metal: application, per-PID once, swap and CPU copy telemetry')
+check(all(s in kc for s in (b'_pong_metal_mode', b'pong_metal\0', b'pong-metal\0')),
+      'metal: the choice of the Metal driver, kern.pong_metal and pong-metal=')
+check(all(s in kc for s in (b'_pong_metal_page', b'_pong_metal_pid')),
+      'metal: page attributes and the PID of WindowServer for the drivers')
+check(b'_cs_text_fixup_page' in kc, 'metal: the text fixups are applied to code pages')
 mm = node(root, 'chosen/memory-map')
 check(all(mm.get(n) == bytes(16) for n in ('TrustCache', 'RootPolicies', 'PackedRAMDisk', 'GpuAddon'))
       and 'RAMDisk' not in mm and 'ephemeral-storage' not in chosen,

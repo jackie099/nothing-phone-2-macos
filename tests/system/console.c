@@ -50,7 +50,7 @@ static int timers;
 #define NSEC_PER_SEC 1000000000ull
 static void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *out) { *out = ns; }
 #define STARTUP(...)
-unsigned pong_vsync_enabled = 1, pong_metal_observe = 1;
+unsigned pong_vsync_enabled = 1, pong_metal_mode = 1;
 static bool probe_done; bool pong_take_reset_request(void) { return probe_done; }
 static struct { const char *name; uint64_t value; } arguments[8];
 static bool PE_parse_boot_argn(const char *name, void *value, int size)
@@ -126,8 +126,6 @@ static void start(void)
 	arguments[0].name = "pong-ramoops"; arguments[0].value = 0x85200000;
 	arguments[1].name = "pong-wdt"; arguments[1].value = 100;
 	arguments[2].name = "pong-dload-off"; arguments[2].value = 1;
-	arguments[3].name = "pong-systrace"; arguments[3].value = 1;
-	arguments[4].name = "pong-systrace-lines"; arguments[4].value = 3;
 	interrupted = 2;
 	pong_ramlog_puts("lost\n", 5);                          /* before the start: nothing, and no crash */
 	pong_ramlog_init();
@@ -135,7 +133,6 @@ static void start(void)
 	assert(calls[3].x[0] == 1 && calls[3].x[6] == 0x5e55 && calls[3].x[2] == 0x1fd3000);    /* an interrupted call goes on with its session */
 	assert(dload == 0 && asked(0xc2000502) == 1);
 	for (int z = 0; z < 2; z++) { const uint8_t *p = memory + 16384 + z * 0x200000; assert(word(p) == 0x43474244 && word(p + 4) == 0 && word(p + 8) == 0x200000 - 12); }
-	assert(pong_systrace_max == 1);
 	said_length = read_ring(0, said);                       /* the notes of the start */
 	assert(said_length > 100 && strstr(said, "ramoops 16 rings of 262096 bytes"));
 	all_rings_say_it();
@@ -238,15 +235,6 @@ static void panic_record(void)
 	memcpy(memory, before, sizeof memory);
 }
 
-static void system_calls(void)
-{
-	for (int i = 0; i < 5; i++) pong_systrace_log(1, 5, i % 2 ? '<' : '>', "open", 1, 2, 3, 4, "/x");
-	read_text();
-	char *first = strstr(text, "sc "); assert(first && strstr(first, "open(0x1, 0x2, 0x3) /x\n") && strstr(first, "open err 1 rv 0x4\n") && strstr(first, "line budget used up\n"));
-	unsigned count = 0; for (char *s = text; (s = strstr(s, " open")); s++) count++;
-	assert(count == 3);
-}
-
 static void watchdog(void)
 {
 	const uint64_t pet = 0x86000007;
@@ -273,7 +261,7 @@ int main(void)
 {
 	struct sigaction a = {.sa_sigaction = firmware, .sa_flags = SA_SIGINFO}; sigaction(SIGILL, &a, NULL);
 	said = calloc(4 * CAP, 1); srand(1);
-	start(); writing(); snapshots(); waking(); together(); panic_record(); system_calls(); watchdog();
+	start(); writing(); snapshots(); waking(); together(); panic_record(); watchdog();
 	for (size_t i = 0; i < 16384; i++) assert(memory[i] == 0xa5 && memory[sizeof memory - 1 - i] == 0xa5);
 	printf("16 rings, %llu characters, 256 panic capsules, watchdog and reader: as written\n", pong_log_bytes);
 }

@@ -9,9 +9,6 @@ stage2-rootless-wait.patch
 # Debug loop: a copy of every console byte in RAM (boot-arg pong-ramlog=<pa>), kept as a Linux persistent_ram ("DBGC")
 # buffer; on pong it is Nothing's bootloader-log buffer, which crash-dump mode exports as md_UEFI_LOG.
 pong-ramlog.patch
-# Debug loop: boot-arg pong-systrace=<max pid> logs every BSD syscall and Mach trap of those pids (entry and return)
-# into the pong-ramlog copies only; tools/pong-xnu-log.py decodes them with the rest of the console.
-pong-systrace.patch
 # Sysctls the macOS 27.3 userland needs that xnu-12377 lacks (security.mac.lockdown_mode_state_public: launchd aborts).
 pong-userland-sysctls.patch
 # Software IOAESAccelerator (UniXNU SoftwareAES, embedded by scripts/build-pong-aes.py), started after IOKitBSDInit:
@@ -22,6 +19,7 @@ pong-root.patch
 # Measurement run: per-name exec/exit counters, first/last WindowServer, loginwindow and pong-health
 # console lines, kern.pong_health samples from the owner job
 # org.unixnu.pong-health, printed by pong-ramlog at half the pong-wdt span, 10 s before its end, and at a pong reset.
+# Also pong_metal_pid, the PID of the running WindowServer, for the display, touch and snapshot drivers.
 pong-bootcount.patch
 # pong (2026-12-20): a graphics console (vc-text=0, display handoff) sets disableConsoleOutput; keep feeding the RAM log.
 pong-ramlog-graphics.patch
@@ -33,8 +31,8 @@ pong-usb-console.patch
 pong-smp.patch
 # IRQ-safe byte writes and validated snapshots for PongUsb.
 pong-ramlog-smp.patch
-# Dev baseline. Keep the observer before the managed WC change.
-pong-metal-observe.patch
+# How a kernel address is mapped (cache attribute, managed, DRAM), for the display driver.
+pong-page-attributes.patch
 pong-managed-wc.patch
 # Live controls under kern.pong_* for the USB run shell.
 pong-dev-controls.patch

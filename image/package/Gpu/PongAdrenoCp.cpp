@@ -1153,7 +1153,7 @@ extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" IOService *native_adreno_published_service();
 extern "C" {volatile uint32_t pong_gpu_metal[4], pong_nmetal_stats[8]; IOService *pong_metal_accelerator;}
-extern "C" unsigned pong_metal_observe;
+extern "C" unsigned pong_metal_mode;                // kern.pong_metal
 static bool installed;
 // load_init_program writes the bundles to Data, or finds them equal there,
 // before it starts launchd (native_gpu_addon_install in kern_exec.c). This
@@ -1229,7 +1229,7 @@ static void pongPublishMetal()
         if(wanted==2) {
             installed=true;
             __atomic_store_n(&pong_nmetal_stats[0],1u,__ATOMIC_RELEASE);
-            __atomic_store_n(&pong_metal_observe,2u,__ATOMIC_RELEASE);
+            __atomic_store_n(&pong_metal_mode,2u,__ATOMIC_RELEASE);
         }
         __atomic_store_n(&pong_metal_accelerator,accelerator,__ATOMIC_RELEASE);
         accelerator->registerService();

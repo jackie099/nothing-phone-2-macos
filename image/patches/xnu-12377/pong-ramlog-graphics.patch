@@ -6,7 +6,7 @@ and drain (no direct writer racing the RAM-log cursor) and drops only interrupt-
 where console_io_allowed() would panic. No change while the flag is clear (vc-text=1 never sets it).
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -723,6 +723,20 @@
+@@ -676,6 +676,20 @@
  }
  #endif /* __arm64__ */
  
@@ -27,7 +27,7 @@ where console_io_allowed() would panic. No change while the flag is clear (vc-te
  /**
   * Helper function for outputting a character to the underlying console
   * (either video or serial) with the possibility of sleeping waiting for
-@@ -770,6 +784,7 @@
+@@ -723,6 +737,7 @@
  _cnputs(char *c, int size, bool poll)
  {
  	if (disableConsoleOutput) {
@@ -35,7 +35,7 @@ where console_io_allowed() would panic. No change while the flag is clear (vc-te
  		return;
  	}
  
-@@ -1014,7 +1029,13 @@
+@@ -967,7 +982,13 @@
  void
  console_write(char *str, int size)
  {
@@ -50,7 +50,7 @@ where console_io_allowed() would panic. No change while the flag is clear (vc-te
  		return;
  	}
  
-@@ -1100,6 +1121,7 @@
+@@ -1053,6 +1074,7 @@
  console_write_unbuffered(char c)
  {
  	if (disableConsoleOutput) {

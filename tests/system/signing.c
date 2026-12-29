@@ -30,7 +30,6 @@ static int SecureDTGetProperty(DTEntry e, const char *name, void const **value, 
 #define os_atomic_inc(p, order) (++*(p))
 #define kalloc_data(size, flags) malloc(size)
 #define Z_WAITOK 0
-void pong_metal_applied(uint64_t offset) { (void)offset; }
 
 union cs_hash_union { int unused; };
 struct cs_hash { void (*cs_update)(void *, const void *, size_t); };

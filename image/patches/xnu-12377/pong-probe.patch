@@ -4,7 +4,7 @@ Force a fresh summary there even just after the half-time dump.
 
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4091,6 +4091,38 @@
+@@ -4100,6 +4100,38 @@
  SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
      "pong measurement run: owner diagnostic samples (write-only)");
  
@@ -45,7 +45,7 @@ Force a fresh summary there even just after the half-time dump.
  {
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -608,6 +608,12 @@
+@@ -594,6 +594,12 @@
  		pong_wdt_last = now;
  		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
  	}

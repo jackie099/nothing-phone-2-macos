@@ -310,12 +310,6 @@ static uint32_t pong_ro_rings, pong_ro_cap, pong_ro_next, pong_ro_used;
 static uint64_t pong_freq, pong_wdt_armed, pong_wdt_span, pong_wdt_last;
 static bool pong_wdt_on, pong_wdt_noted, pong_panic_reset_ran, pong_dload_cleared, pong_pet_error;
 static uint64_t pong_last_out, pong_quiet;
-/* pong-systrace=<max pid>: BSD syscalls and Mach traps of pids 1..max into the RAM copies only (not the console), on
- * entry (">") and return ("<"), at most pong-systrace-lines lines (default 50000; the rings keep the newest).
- * Hooks in bsd/dev/arm/systemcalls.c and osfmk/arm64/bsd_arm64.c. */
-extern uint32_t pong_systrace_max;
-uint32_t pong_systrace_max;
-static uint32_t pong_systrace_left;
 static timer_call_data_t pong_tick_call;
 
 static inline uint64_t
@@ -945,13 +939,13 @@ pong_ramlog_init(void)
 			}
 		}
 	}
-	extern unsigned pong_vsync_enabled, pong_metal_observe;
+	extern unsigned pong_vsync_enabled, pong_metal_mode;
 	unsigned clock = 1, metal = 1;
 	if (PE_parse_boot_argn("pong-vsync", &clock, sizeof(clock)) && !clock) {
 		pong_vsync_enabled = 0;
 	}
 	if (PE_parse_boot_argn("pong-metal", &metal, sizeof(metal)) && !metal) {
-		pong_metal_observe = 0;
+		pong_metal_mode = 0;
 	}
 	/* Single boot CPU. No byte writer or USB reader can see a partial map. */
 	__builtin_arm_dmb(0xf);
@@ -970,14 +964,6 @@ pong_ramlog_init(void)
 	}
 	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
 		pong_quiet = quiet * pong_freq;
-	}
-	uint64_t st = 0, st_lines = 50000;
-	if (PE_parse_boot_argn("pong-systrace", &st, sizeof(st)) && st != 0 && pong_ro_rings != 0) {
-		(void)PE_parse_boot_argn("pong-systrace-lines", &st_lines, sizeof(st_lines));
-		pong_systrace_left = (uint32_t)st_lines;
-		pong_systrace_max = (uint32_t)st;
-		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
-		pong_note(line);
 	}
 	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
 }
@@ -1066,39 +1052,6 @@ pong_panic_reset(void)
 		;
 	}
 	pong_warm_reset("panic");
-}
-
-void pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
-    uint64_t ret, const char *path);
-
-/* One trace line: "sc <ms> <pid> ><code> name(a0, a1, a2) path" or "sc <ms> <pid> <<code> name err <a0> rv <ret>".
- * BSD syscalls have code >= 0, Mach traps the negative trap number. Interrupts off around the ring write. */
-void
-pong_systrace_log(int pid, int code, int phase, const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
-    uint64_t ret, const char *path)
-{
-	char line[224];
-	uint64_t ms = (pong_freq >= 1000) ? pong_cnt() / (pong_freq / 1000) : 0;
-	boolean_t istate;
-
-	if (pong_systrace_left == 0) {
-		return;
-	}
-	if (phase == '>') {
-		snprintf(line, sizeof(line), "sc %llu %d >%d %s(%#llx, %#llx, %#llx)%s%s\n", ms, pid, code, name != NULL ? name : "",
-		    a0, a1, a2, (path != NULL && path[0] != '\0') ? " " : "", path != NULL ? path : "");
-	} else {
-		snprintf(line, sizeof(line), "sc %llu %d <%d %s err %llu rv %#llx\n", ms, pid, code, name != NULL ? name : "", a0, ret);
-	}
-	istate = ml_set_interrupts_enabled(FALSE);
-	if (pong_systrace_left != 0) {
-		pong_systrace_left--;
-		pong_note(line);
-		if (pong_systrace_left == 0) {
-			pong_note("sc: pong-systrace line budget used up\n");
-		}
-	}
-	(void)ml_set_interrupts_enabled(istate);
 }
 
 static inline void

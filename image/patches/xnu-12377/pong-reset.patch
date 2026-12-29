@@ -8,7 +8,7 @@
  static char pong_count_line[160];
  static uint32_t pong_count_line_len;
  
-@@ -609,6 +608,80 @@
+@@ -603,6 +602,80 @@
  
  /* Only a received command can grant time. Petting, TX, automatic
   * replays, enumeration and userspace polls cannot extend the deadline. */
@@ -89,7 +89,7 @@
  static uint64_t pong_usb_until;
  static uint32_t pong_usb_reset_pending;
  void pong_usb_dump_done(unsigned mode);
-@@ -689,9 +762,7 @@
+@@ -683,9 +756,7 @@
  
  	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
  	pong_note(line);
@@ -100,7 +100,7 @@
  	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
  	if ((int32_t)r >= 0) {
  		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
-@@ -709,6 +780,65 @@
+@@ -703,6 +774,65 @@
  	pong_note(line);
  	pong_wdt_on = false;
  	pong_quiet = 0;
@@ -166,7 +166,7 @@
  }
  
  void
-@@ -769,6 +899,25 @@
+@@ -763,6 +893,25 @@
  			}
  		}
  	}
@@ -181,18 +181,18 @@
 +			}
 +		}
 +	}
-+	extern unsigned pong_vsync_enabled, pong_metal_observe;
++	extern unsigned pong_vsync_enabled, pong_metal_mode;
 +	unsigned clock = 1, metal = 1;
 +	if (PE_parse_boot_argn("pong-vsync", &clock, sizeof(clock)) && !clock) {
 +		pong_vsync_enabled = 0;
 +	}
 +	if (PE_parse_boot_argn("pong-metal", &metal, sizeof(metal)) && !metal) {
-+		pong_metal_observe = 0;
++		pong_metal_mode = 0;
 +	}
  	/* Single boot CPU. No byte writer or USB reader can see a partial map. */
  	__builtin_arm_dmb(0xf);
  	__atomic_store_n(&pong_log_ready, true, __ATOMIC_RELEASE);
-@@ -805,36 +954,38 @@
+@@ -791,36 +940,38 @@
  	uint64_t now = pong_cnt();
  	uint64_t interval = 0;
  
@@ -304,18 +304,6 @@
  	panic_plain("%s %s (start: %llu, end: %llu)%s", prefix, duration, start_mt, end_mt, cpi);
  }
  
---- a/bsd/kern/kern_exit.c
-+++ b/bsd/kern/kern_exit.c
-@@ -4004,7 +4004,8 @@
- 	uint32_t align_busy, align_at, align_sid, align_page, align_pattern, align_low;
- 	struct pong_surface surfaces[PONG_SURFACES];
- };
--static unsigned pong_metal_observe = 1;
-+extern unsigned pong_metal_observe;
-+unsigned pong_metal_observe = 1;
- static struct pong_ws_run pong_ws[16];
- static uint32_t pong_ws_runs, pong_applies;
- static uint32_t pong_bgra_applies;
 --- a/bsd/kern/kern_sysctl.c
 +++ b/bsd/kern/kern_sysctl.c
 @@ -7254,3 +7254,10 @@

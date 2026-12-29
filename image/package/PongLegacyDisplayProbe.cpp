@@ -294,22 +294,10 @@ int pong_fbsnap_tag(const void *request, bool blank) {
     }
     return 0;
 }
-static volatile uint32_t wsAccepted, wsRejected, wsBlank, wsCopies, wsChanges, wsFormat, refusedFormat;
-static volatile int wsLastSwapPid, wsLastCopyPid, lastValidator;
-static volatile uint64_t wsFirstCopy, wsLastCopy;
-extern uint32_t pong_metal_page(uint64_t, uint32_t);
-static uint64_t firstCpuAt, firstCpuBytes, firstCpuStride;
-static uint32_t firstCpuSrc, firstCpuGop, firstCpuFormat;
-static uint32_t priorSample;
-static bool haveSample;
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface) {
     const int pid = proc_selfpid();
-    lastValidator = pid;
     for (auto &tag : wsTags) if (tag.request == request) tag = {};
     if (pid > 0 && pid == __atomic_load_n(&pong_metal_pid, __ATOMIC_ACQUIRE)) {
-        wsLastSwapPid = pid;
-        bump(accepted ? &wsAccepted : &wsRejected);
-        if (accepted && reason == 5) bump(&wsBlank);
         if (accepted && (surface || reason == 5)) wsTags[wsCursor++ % 16] = {request, pid, reason == 5};
     }
     if (accepted) {
@@ -323,7 +311,6 @@ void native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 }
 void native_legacy_surface_rejected(uint64_t width, uint64_t height, uint32_t format, uint32_t planes, uint64_t stride,
                                     uint64_t allocation, uint64_t bytes) {
-    if (!pong_display_surfaces_rejected) refusedFormat = format;
     if (loud(bump(&pong_display_surfaces_rejected)))
         IOLog("pong-display: surface refused: %llux%llu format %08x planes %u stride %llu allocation %llu descriptor %llu\n",
               width, height, format, planes, stride, allocation, bytes);
@@ -337,44 +324,9 @@ void native_legacy_transfer_observed(IOReturn status, const void *request, uint6
         IOLog("pong-display: transfer %s %u status 0x%x request %p bytes %llu (accepted %u retired %u)\n",
               status == kIOReturnSuccess ? "done" : "FAILED", n, status, request, bytes, pong_display_accepted, pong_display_retired);
 }
-// Sparse 16x16 sample within the validated source rectangle, after dsb and
-// before release. Only record the number of changes, never pixels or hashes.
-static void observePixels(const void *base, uint64_t size, uint64_t stride, const uint32_t *rect, uint32_t bpp) {
-    if (!base || !rect[2] || !rect[3] || (bpp != 4 && bpp != 8) || !stride ||
-        uint64_t(rect[0]) + rect[2] > stride / bpp || uint64_t(rect[1]) + rect[3] > size / stride) return;
-    uint32_t sample = 2166136261u;
-    for (unsigned y = 1; y < 32; y += 2) {
-        uint64_t row = (rect[1] + uint64_t(rect[3]) * y / 32) * stride;
-        for (unsigned x = 1; x < 32; x += 2) {
-            uint64_t col = (rect[0] + uint64_t(rect[2]) * x / 32) * bpp;
-            const auto p = static_cast<const uint8_t *>(base) + row + col;
-            for (unsigned i = 0; i < bpp; ++i) sample = (sample ^ p[i]) * 16777619u;
-        }
-    }
-    if (haveSample && sample != priorSample) bump(&wsChanges);
-    priorSample = sample;
-    haveSample = true;
-}
-void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes, const void *request, const void *base,
-                                        uint64_t size, uint64_t stride, const uint32_t *rect, uint32_t bpp, uint32_t format) {
-    for (auto &tag : wsTags) if (request && tag.request == request) {
-        wsLastCopyPid = tag.pid;
-        tag = {};
-        wsLastCopy = nowMs();
-        if (bump(&wsCopies) == 1) wsFirstCopy = wsLastCopy;
-        wsFormat = format;
-        observePixels(base, size, stride, rect, bpp);
-        break;
-    }
+void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes, const void *request) {
+    for (auto &tag : wsTags) if (request && tag.request == request) {tag = {}; break;}
     const uint32_t n = bump(&pong_display_copies);
-    if (n == 1) {
-        firstCpuBytes = bytes;
-        firstCpuStride = stride;
-        firstCpuFormat = format;
-        firstCpuSrc = pong_metal_page((uint64_t)(uintptr_t)base, 1);
-        firstCpuGop = pong_metal_page(native_legacy_gop_virtual, 1);
-        __atomic_store_n(&firstCpuAt, nowMs(), __ATOMIC_RELEASE);
-    }
     pong_display_copy_ticks_sum = pong_display_copy_ticks_sum + ticks;
     if (ticks > pong_display_copy_ticks_max) pong_display_copy_ticks_max = ticks;
     // The driver times the copy with cntpct_el0; its frequency register converts.
@@ -384,25 +336,6 @@ void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes, const vo
     if (loud(n))
         IOLog("pong-display: copy %u: %llu bytes in %llu us (max %llu us)\n", n, bytes, frequency ? ticks * 1000000 / frequency : 0,
               pong_display_copy_us_max);
-}
-// Called by the RAM-log timer too, including on an early probe reset.
-void pong_metal_display_summary(void (*note)(const char *)) {
-    char line[240];
-    const uint64_t at = __atomic_load_n(&firstCpuAt, __ATOMIC_ACQUIRE);
-    if (at) {
-        snprintf(line, sizeof(line), "pong-metal: first CPU t=%llu bytes=%llu stride=%llu fmt=%08x src=%03x gop=%03x\n",
-                 at, firstCpuBytes, firstCpuStride, firstCpuFormat, firstCpuSrc, firstCpuGop);
-        note(line);
-    }
-    snprintf(line, sizeof(line), "pong-metal: WS swaps pid=%d ok=%u reject=%u blank=%u CPU pid=%d copies=%u "
-             "first=%llu last=%llu changes=%u fmt=%08x\n", wsLastSwapPid, wsAccepted, wsRejected, wsBlank,
-             wsLastCopyPid, wsCopies, wsFirstCopy, wsLastCopy, wsChanges, wsFormat);
-    note(line);
-    snprintf(line, sizeof(line), "pong-metal: all validator=%d ok=%u reject=%u refused=%u firstfmt=%08x "
-             "copies=%u transfers=%u failed=%u retired=%u\n", lastValidator,
-             pong_display_accepted, pong_display_rejected, pong_display_surfaces_rejected, refusedFormat,
-             pong_display_copies, pong_display_transfers, pong_display_transfer_failures, pong_display_retired);
-    note(line);
 }
 void native_legacy_retirement_observed(IOService *) {
     const uint32_t n = bump(&pong_display_retired);

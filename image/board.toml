@@ -144,7 +144,6 @@ timeout = 1
 # partitions, including the 9 GiB bank at 0x840000000).
 dram_size = "0x80000000"
 # Eight CPUs, verified UFS root, gated persistent Data with RAM fallback.
-# pong-systrace=1: launchd's syscalls and Mach traps into the RAM log.
 # No dyld_flags=8 (bit 3: dyld skips libignition). libignition's ignition_blob sysctl waits for AppleImage4, which waits
 # without a timeout for an IOAESAccelerator: the embedded SoftwareAES (build-pong-aes.py) provides it, so libignition
 # runs as on a real Mac. dyld reads its flags from the commpage only: to skip it again takes a patch that publishes
@@ -168,7 +167,7 @@ dram_size = "0x80000000"
 #   for IOKit quiet without a limit (the only effect in the 26C5035r KC).
 kernel_args = [
   "apfs-boot-shim=1",
-  "native-source-storage=1", "native-ufs-root=1", "data-persist=0", "window-auto=0", "log=0", "pong-systrace=1",
+  "native-source-storage=1", "native-ufs-root=1", "data-persist=0", "window-auto=0", "log=0",
   "-v", "vc-text=0", "cpus=8", "smp=1", "armcpu-edge=1", "armcpu-self-ipi=1", "pong-smp-fix=31", "debug=0x144", "keepsyms=1",
   "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   # A release kernel's behaviour for what the development kernel asks at run time (osfmk/kern/debug.h, KF_*); the code switches among them are

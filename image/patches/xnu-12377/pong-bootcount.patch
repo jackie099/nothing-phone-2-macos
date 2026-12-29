@@ -5,7 +5,8 @@ names (WindowServer, loginwindow, Setup Assistant, Language Chooser, mdmclient, 
 pong-health, timed, opendirectoryd, SecurityAgent, authd, UserEventAgent, Dock, logd, backboardd, smd,
 backgroundtaskmanagementd, ManagedClient, runningboardd); the first 4 and last 6 console lines mentioning WindowServer,
 loginwindow or pong-health; up to 6 kern.pong_health samples (write-only, root, fixed size, magic checked) from the
-owner job org.unixnu.pong-health.
+owner job org.unixnu.pong-health. pong_metal_pid is the PID of the running WindowServer, for the display, touch and
+snapshot drivers.
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -1946,6 +1946,7 @@
@@ -45,11 +46,10 @@ owner job org.unixnu.pong-health.
  	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_COMMON,
  	    BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXIT) | DBG_FUNC_START,
  	    pid, exitval, 0, 0, 0);
-@@ -3905,4 +3910,243 @@
- 	bool ktriage = flags & PX_KTRIAGE;
+@@ -3906,3 +3911,251 @@
  	thread_ast_mach_exception(current_thread(), exception.os_reason, exception.exception_type,
  	    exception.mx_code, exception.mx_subcode, fatal, ktriage);
-+}
+ }
 +
 +/*
 + * pong: bounded boot records, always on, printed only by
@@ -98,6 +98,9 @@ owner job org.unixnu.pong-health.
 +
 +static struct pong_count pong_counts[PONG_COUNT_NAMES];
 +static struct pong_lines pong_lines[PONG_LINE_KEYS];
++/* PID of the running WindowServer (pong_counts[0]), 0 when there is none. The display, touch and snapshot drivers read it. */
++extern int pong_metal_pid;
++int pong_metal_pid;
 +static uint32_t pong_count_execs_total, pong_count_exits_total;
 +static int32_t pong_count_max_pid;
 +static uint64_t pong_health_samples[PONG_HEALTH_SAMPLES][PONG_HEALTH_WORDS];
@@ -143,6 +146,9 @@ owner job org.unixnu.pong-health.
 +	}
 +	c->last_exec_ms = now;
 +	c->exec_pid = pid;
++	if (c == &pong_counts[0]) {
++		os_atomic_store(&pong_metal_pid, pid, release);
++	}
 +}
 +
 +void
@@ -160,6 +166,9 @@ owner job org.unixnu.pong-health.
 +	c->last_exit_ms = pong_count_ms();
 +	c->exit_pid = proc_getpid(p);
 +	c->last_status = status;
++	if (c == &pong_counts[0]) {
++		(void)os_atomic_cmpxchg(&pong_metal_pid, c->exit_pid, 0, relaxed);
++	}
 +	if (sig != 0 && sig != 0177) {
 +		c->signaled++;
 +	} else if (sig == 0 && ((status >> 8) & 0xff) != 0) {
@@ -167,7 +176,7 @@ owner job org.unixnu.pong-health.
 +	}
 +	c->last_ns = (reason != OS_REASON_NULL) ? reason->osr_namespace : 0;
 +	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
- }
++}
 +
 +/* One console line (without its newline, at most the caller's buffer), from pong-ramlog's console hook. */
 +void
@@ -305,7 +314,7 @@ owner job org.unixnu.pong-health.
  
  #define PONG_PRAM_SIG           0x43474244u     /* Linux PERSISTENT_RAM_SIG ("DBGC") */
  #define PONG_RING_MAGIC         0x32474e50u     /* "PNG2": scrambled data, header with complements */
-@@ -485,6 +492,9 @@
+@@ -479,6 +486,9 @@
  
  	snprintf(line, sizeof(line), "\npong: %s: reset\n", why);
  	pong_note(line);
@@ -315,7 +324,7 @@ owner job org.unixnu.pong-health.
  	r = pong_smc(PONG_PSCI_FEATURES, PONG_PSCI_SYSTEM_RESET2, 0, 0, NULL);
  	if ((int32_t)r >= 0) {
  		pong_note("pong: PSCI SYSTEM_RESET2 warm\n");
-@@ -598,6 +608,19 @@
+@@ -584,6 +594,19 @@
  		pong_wdt_last = now;
  		(void)pong_smc(PONG_GH_WDT_PET, 0, 0, 0, NULL);
  	}
@@ -335,7 +344,7 @@ owner job org.unixnu.pong-health.
  	if (pong_quiet != 0 && now - pong_last_out >= pong_quiet) {
  		pong_warm_reset("no console output for pong-quiet seconds");
  	} else if (pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
-@@ -678,6 +701,16 @@
+@@ -631,6 +654,16 @@
  pong_ramlog_putc(char c)
  {
  	pong_raw_putc(c);
