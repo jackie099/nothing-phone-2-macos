@@ -40,6 +40,8 @@ sysctl -w kern.pong_powerkey=1 >/dev/null; sleep 1
 sysctl -w kern.pong_volkeys=1 >/dev/null; sleep 1
 [ "$(sysctl -n kern.pong_volkeys_state)" = 1 ] && sysctl -w kern.pong_volkeys=2 >/dev/null
 sysctl -w kern.pong_ltpo=1 >/dev/null
+# Wi-Fi rests: 1 the link between transfers, 2 the radio while the screen is dark (our choice). Answers then take 12 ms and not 2.
+[ -e /private/var/tmp/pong-wifi-rest.pause ] || sysctl -w kern.pong_wifi_rest=3 >/dev/null 2>&1
 # The fast core only for a thread that is really heavy (WindowServer's main thread): 4 fps more in window drags than 10.
 sysctl -w kern.pong_edge_prime_pct=45 >/dev/null 2>&1
 # The touch keyboard opens at login. Press its "-": a small "Keyboard" button stays, on the lock screen too.
@@ -76,4 +78,4 @@ if [ -x $C/PongCamera.systemextension/Contents/MacOS/PongCamera ] && [ "$(sysctl
   for i in "" front_ main_; do sysctl -w kern.pong_camera_${i}auto=1 >/dev/null 2>&1; done
   launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$?
 fi
-echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
+echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) wifirest=$(sysctl -n kern.pong_wifi_rest) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
