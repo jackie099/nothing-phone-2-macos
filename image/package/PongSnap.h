@@ -78,10 +78,11 @@ struct Presented {
         pitch = stride;
         blank = pid != 0;
     }
+    // w and h: the surface. The whole of a larger one fills the panel as well (kern.pong_dpu_scale).
     int eligible(const void *request, uint32_t format, uint32_t planes,
-                 const uint32_t src[4], const uint32_t dst[4]) {
+                 const uint32_t src[4], const uint32_t dst[4], uint32_t w = Width, uint32_t h = Height) {
         if (format != 0x42475241 || planes ||
-            !native_legacy_is_full_rect(src, Width, Height) ||
+            !(native_legacy_is_full_rect(src, Width, Height) || (zoom() == 1 && native_legacy_is_full_rect(src, w, h))) ||
             !native_legacy_is_full_rect(dst, Width, Height)) return 0;
         int tag = pong_fbsnap_tag(request, false);
         return tag > 0 && tag == currentWS() ? tag : 0;

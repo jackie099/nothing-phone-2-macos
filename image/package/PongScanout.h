@@ -48,6 +48,31 @@ static inline void copyRows(volatile void *dst, uint64_t dstStride,
     else pairedRows<Copy>(dst, dstStride, src, srcStride, snap);
 }
 
+// A larger frame as the display controller's scaler shows it, for a snapshot: bilinear, the first pixel on the first, two
+// channels at a time. The caller has checked that the source holds h rows. dst holds PanelW x PanelH.
+static inline void shrink(uint32_t *dst, const uint8_t *src, uint64_t srcStride, unsigned w, unsigned h) {
+    constexpr uint32_t Two = 0x00ff00ff;
+    const uint64_t stepX = (uint64_t(w) << 21) / PanelW, stepY = (uint64_t(h) << 21) / PanelH;
+    for (unsigned y = 0; y < PanelH; ++y) {
+        const unsigned sy = unsigned(y * stepY >> 21), fy = unsigned(y * stepY >> 13) & 255;
+        const auto *a = src + sy * srcStride, *b = sy + 1 < h ? a + srcStride : a;
+        for (unsigned x = 0; x < PanelW; ++x) {
+            const unsigned sx = unsigned(x * stepX >> 21), fx = unsigned(x * stepX >> 13) & 255, next = sx + 1 < w ? 4 : 0;
+            uint32_t p[4], out = 0;
+            __builtin_memcpy(&p[0], a + 4 * sx, 4);
+            __builtin_memcpy(&p[1], a + 4 * sx + next, 4);
+            __builtin_memcpy(&p[2], b + 4 * sx, 4);
+            __builtin_memcpy(&p[3], b + 4 * sx + next, 4);
+            for (unsigned c = 0; c < 16; c += 8) {
+                const uint32_t up = ((p[0] >> c & Two) * (256 - fx) + (p[1] >> c & Two) * fx) >> 8 & Two;
+                const uint32_t low = ((p[2] >> c & Two) * (256 - fx) + (p[3] >> c & Two) * fx) >> 8 & Two;
+                out |= ((up * (256 - fy) + low * fy) >> 8 & Two) << c;
+            }
+            dst[y * PanelW + x] = out;
+        }
+    }
+}
+
 // Source and dest are already validated in IOSurface and logical mode
 // coordinates respectively. Recheck the actual mappings before storing.
 // A whole BGRA frame needs 1080*2412/2 aligned volatile 64-bit Device

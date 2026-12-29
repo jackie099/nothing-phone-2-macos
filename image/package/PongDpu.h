@@ -38,6 +38,8 @@ static struct {
     Counter climbs,drops,resumes,repeats,falls,lastFault,lastReason,lastWire,lastLatch;
     // Compressed front buffers.
     Counter decoder,pairs,paired,unpaired,unfit,packedMaps,packedFlips,packedErrors,packedDark,lastPacked;
+    // Pictures larger than the panel.
+    Counter shrunk,resizes,refills,shrinkFaults,shrinkSize,shrinkNow,image,differ,differOff,differWant,differGot;
 } stats;
 // Sticky first failure until a new survey. Keep the stage and the final
 // sample together even when the GOP recovery immediately polls again.
@@ -87,6 +89,28 @@ static IOLock *enterLink(bool panel) {
 }
 static void quiet();
 struct Driver;
+// kern.pong_dpu_scale: 1 the pipe's scaler shows pictures larger than the panel, 0 the CPU shrinks and copies them.
+static unsigned scaling=1;
+// The size of a surface that the pipe can show on the whole panel, zero for every other.
+static unsigned shape(uint64_t w,uint64_t h) {
+    if(w==PongMode::Width && h==PongMode::Height)return raster();
+    const unsigned size=w<=65535 && h<=65535?sizeOf(unsigned(w),unsigned(h)):0;
+    return raster()==Full && shrinks(size) && __atomic_load_n(&scaling,__ATOMIC_RELAXED)?size:0;
+}
+extern "C" int pong_dpu_scale(int v) {
+    if(v<0)return int(__atomic_load_n(&scaling,__ATOMIC_RELAXED));
+    if(v>1)return EINVAL;
+    __atomic_store_n(&scaling,unsigned(v),__ATOMIC_RELAXED);
+    return 0;
+}
+extern "C" int pong_dpu_scale_format(char *buf,size_t capacity) {
+    const auto &s=stats;
+    const unsigned size=s.shrinkSize.get();
+    return snprintf(buf,capacity,"on=%d now=%u src=%ux%u flips=%u resizes=%u refills=%u faults=%u mdpMHz=%u needMHz=%u needMBs=%u "
+        "image=%x differ=%u off=%x want=%x got=%x",pong_dpu_scale(-1),s.shrinkNow.get(),wide(size),high(size),s.shrunk.get(),s.resizes.get(),
+        s.refills.get(),s.shrinkFaults.get(),MdpHz/1000000,unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000),
+        s.image.get(),s.differ.get(),s.differOff.get(),s.differWant.get(),s.differGot.get());
+}
 // Compressed (UBWC) front buffers. The GPU driver may draw a surface of WindowServer into a compressed companion, and names
 // it here by the surface's first physical page. The flip then shows the companion. The surface itself is stale from then on:
 // no copy, mirror or snapshot may read it. The driver asks for the mode every two seconds and goes back to the surface itself
@@ -96,6 +120,7 @@ struct Pair {uint64_t first;IOMemoryDescriptor *mem;Packed layout;};
 static Pair pairs[16];
 static IOLock *lock;
 static uint64_t shown[Slots]; // first pages of the surfaces that are being flipped, for the driver's question
+static unsigned sizes[Slots]; // and how large they are
 static unsigned mode;         // 0 off, 1 apps, 2 WindowServer as well
 static unsigned serving;      // the panel is reading surfaces of WindowServer by itself at this moment
 static bool enter() {
@@ -112,6 +137,11 @@ static bool enter() {
 static void leave() {IOLockUnlock(lock);}
 static unsigned wanted() {return __atomic_load_n(&mode,__ATOMIC_RELAXED);}
 static bool ready() {return wanted() && stats.decoder.get()==1;}
+// A companion comes without the size of its picture. The driver only makes one for a surface that is being flipped.
+static unsigned sizeAt(uint64_t first) {
+    for(unsigned i=0;i<Slots;i++)if(__atomic_load_n(&shown[i],__ATOMIC_ACQUIRE)==first)return __atomic_load_n(&sizes[i],__ATOMIC_RELAXED);
+    return raster();
+}
 // The caller owns a reference to what it gets.
 static Pair find(uint64_t first) {
     Pair found={};
@@ -121,7 +151,7 @@ static Pair find(uint64_t first) {
     return found;
 }
 static bool put(uint64_t first,IOMemoryDescriptor *mem,const Packed &layout) {
-    if(!ready() || !first || (first&(Page-1)) || !mem || !layout.ok() || layout.bytes>mem->getLength()) {
+    if(!ready() || !first || (first&(Page-1)) || !mem || !layout.ok(sizeAt(first)) || layout.bytes>mem->getLength()) {
         stats.unfit.add();return false;
     }
     if(!enter())return false;
@@ -421,18 +451,18 @@ struct Surface {
     IOMemoryMap *view;
     uint64_t first;                 // the surface's first page. Pinned, so that it names this surface for as long as the slot
     Packed packed;
-    unsigned pitch,wired,pre,span;
+    unsigned pitch,size,wired,pre,span;
     int pid;
     void drop() {
         OSSafeReleaseNULL(view);
         if(mem) mem->complete();
         if(own) own->complete();
         OSSafeReleaseNULL(mem);OSSafeReleaseNULL(own);OSSafeReleaseNULL(object);
-        first=0;packed={};pitch=0;pre=0;span=0;pid=0;
+        first=0;packed={};pitch=0;size=0;pre=0;span=0;pid=0;
     }
 };
 // What the pipe is told about its picture. meta is zero unless it is compressed.
-struct Look {unsigned addr,row,fmt,unpack,op,meta,metaRow,ubwc,fetch;};
+struct Look {unsigned addr,row,fmt,unpack,op,meta,metaRow,ubwc,fetch,size;};
 struct Driver {
     Look latched,firm; // latched last, and the firmware's
     Map gcc,cc,mdss,dsi,smmu;
@@ -440,10 +470,10 @@ struct Driver {
     Tables table;
     IOBufferMemoryDescriptor *owner;
     Surface slots[Slots];
-    unsigned index,stride,op,saved[Fields],bank,oldSctlr,oldTcr,oldTcr2,oldMair;
+    unsigned index,stride,op,saved[Fields],image,bank,oldSctlr,oldTcr,oldTcr2,oldMair;
     uint64_t oldTtbr,startUs,lastUs;
     unsigned startTe,startIntf,lastFrame,shown,level,why,source;
-    bool command,bankDirty,pipeDirty,scaled,measuring,confirmed,failed;
+    bool command,bankDirty,pipeDirty,scaled,imaged,measuring,confirmed,failed;
     // Climb policy, see plan(). since is the last change that it waits on.
     bool primed,active,resume,resuming;
     unsigned goal,reached,tries,good,from;
@@ -647,7 +677,7 @@ struct Driver {
     }
     // Keep a bounded prepared swapchain. No live unmap, no PTE reuse.
     // Exhaustion or producer replacement returns to GOP and tears it down.
-    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,int pid) {
+    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,unsigned size,int pid) {
         uint64_t first=0;
         for(auto &s:slots)if(s.own==own)first=s.first;
         if(!first && stats.paired.get() && own->prepare()==kIOReturnSuccess) {
@@ -656,13 +686,14 @@ struct Driver {
             own->complete();
         }
         Pairs::Pair pair=Pairs::find(first);
-        const int k=acquire(surface,own,pitch,pid,pair.mem?pair.mem:own,pair.layout);
+        const int k=acquire(surface,own,pitch,size,pid,pair.mem?pair.mem:own,pair.layout);
         OSSafeReleaseNULL(pair.mem);
         return k;
     }
-    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,int pid,IOMemoryDescriptor *mem,const Packed &packed) {
+    int acquire(OSObject *surface,IOMemoryDescriptor *own,unsigned pitch,unsigned size,int pid,IOMemoryDescriptor *mem,const Packed &packed) {
         clearWire();
-        const unsigned span=((packed.bytes?packed.bytes:pitch*surfaceRows())+Page-1)&~(Page-1);
+        if(packed.bytes && !packed.ok(size))return wireError(1,Pitch,packed.pitch,wide(size)*4);
+        const unsigned span=((packed.bytes?packed.bytes:pitch*high(size))+Page-1)&~(Page-1);
         unsigned length=(span+CpuPage-1)&~(CpuPage-1);
         // The driver's descriptor of a companion ends with its last 4 KiB page.
         if(packed.bytes && length>mem->getLength())length=unsigned(mem->getLength());
@@ -675,6 +706,7 @@ struct Driver {
                 if(s.object!=surface)return wireError(1,Object,0,1);
                 if(s.pid!=pid)return wireError(1,Session,0,1);
                 if(s.pitch!=pitch)return wireError(1,Pitch,pitch,s.pitch);
+                if(s.size!=size)return wireError(1,Pitch,size,s.size);
                 // It has become compressed, or is no longer: that is another picture, in a slot of its own.
                 if(s.mem!=mem || memcmp(&s.packed,&packed,sizeof(packed)))continue;
                 // k+1==shown is legitimate: WindowServer presents the buffer
@@ -688,7 +720,7 @@ struct Driver {
         if(k==Slots)return wireError(1,Capacity,k+1,Slots);
         unsigned rc=mem->prepare();
         if(rc!=kIOReturnSuccess)return wireError(2,Prepare,rc,kIOReturnSuccess);
-        auto &s=slots[k];s.mem=mem;mem->retain();s.object=surface;surface->retain();s.pitch=pitch;s.pid=pid;
+        auto &s=slots[k];s.mem=mem;mem->retain();s.object=surface;surface->retain();s.pitch=pitch;s.size=size;s.pid=pid;
         s.packed=packed;s.span=span;
         rc=own->prepare();
         if(rc!=kIOReturnSuccess)return wireError(2,Prepare,rc,kIOReturnSuccess);
@@ -700,7 +732,7 @@ struct Driver {
             return wireError(3,ViewLength,unsigned(s.view->getLength()),unsigned(mem->getLength()));
         const uint64_t va=s.view->getVirtualAddress();
         if(va&(CpuPage-1))return wireError(3,Alignment,va&(CpuPage-1),0);
-        if(span>SlotBytes-4*Page)return wireError(4,Span,span,SlotBytes-4*Page);
+        if(span>room(size))return wireError(4,Span,span,room(size));
         if(length>mem->getLength())return wireError(4,Span,unsigned(mem->getLength()),length);
         if(va>~uint64_t(0)-length)return wireError(3,Mapping,0,1);
         auto l3=table.slot(k);
@@ -739,6 +771,7 @@ struct Driver {
         if(!sync())return wireError(7,Tlb,why,OK);
         stats.maps.add();
         if(packed.bytes)stats.packedMaps.add();
+        __atomic_store_n(&Pairs::sizes[k],size,__ATOMIC_RELAXED);
         __atomic_store_n(&Pairs::shown[k],s.first,__ATOMIC_RELEASE);
         IOLog("pong-dpu: mapped slot=%u prePage=%x page=%x pageMask=%x pageNeed=%x span=%x wired=%x packed=%u\n",
               k+1,s.pre,stats.attr.get(),PageMask,PageNeed,span,length,packed.bytes);
@@ -763,15 +796,14 @@ struct Driver {
             same(Intf+0x2b4,expectedAuto()) &&
             (stats.revision.get()!=Cape || (dsi.is(0x5c,0x096c00b4) && dsi.is(0x2a8,0x3901)));
     }
-    // small: the source is one of our surfaces, not the GOP.
-    static bool enlarge(bool small) {return small && PongMode::zoom()==2;}
-    unsigned field(unsigned i,bool small) const {return enlarge(small)?Scale[i].value:saved[i];}
+    // small: the source is one of our surfaces, not the GOP. A source of the panel's own size gets the firmware's words.
+    unsigned field(unsigned i,unsigned size) const {return size==Full?saved[i]:scaler(i,size);}
     Look look(unsigned slot) const {
         const auto &s=slots[slot];
-        const unsigned at=address(slot),how=enlarge(true)?1u<<31:op;
-        if(!s.packed.bytes)return {at,s.pitch,Bgrx,Unpack,how,0,0,firm.ubwc,firm.fetch};
+        const unsigned at=address(slot),how=s.size==Full?op:1u<<31;
+        if(!s.packed.bytes)return {at,s.pitch,Bgrx,Unpack,how,0,0,firm.ubwc,firm.fetch,s.size};
         return {at+s.packed.pixels,s.packed.pitch,Bgrx|Tiled,UnpackRgba,how|PixelExt|Bwc,at,s.packed.flags,Rgb40,
-                FetchReset|(BankBit<<18)};
+                FetchReset|(BankBit<<18),s.size};
     }
     Look gop(unsigned at=Gop) const {Look l=firm;l.addr=at;return l;}
     bool pathStill(const Look &l,bool small) {
@@ -781,8 +813,8 @@ struct Driver {
             same(Ctl+0xfc,1u<<(16+index)) && same(Ctl+0xec,0) && same(Ctl+0xf0,0) &&
             same(p+0x14,l.addr) && same(p+0x24,l.row) && same(p+0x1c,l.meta) && same(p+0x28,l.metaRow) &&
             same(p+0x30,l.fmt) && same(p+0x34,l.unpack) && same(p+0xc,Full) &&
-            same(p,enlarge(small)?Half:Full) && same(p+8,0) && same(p+0x10,0) && same(p+0x170,0) &&
-            sameQseed(p+0xa04,field(Fields-1,small)) &&
+            same(p,l.size) && same(p+8,0) && same(p+0x10,0) && same(p+0x170,0) &&
+            sameQseed(p+0xa04,field(Fields-1,l.size)) &&
             same(p+0x38,l.op) && same(p+0xb4,0) && modeStill();
     }
     // +298 is TEAR_INT_COUNT_VAL (read-pointer frame:line).
@@ -914,8 +946,9 @@ struct Driver {
             if(!rd(p+0xa00,q))return reject(Access);
             stats.version.set(q);
             for(unsigned j=0;j<Fields;j++)if(!rd(p+Scale[j].offset,saved[j]))return reject(Access);
-            firm={Gop,row,f,u,o,0,0,0,0};
-            if(!rd(p+0x44,firm.ubwc) || !rd(p+0x48,firm.fetch))return reject(Access);
+            firm={Gop,row,f,u,o,0,0,0,0,Full};
+            if(!rd(p+0x44,firm.ubwc) || !rd(p+0x48,firm.fetch) || !rd(p+ImageSize,image))return reject(Access);
+            stats.image.set(image);
             if(!same(p+0x1c,0) || !same(p+0x28,0))reject(Path);
             latched=firm;
             bool same4=rev==Cape;
@@ -992,7 +1025,7 @@ struct Driver {
         if(!rd(off,n))return miss(Read,mdp(off),value,0,Access);
         return !((n^value)&QseedStored) || miss(Qseed,mdp(off),value,n);
     }
-    bool verifyLatch(const Look &l,bool small) {
+    bool verifyLatch(const Look &l) {
         unsigned p=Vig[index];
         stats.waitStep.set(8);
         return expectMdp(FlushReg,FlushZero,0) &&
@@ -1005,12 +1038,26 @@ struct Driver {
             expectMdp(p+0x14,Address,l.addr) && expectMdp(p+0x24,Row,l.row) &&
             expectMdp(p+0x1c,Address,l.meta) && expectMdp(p+0x28,Row,l.metaRow) &&
             expectMdp(p+0x30,Format,l.fmt) && expectMdp(p+0x34,Format,l.unpack) && expectMdp(p+0x38,Format,l.op) &&
-            expectMdp(p,Size,enlarge(small)?Half:Full) &&
-            expectQseed(p+0xa04,field(Fields-1,small)) &&
+            expectMdp(p,Size,l.size) &&
+            expectQseed(p+0xa04,field(Fields-1,l.size)) &&
             ((route.ok() && bank==route.bank) || miss(Ownership,0,route.bank,bank)) &&
             expect(smmu,0x800+route.group*4,Smr,route.match) && expect(smmu,0xc00+route.group*4,S2cr,bank) &&
             expect(smmu,0x1000+bank*4,Cbar,stats.cbar.get()) && expect(smmu,0x1800+bank*4,Cba2r,1) &&
             expect(smmu,cbPage(bank),Sctlr,bankDirty?stats.cbEnable.get():oldSctlr);
+    }
+    // Which of the scaler's words read back as something else. Only SRC_SIZE and the operation are known to read back as
+    // written, and those two are checked above. The rest is evidence in kern.pong_dpu_scale_stats, not a reason to stop.
+    void compare(const Look &l) {
+        unsigned n=0;
+        for(unsigned i=0;i<=Fields;i++) {
+            const unsigned off=i<Fields?Scale[i].offset:ImageSize;
+            const unsigned want=off==0x38?l.op:i<Fields?field(i,l.size):l.size;
+            unsigned got;
+            if(!rd(Vig[index]+off,got))return;
+            if(!((got^want)&(off==0xa04?QseedStored:~0u)) || n++)continue;
+            stats.differOff.set(off);stats.differWant.set(want);stats.differGot.set(got);
+        }
+        stats.differ.set(n);
     }
     bool sample() {
         if(!clocks(false))return miss(BadClock,0,1,0,Clock);
@@ -1236,7 +1283,7 @@ struct Driver {
         if(!undo && (!pathStill(latched,scaled) || !healthy()))return reject(Changed);
         if(!undo && (!stats.requested.get() || !pong_usb_active() ||
             pong_touch_state()!=208 || pong_gpu_state()!=5))return reject(Prereq);
-        const bool layout=small!=scaled || undo;
+        const bool layout=small!=scaled || l.size!=latched.size || undo,larger=l.size!=Full && l.size!=Half;
         if(small && scaled && !shown)return reject(Geometry);
         const bool other=layout || !l.meta!=!latched.meta || l.row!=latched.row || l.metaRow!=latched.metaRow;
         if(cape()) {
@@ -1248,13 +1295,18 @@ struct Driver {
         pipeDirty=true;
         if(layout) {
             for(unsigned i=0;i<Fields;i++)
-                if(!word(Scale[i].offset,field(i,small)))return false;
+                if(!word(Scale[i].offset,field(i,l.size)))return false;
+            if(larger || imaged) {
+                imaged=true; // until the firmware's word has latched again
+                if(!word(ImageSize,larger?l.size:image))return false;
+            }
         }
         if(other && (!word(0x30,l.fmt) || !word(0x34,l.unpack) || !word(0x38,l.op) || !word(0x24,l.row) || !word(0x28,l.metaRow) ||
                      !word(0x44,l.ubwc) || !word(0x48,l.fetch) || !word(0x138,1u<<31)))return false;
         if((other || l.meta) && !word(0x1c,l.meta))return false;
-        if(!word(0x14,l.addr) || !submit() || !verifyLatch(l,small))return false;
-        latched=l;
+        if(!word(0x14,l.addr) || !submit() || !verifyLatch(l))return false;
+        latched=l;imaged=larger;
+        if(layout && larger)compare(l);
         if(!undo && !healthy())return false;
         if(cape() && l.addr==Gop && !resumeAuto())return false;
         stats.waitStep.set(0);
@@ -1268,13 +1320,14 @@ struct Driver {
         if(!shown || shown>Slots || !scaled || failed || source!=look(shown-1).addr)
             return {EIO,"front"};
         const auto &s=slots[shown-1];
+        if(s.packed.bytes && s.size!=raster())return {EIO,"scaled"}; // more than a packet holds, and no reader knows its size
         if(!s.packed.bytes!=!PongSnap::packed)return {EIO,s.packed.bytes?"compressed":"linear"};
         if(s.pid<=0 || s.pid!=p.pid || s.pid!=PongSnap::currentWS())
             return {ECANCELED,"session"};
         if(!s.mem || !s.view || !s.view->getVirtualAddress() ||
            s.view->getLength()<s.mem->getLength() ||
            !(s.packed.bytes?s.packed.bytes<=PongSnap::PackedBytes && s.packed.bytes<=s.mem->getLength():
-                            allowedSurface(s.pitch,s.mem->getLength(),s.mem->getLength())))
+                            allowedSurface(s.pitch,s.mem->getLength(),s.mem->getLength(),s.size)))
             return {EIO,"mapping"};
         if(!PongSnap::claim())return {ETIMEDOUT,"claim"};
         const auto *src=static_cast<const uint8_t *>(pongStage(s.mem,s.view));
@@ -1286,7 +1339,8 @@ struct Driver {
             p.finish(s.pid,stride,dst,true);
             return {ETIMEDOUT,"writer"};
         }
-        for(unsigned y=0;y<PongMode::Height;++y)
+        if(s.size!=raster())PongMode::shrink(dst,src,s.pitch,wide(s.size),high(s.size));
+        else for(unsigned y=0;y<PongMode::Height;++y)
             memcpy(dst+y*PongMode::Width,src+y*s.pitch,PongMode::Width*4);
         p.finish(s.pid,stride,dst,true);
         return {ETIMEDOUT,"writer"};
@@ -1299,9 +1353,13 @@ struct Driver {
         auto &s=slots[shown-1];
         void *dst=reinterpret_cast<void *>(boot->getVirtualAddress());
         if(!dst)return;
-        if(s.pid>0 && s.pid==PongSnap::currentWS() && s.mem && s.view && !s.packed.bytes)
+        const uint32_t from[4]={0,0,wide(s.size),high(s.size)},to[4]={0,0,1080,2412};
+        const bool ours=s.pid>0 && s.pid==PongSnap::currentWS() && s.mem && s.view && !s.packed.bytes;
+        if(ours && s.size==raster())
             PongMode::copyRows<false>(dst,stride,pongStage(s.mem,s.view),s.pitch,nullptr);
-        else native_legacy_fill_pixels(dst,boot->getLength(),stride,1080,2412,0xff000000U);
+        else if(!ours || !native_legacy_blit_scaled(dst,boot->getLength(),stride,1080,2412,pongStage(s.mem,s.view),
+                                                    s.mem->getLength(),s.pitch,from,to,0,nullptr,0xff000000U))
+            native_legacy_fill_pixels(dst,boot->getLength(),stride,1080,2412,0xff000000U);
         __asm__ volatile("dsb sy":::"memory");
     }
     void stop(IOMemoryMap *boot,unsigned fault=0,unsigned line=__builtin_LINE()) {
@@ -1310,7 +1368,7 @@ struct Driver {
         if(!landed()){stats.restore.set(2);failed=true;note("flight stuck, pins held");return;}
         if(failed || (!level && !measuring && !pipeDirty && !timingDirty && !bankDirty && !stats.requested.get()))return;
         // The caller's line names the check that gave up.
-        const bool packedFront=latched.meta!=0;
+        const bool packedFront=latched.meta!=0,largeFront=shown && latched.size!=raster();
         IOLog("pong-dpu: stop line=%u fault=%u why=%u shown=%u outstanding=%u flips=%u\n",
               line,fault,unsigned(why),unsigned(shown),unsigned(outstanding),stats.flips.get());
         if(pipeDirty || bankDirty || timingDirty) {
@@ -1328,6 +1386,15 @@ struct Driver {
             __atomic_store_n(&Pairs::mode,0u,__ATOMIC_RELEASE);
             IOLog("pong-dpu: compressed front off, fault=%u errors=%x\n",fault,stats.packedErrors.get());
         }
+        // The same for the scaler, once compressed pictures are out of question: the CPU shrinks and copies again.
+        if(largeFront && (fault==Fault || fault==Latch || fault==Stalled || fault==Restore)) {
+            stats.shrinkFaults.add();
+            if(!packedFront) {
+                __atomic_store_n(&scaling,0u,__ATOMIC_RELAXED);
+                IOLog("pong-dpu: scaler off, fault=%u size=%x\n",fault,latched.size);
+            }
+        }
+        stats.shrinkNow.set(0);
         __atomic_thread_fence(__ATOMIC_SEQ_CST); // all of the above before pong_dpu_hold sees zero
         stats.eligible.set(0);stats.requested.set(0);stats.ready.set(0);stats.level.set(0);
         if(!failed)stats.armed.set(0);
@@ -1516,28 +1583,42 @@ struct Driver {
         }
         level=want;stats.level.set(level);stats.ready.set(level);note("ready");
     }
+    bool mixed(unsigned size) const {
+        for(const auto &s:slots)if(s.mem && s.size!=size)return true;
+        return false;
+    }
     // Never give CA a page which the hardware could still be reading.
     bool owns(const void *page) const {return !shown || slots[shown-1].own==page;}
     bool quarantine() const {return failed && (shown || stats.armed.get());}
     bool live() const {return level==4 && !failed && stats.requested.get()==4;}
     bool present(IOMemoryMap *boot,OSObject *surface,IOMemoryDescriptor *mem,
-                 uint64_t pitch,uint64_t allocation,unsigned format,int pid,bool fence) {
+                 uint64_t pitch,uint64_t allocation,unsigned format,int pid,bool fence,
+                 uint64_t w=PongMode::Width,uint64_t h=PongMode::Height) {
         if(!live())return false;
+        const unsigned size=shape(w,h);
         stats.srcStride.set(unsigned(pitch));stats.srcFmt.set(format);
         unsigned bad=!fence?Producer:
-            pid<=0 || format!=Bgra || !allowedSurface(pitch,mem->getLength(),allocation)?Input:OK;
+            pid<=0 || format!=Bgra || !size || !allowedSurface(pitch,mem->getLength(),allocation,size)?Input:OK;
         if(bad) {
             if(shown)stop(boot);
             return refuse(bad);
         }
-        if(shown && (slots[shown-1].pitch!=pitch || slots[shown-1].pid!=pid)) {
+        // Another size is another layout and brings its own row. The same size with another row is not a change that we know.
+        const bool resized=shown && slots[shown-1].size!=size;
+        if(shown && ((slots[shown-1].pitch!=pitch && !resized) || slots[shown-1].pid!=pid)) {
             stop(boot);return refuse(Input);
         }
         if(!belongs() || !healthy() || !smmu.is(cbPage(bank),stats.cbEnable.get())) {
             stop(boot,why?why:Changed);return refuse(Changed);
         }
         const uint64_t begin=micros();
-        int k=acquire(surface,mem,unsigned(pitch),pid);
+        int k=acquire(surface,mem,unsigned(pitch),size,pid);
+        if(k<0 && stats.wireCheck.get()==Capacity && mixed(size)) {
+            // The surfaces of the size before still have their slots, and no entry is reused while the panel reads through
+            // the table. Go through the firmware's picture once, as for a sleep, and come back with an empty table.
+            stats.refills.add();
+            drop(boot);return refuse(Input);
+        }
         if(k<0) {
             refuse(Wire);stop(boot,why?why:Wire);return false;
         }
@@ -1562,6 +1643,9 @@ struct Driver {
         confirmed=true;
         if(stats.flips.add()==1)note("first flip");
         stats.lastPacked.set(latched.meta!=0);
+        if(resized)stats.resizes.add();
+        stats.shrinkNow.set(size!=raster());
+        if(size!=raster()){stats.shrunk.add();stats.shrinkSize.set(size);}
         __atomic_store_n(&Pairs::serving,1u,__ATOMIC_RELEASE);
         if(latched.meta)stats.packedFlips.add();
         return true;
