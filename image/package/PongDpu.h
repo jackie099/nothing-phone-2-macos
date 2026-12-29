@@ -1368,7 +1368,10 @@ struct Driver {
         if(!landed()){stats.restore.set(2);failed=true;note("flight stuck, pins held");return;}
         if(failed || (!level && !measuring && !pipeDirty && !timingDirty && !bankDirty && !stats.requested.get()))return;
         // The caller's line names the check that gave up.
-        const bool packedFront=latched.meta!=0,largeFront=shown && latched.size!=raster();
+        const bool packedFront=latched.meta!=0;
+        // The picture that was on its way, or else the one on screen.
+        const unsigned last=stats.armed.get()?stats.armed.get():shown;
+        const bool large=last && slots[last-1].mem && slots[last-1].size!=raster(),largePacked=large && slots[last-1].packed.bytes;
         IOLog("pong-dpu: stop line=%u fault=%u why=%u shown=%u outstanding=%u flips=%u\n",
               line,fault,unsigned(why),unsigned(shown),unsigned(outstanding),stats.flips.get());
         if(pipeDirty || bankDirty || timingDirty) {
@@ -1387,11 +1390,11 @@ struct Driver {
             IOLog("pong-dpu: compressed front off, fault=%u errors=%x\n",fault,stats.packedErrors.get());
         }
         // The same for the scaler, once compressed pictures are out of question: the CPU shrinks and copies again.
-        if(largeFront && (fault==Fault || fault==Latch || fault==Stalled || fault==Restore)) {
+        if(large && (fault==Fault || fault==Latch || fault==Stalled)) {
             stats.shrinkFaults.add();
-            if(!packedFront) {
+            if(!largePacked) {
                 __atomic_store_n(&scaling,0u,__ATOMIC_RELAXED);
-                IOLog("pong-dpu: scaler off, fault=%u size=%x\n",fault,latched.size);
+                IOLog("pong-dpu: scaler off, fault=%u\n",fault);
             }
         }
         stats.shrinkNow.set(0);
