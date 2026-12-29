@@ -1,7 +1,7 @@
 #!/bin/sh
 # pong-desktop-up.sh (root cron, every 2 s in the first minutes, then every minute): once per boot, after zero-copy and native brightness are up:
 # panel power-off on display sleep, the power key, the panel's slow refresh while idle (LTPO, automatic down to 1 Hz),
-# then the sensor processor with automatic rotation and automatic brightness (mode 4 + 32; the slider wins for 10 minutes), then the microphone.
+# then the sensor processor with automatic rotation and automatic brightness (mode 4 + 32; the slider wins for 10 minutes), then the microphone and the cameras.
 # Only on images that have all three (kern.pong_dpu_climb, kern.pong_ltpo). Pause: touch the pause file.
 PATH=/usr/sbin:/usr/bin:/bin:/sbin
 [ "$1" = locked ] || exec /usr/bin/lockf -k -s -t 0 /private/var/run/pong-up.lock "$0" locked  # one of the two scripts at a time
@@ -67,4 +67,10 @@ if [ "$(sysctl -n kern.pong_mic 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/p
   for i in 1 2 3 4 5 6 7; do sysctl -w kern.pong_mic=$i >/dev/null 2>&1 || break; done
   mic=$(sysctl -n kern.pong_mic); [ "$mic" = 7 ] || mic="stopped at $i"
 fi
-echo "$(date '+%F %T') video=$video mic=$mic panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
+# Cameras for apps: three devices appear, a camera has power only while an app uses it, and macOS asks the user before an app gets a picture.
+cam=none; C=/Library/PongCamera
+if [ -x $C/PongCamera.systemextension/Contents/MacOS/PongCamera ] && [ "$(sysctl -n kern.pong_camera_main_auto 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/pong-camera.pause ]; then
+  for i in "" front_ main_; do sysctl -w kern.pong_camera_${i}auto=1 >/dev/null 2>&1; done
+  launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$?
+fi
+echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
