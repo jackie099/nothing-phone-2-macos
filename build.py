@@ -7,7 +7,7 @@
  2  track   build/make.py on the build host makes the track desk45d from that workspace, adds image/package/Ufs (storage), renews all pins and runs the
             track's complete chain. If anything fails, the track that was there before is put back.
 --list only shows what would be sent, with digests; --base stops after 1, --track does 2 alone from the last base, which must have been built from the files
-as they are now. The kernel is UniXNU 45d3308; all of this lies in a root of its own on the build host (ROOTS in tools/pong-loop, docs/upstream-kernel.md).
+as they are now. The kernel is UniXNU 45d3308; all of this lies in a root of its own on the build host (HOME below, docs/upstream-kernel.md).
 Never touches the phone: boot the result with tools/pong-loop --image NAME --accept touch16. One quick image with a changed file: tools/pong-loop desk45d BOARD/PATH=FILE --no-boot.
 """
 import argparse
@@ -22,10 +22,11 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-ROOT = next(p for p in HERE.parents if (p / 'tools/pong-loop').is_file())  # the folder of port/, also from a worktree in port/.work
+ROOT = next((p for p in HERE.parents if (p / 'tools/pong-loop').is_file()), Path('/path/to/project'))  # the folder of port/, also from a worktree elsewhere
 IMAGE = HERE / 'image'
 STORAGE = 'package/Ufs/'
 OLD, NEW, SRC = 'base45d', 'desk45d', 'src45d'  # the starting point, the finished track, and the workspace between them; as in build/make.py
+HOME = 'pong-uefi-work/unibase2-home'  # the root on the build host that has the three; build/base.sha256 is the base in there
 # build/base.sha256 decides what is sent, so a file must never look the same there when the host has another: 64 zeros stand for "the host has another version".
 # make.py compares the finished board with image/ again.
 RENEWED = {'scripts/verify-pong-root-image.py', 'scripts/build-pong-display.py', 'patches/xnu-12377/pong-nmetal.patch', 'patches/xnu-12377/pong-reset.patch'}  # by the kit: pins, bundle, xnu/
@@ -68,7 +69,7 @@ def digest(path):
 def build_base(loop, items):
     """The kit's own incremental build with all checks; what only Xcode can compile goes through pong-loop's relay. Returns its name."""
     loop['request'].__globals__['fold'] = lambda data: (data, {})  # leave the cache of pong-loop's transfers alone
-    data = loop['request'](items)
+    data = loop['request'](items, whole=True)  # new folders are meant: the kit takes them only from a whole board
     for _ in range(4):
         tag = f'{SRC}-{time.strftime("%m%d%H%M%S")}'
         p = subprocess.Popen([*loop['SSH'], f'python3 -IB {loop["kit"](OLD)} build {OLD} --as {SRC} --tag {tag}'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -103,7 +104,7 @@ def relay(home):
 
 
 def build_track(loop, base):
-    ssh, home = loop['SSH'], loop['ROOTS'][NEW]
+    ssh, home = loop['SSH'], HOME
     there = f'{home}/pong-uefi-work/{NEW}-make'
     with tempfile.TemporaryDirectory(prefix='port-') as t:
         shutil.copytree(IMAGE / STORAGE, f'{t}/Ufs')
@@ -139,6 +140,9 @@ def main():
     sent = {path: digest(f) for path, f in [*files.items(), *((f'bundle:{f.relative_to(bundle)}', f) for f in sorted(bundle.rglob('*')) if f.is_file())]}
     record = HERE / 'out/base.json'  # which files the last base was built from
     loop = runpy.run_path(str(ROOT / 'tools/pong-loop'), run_name='loop')
+    if (other := loop['ROOTS'].get(NEW)) != HOME:
+        print(f'note: ROOTS in tools/pong-loop says {other}, this builds in {HOME}: pong-loop finds the image only when both say the same', flush=True)
+    loop['ROOTS'].update({OLD: HOME, NEW: HOME})  # for what is called here
     if not a.track:
         while subprocess.run([*loop['SSH'], "pgrep -u $USER -f '[l]oop.py build' >/dev/null"], stdin=subprocess.DEVNULL).returncode == 0:
             print('another pong-loop build is running, waiting', flush=True)

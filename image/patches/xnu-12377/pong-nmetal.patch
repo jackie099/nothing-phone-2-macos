@@ -139,20 +139,13 @@
  	for (uint32_t i = 0; i < count; ++i) {
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4630,9 +4630,28 @@
+@@ -4223,6 +4223,25 @@
  	if (error || !req->newptr) {
  		return error;
  	}
--	if (value == 2 && flag == &pong_metal_observe) {
--		pong_metal_summary(pong_smp_line);
--		return 0;
-+	if (flag == &pong_metal_observe) {
++	if (flag == &pong_metal_mode) {
 +		extern int pong_nmetal_select(unsigned);
 +		static unsigned busy;
-+		if (value == 3) {
-+			pong_metal_summary(pong_smp_line);
-+			return 0;
-+		}
 +		if ((unsigned)value > 2) {
 +			return EINVAL;
 +		}
@@ -168,15 +161,16 @@
 +		}
 +		os_atomic_store(&busy, 0, release);
 +		return error;
- 	}
++	}
  	if ((unsigned)value > 1) {
  		return EINVAL;
-@@ -4641,7 +4660,7 @@
+ 	}
+@@ -4230,7 +4249,7 @@
  	return 0;
  }
  SYSCTL_PROC(_kern, OID_AUTO, pong_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
--    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong WS sampling 0 off 1 on 2 dump now");
-+    &pong_metal_observe, 0, sysctl_pong_report, "I", "Pong Metal 0 legacy sampling off 1 legacy 2 V2 next client 3 dump");
+-    &pong_metal_mode, 0, sysctl_pong_report, "I", "Pong Metal driver: 0 or 1 legacy");
++    &pong_metal_mode, 0, sysctl_pong_report, "I", "Pong Metal driver for programs that start from now on: 0 or 1 legacy, 2 V2");
  SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
      &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
  

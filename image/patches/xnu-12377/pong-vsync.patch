@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4632,6 +4632,33 @@
+@@ -4234,6 +4234,33 @@
  SYSCTL_PROC(_kern, OID_AUTO, pong_smp_report, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
      &pong_smp_report, 0, sysctl_pong_report, "I", "Pong periodic SMP reports 0 off 1 on");
  

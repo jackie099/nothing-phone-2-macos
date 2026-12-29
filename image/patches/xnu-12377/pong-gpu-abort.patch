@@ -1,15 +1,9 @@
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -617,11 +617,29 @@
- 		bool matched = (esr & 64) ?
- 		    (pc == (uintptr_t)pong_touch_str32_insn || pc == (uintptr_t)pong_touch_str64_insn) :
- 		    (pc == (uintptr_t)pong_touch_ldr32_insn || pc == (uintptr_t)pong_touch_ldr64_insn);
- 		if (matched && far == saved_state64(state)->x[0]) {
- 			add_saved_state_pc(state, 8);
- 			return;
+@@ -623,6 +623,24 @@
  		}
  	}
-+
+ 
 +	/* Pong GPU one-shot, analogous to ml_memory_probe below. Only a synchronous
 +	 * same-EL data abort, valid FAR equal to the I/O operand, external abort
 +	 * outside a walk and the labeled instruction with matching direction.
@@ -27,6 +21,7 @@
 +			return;
 +		}
 +	}
- 
++
  	/*
  	 * A probe of memory that may not be the kernel's (ml_memory_probe): only a synchronous external abort
+ 	 * at the single labeled load instruction is skipped; async SErrors and other PCs are never claimed.

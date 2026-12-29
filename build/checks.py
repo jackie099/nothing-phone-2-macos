@@ -183,13 +183,16 @@ def compare(text, products):
     """compare.py against the finished base45d run; base45d's own was against merge7p. `products`: linked archives that may and must differ from it."""
     return swap(text,
                 ("rows(t/'parent'/f.name,'merge7p')", "rows(t/'parent'/f.name,'base45d')"),
-                ("KERNEL={'kernel.macho'}", 'KERNEL={' + ','.join(map(repr, products)) + '}'),
+                ("KERNEL={'kernel.macho','libPongGpu.a','libNativeLegacyDisplay.late.a','build-report.json'}", 'KERNEL={' + ','.join(map(repr, products)) + '}'),
                 ("# merge7p's own HID build", "# base45d's own HID build"),
                 ("for base,rep in [('merge7p',a)", "for base,rep in [('base45d',a)"),
                 ("if base=='merge7p' else", "if base=='base45d' else"),
                 ('both button objects identical to merge7p', 'both button objects identical to base45d'),
-                # base45d has one patch less than merge7p and the same start-up programs; here no board file may go, and the driver bundle is another one
-                ("    assert a.keys()-b.keys()==({'patches/xnu-12377/pong-dyld-flags-commpage.patch'} if k=='board' else set())\n", "    assert a.keys()<=b.keys()\n"),
+                # base45d lacks three patches of merge7p, has one that merge7p lacks, and the same start-up programs; here no board file may go, and the
+                # driver bundle is another one
+                ("    assert [sorted(a.keys()-b.keys()),sorted(b.keys()-a.keys())]==([['patches/xnu-12377/pong-dyld-flags-commpage.patch', "
+                 "'patches/xnu-12377/pong-metal-observe.patch', 'patches/xnu-12377/pong-systrace.patch'],['patches/xnu-12377/pong-page-attributes.patch']] "
+                 "if k=='board' else [[],[]])\n", "    assert a.keys()<=b.keys()\n"),
                 ("list(diff)==['owner-trust.bundle']", "list(diff)==['boot-shims.bin','owner-trust.bundle']"))
 
 

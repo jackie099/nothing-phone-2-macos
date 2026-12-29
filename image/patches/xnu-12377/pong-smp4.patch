@@ -473,7 +473,7 @@
  vm_map_address_t
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4514,6 +4514,15 @@
+@@ -4107,6 +4107,15 @@
  	char line[512];
  };
  static struct pong_run pong_job;
@@ -489,7 +489,7 @@
  enum { PONG_EMPTY, PONG_READY, PONG_TAKING };
  static uint32_t pong_job_state, pong_dtr;
  extern bool pong_usb_active(void);
-@@ -4567,6 +4576,9 @@
+@@ -4160,6 +4169,9 @@
  	int error = 0;
  	if (pong_usb_active()) {
  		error = SYSCTL_OUT(req, &pong_job, sizeof(pong_job));
@@ -529,7 +529,7 @@
  	if (constty) {
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -491,7 +491,7 @@
+@@ -485,7 +485,7 @@
  }
  
  static void
@@ -538,7 +538,7 @@
  {
  	if (c == '\r') {
  		return;
-@@ -502,8 +502,10 @@
+@@ -496,8 +496,10 @@
  		if (pong_md_used < pong_md_cap) {
  			pong_md_used++;
  		}
@@ -551,7 +551,7 @@
  	}
  	if (pong_ro_rings != 0) {
  		pong_log_bytes++;
-@@ -515,9 +517,41 @@
+@@ -509,9 +511,41 @@
  		for (uint32_t i = 0; i < pong_ro_rings; i++) {
  			volatile uint8_t *r = pong_ro_ring[i];
  			r[PONG_RING_HDR + at] = (uint8_t)c ^ pong_mask(i, at);
@@ -596,7 +596,7 @@
  }
  
  static bool
-@@ -531,7 +565,7 @@
+@@ -525,7 +559,7 @@
  		(void)__atomic_fetch_add(&pong_log_drops, 1u, __ATOMIC_RELAXED);
  		return false;
  	}

@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4704,6 +4704,40 @@
+@@ -4293,6 +4293,40 @@
  SYSCTL_PROC(_kern, OID_AUTO, pong_reset_now, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
      sysctl_pong_reset_now, "I", "pong probe: request a warm reset (root, write only)");
  

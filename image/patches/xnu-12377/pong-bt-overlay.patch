@@ -306,7 +306,7 @@
  };
  static const char *const pong_line_keys[PONG_LINE_KEYS] = { "WindowServer", "loginwindow", "pong-health" };
  
-@@ -4447,10 +4447,71 @@
+@@ -4039,10 +4039,71 @@
  	c->last_code = (reason != OS_REASON_NULL) ? reason->osr_code : 0;
  }
  

@@ -2,7 +2,7 @@ USB debug console for volatile pong boards, after pong-probe.patch.
 
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -437,6 +437,33 @@
+@@ -431,6 +431,33 @@
  	}
  }
  
@@ -36,7 +36,7 @@ USB debug console for volatile pong boards, after pong-probe.patch.
  static void
  pong_wdt_pet(void)
  {
-@@ -444,7 +471,7 @@
+@@ -438,7 +465,7 @@
  	if (now - pong_wdt_last < pong_freq) {
  		return;
  	}
@@ -45,7 +45,7 @@ USB debug console for volatile pong boards, after pong-probe.patch.
  		pong_wdt_on = false;
  		if (!pong_wdt_noted) {
  			pong_wdt_noted = true;
-@@ -604,12 +631,20 @@
+@@ -590,12 +617,20 @@
  	uint64_t now = pong_cnt();
  	uint64_t interval = 0;
  
@@ -68,7 +68,7 @@ USB debug console for volatile pong boards, after pong-probe.patch.
  		pong_count_dumped_at = 0;
  		pong_warm_reset("pong-health probe complete");
  		return; /* PSCI returned: pong_warm_reset has stopped pets. */
-@@ -627,9 +662,9 @@
+@@ -613,9 +648,9 @@
  		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
  		pong_count_summary(pong_note);
  	}
@@ -82,7 +82,7 @@ USB debug console for volatile pong boards, after pong-probe.patch.
  	nanoseconds_to_absolutetime(NSEC_PER_SEC, &interval);
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -4091,6 +4091,75 @@
+@@ -4100,6 +4100,75 @@
  SYSCTL_PROC(_kern, OID_AUTO, pong_health, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0, sysctl_pong_health, "S",
      "pong measurement run: owner diagnostic samples (write-only)");
  

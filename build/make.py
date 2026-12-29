@@ -1,5 +1,5 @@
 """buildhost: the track desk45d from the loop workspace src45d (a finished build of base45d with everything our images have) and the storage files
-beside this script. Run by build.py, with HOME=~/pong-uefi-work/unibase-home. The track that was there before stays until the new chain has passed: see
+beside this script. Run by build.py, with HOME=~/pong-uefi-work/unibase2-home. The track that was there before stays until the new chain has passed: see
 generations()."""
 import fcntl
 import hashlib
@@ -201,8 +201,9 @@ def pins(base, stored):
 def run_chain():
     """The track's own chain from start to end. 75: Xcode must compile a source first (build.py does that and calls `make.py chain`)."""
     say(f'chain, log in {TRACK}/chain.log')
+    env = dict(os.environ, PONG_NAME=f'-{Path.home().name}')  # the containers' names end with it: another root may build a track of the same name now
     with (TRACK / 'chain.log').open('w') as log:
-        code = subprocess.run(['bash', BASE / f'pong-root-chain-{NEW}.sh', 'pmos'], cwd=BASE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run(['bash', BASE / f'pong-root-chain-{NEW}.sh', 'pmos'], cwd=BASE, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
     text = (TRACK / 'chain.log').read_text()
     if code == 0 and text.splitlines()[-1].startswith('CHAIN: OK '):
         say(text.splitlines()[-1])

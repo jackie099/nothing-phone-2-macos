@@ -107,7 +107,7 @@ def mirror_inputs(desktop, mirror, request, skip, image):
     # Mount only the touch CLI, output and board. Paths in the request are container paths.
     assert all(os.path.normpath(p).startswith('/work/UniXNU/out-root/') for p in header_dirs)
     headers = f'out-{desktop.track}/{desktop.track}-headers.tar'
-    script = (f'cd {desktop.root} && timeout 180 docker run --pull=never --rm --network none --name unixnu-pong-{desktop.track} -u 1000:1000 '
+    script = (f'cd {desktop.root} && timeout 180 docker run --pull=never --rm --network none --name unixnu-pong-{desktop.track}-{Path(desktop.root).parent.name} -u 1000:1000 '
               f'-v "$PWD/UniXNU-{desktop.track}:/work/UniXNU:ro" -v "$PWD/out-{desktop.track}:/work/UniXNU/out-root:ro" '
               f'-v "$PWD/track-{desktop.track}/board-pmos:/work/UniXNU-pong-root:ro" '
               f'{image} sh -c {shlex.quote(inner)} >{headers}')
@@ -125,7 +125,7 @@ def mirror_inputs(desktop, mirror, request, skip, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--host', default='buildhost')
-    parser.add_argument('--host-root', default='/home/you/pong-uefi-work/unibase-home/pong-uefi-work', help='the desktop directory mounted at /work')
+    parser.add_argument('--host-root', default='/home/you/pong-uefi-work/unibase2-home/pong-uefi-work', help='the desktop directory mounted at /work')
     parser.add_argument('--track', default='desk45d')
     parser.add_argument('--container-root', default='/work')
     parser.add_argument('--image', default='unixnu-xnu-toolchain:5', help='toolchain image on the desktop (for /work paths)')

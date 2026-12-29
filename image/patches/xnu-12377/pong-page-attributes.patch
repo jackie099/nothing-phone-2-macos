@@ -1,0 +1,29 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -6955,6 +6955,26 @@
+ 	}
+ }
+ 
++/* How a kernel address is mapped now, for the display driver: bits 0-7 its MAIR attribute byte, 8 valid, 9 managed, 10 DRAM.
++ * 0 when nothing is mapped there. No fault-in and no address in the result. The caller holds the mapping. */
++uint32_t pong_metal_page(uint64_t, uint32_t);
++uint32_t
++pong_metal_page(uint64_t va, uint32_t kernel)
++{
++	if (!kernel || va < kernel_pmap->min || va >= kernel_pmap->max) {
++		return 0;
++	}
++	pt_entry_t *leaf = pmap_pte(kernel_pmap, va);
++	pt_entry_t pte = leaf ? *(volatile pt_entry_t *)leaf : 0;
++	if ((pte & ARM_PTE_TYPE_MASK) != ARM_PTE_TYPE_VALID) {
++		return 0;
++	}
++	pmap_paddr_t pa = pte_to_pa(pte);
++	uint64_t mair = __builtin_arm_rsr64("MAIR_EL1");
++	uint32_t attr = (uint32_t)(mair >> (8 * ARM_TTE_EXTRACT_ATTRINDX(pte))) & 255;
++	return attr | 0x100u | (pa_valid(pa) ? 0x200u : 0) | (is_dram_addr(pa) ? 0x400u : 0);
++}
++
+ MARK_AS_PMAP_TEXT pmap_paddr_t
+ pmap_find_pa_internal(
+ 	pmap_t pmap,

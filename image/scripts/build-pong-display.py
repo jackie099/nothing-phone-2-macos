@@ -145,11 +145,10 @@ static const void *pongStage(IOMemoryDescriptor *memory,IOMemoryMap *source) {
      'extern "C" unsigned native_legacy_refresh_hz(void) {'),
     # The swap event ring: 64 Ki x 16 B = 1 MiB wired at start -> 4 Ki x 16 B. Indices are masked with cap-1.
     ('const uint32_t cap=65536;', 'const uint32_t cap=4096;'),
-    # Pass each completed CPU copy's request and still-mapped source to the
-    # observer. Preserve the measured interval and every transfer decision.
+    # Pass each completed CPU copy's request to the observer, which then forgets its
+    # tag. Preserve the measured interval and every transfer decision.
     ('extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);',
-     'extern "C" void native_legacy_copy_timing_observed(uint64_t,uint64_t,const void *,'
-     'const void *,uint64_t,uint64_t,const uint32_t *,uint32_t,uint32_t);'),
+     'extern "C" void native_legacy_copy_timing_observed(uint64_t,uint64_t,const void *);'),
     # PE_initialize_console(kPEDisableScreen) makes gc_pause() set disableConsoleOutput on a phone without a UART, which
     # stops _cnputc and with it the RAM log and the quiet watchdog's view of console activity (PongLegacyDisplayProbe.cpp).
     ('        vc_progress_set(FALSE,0);\n        PE_initialize_console(nullptr,kPEDisableScreen);\n',
@@ -593,8 +592,7 @@ def main():
     for size, expected in [('length', 2), ('stored', 1)]:
         old = f'native_legacy_copy_timing_observed(copyEnd-copyStart,{size});'
         require(text.count(old) == expected, 'CPU copy observer sites changed')
-        text = text.replace(old, old[:-2] + ',request,reinterpret_cast<const void *>(source->getVirtualAddress()),'
-                            'source->getLength(),sourceStride,srcRect,bpp,format);')
+        text = text.replace(old, old[:-2] + ',request);')
     require(text.count(WEAK_IMPORT) == WEAK_IMPORTS, f'expected {WEAK_IMPORTS} weak imports in NativeLegacyDisplay.cpp')
     text = text.replace(WEAK_IMPORT, '') + f'\n// pong: the optional hooks, absent on this board.\n#include "{KIT / ABSENT}"\n'
     copy.write_text(text)

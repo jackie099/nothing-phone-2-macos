@@ -27,8 +27,8 @@
  *
  */
 /* Changed in December 2026 for the test of the port to the Nothing Phone (2): not the file as Apple published it (XNU 12377.121.6). */
-/* Lines 7016 to 7387 of bsd/kern/ubc_subr.c as UniXNU 45d3308 patches it (profiles/os/macos-27.3-26C5035r/patches/xnu-12377/
- * cshash-timebase-fixup-revalidation.patch). The whole file has the SHA-256 160bb2af3b06856f..., which the build pins (sources.json). It calls
+/* Lines 7016 to 7386 of bsd/kern/ubc_subr.c as UniXNU 45d3308 patches it (profiles/os/macos-27.3-26C5035r/patches/xnu-12377/
+ * cshash-timebase-fixup-revalidation.patch). The whole file has the SHA-256 a6b85227d038cc02..., which the build pins (sources.json). It calls
  * ml_timebase_user_scaled() of our machine_routines.c. */
 #define CS_TEXT_FIXUP_MAX 32
 #define CS_TEXT_FIXUP_BYTES 16
@@ -393,8 +393,6 @@ cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *k
 		}
 		memcpy(at, f->replacement, f->length);
 		written++;
-		extern void pong_metal_applied(uint64_t);
-		pong_metal_applied(f->offset);
 		if (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {
 			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, f->offset, f->length);
 		}

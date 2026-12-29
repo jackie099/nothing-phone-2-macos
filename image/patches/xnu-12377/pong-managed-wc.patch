@@ -18,7 +18,7 @@ decision for every alias and every other cache mode, including GOP inhibit.
  #if HAS_FEAT_XS
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -11038,6 +11038,10 @@
+@@ -11030,6 +11030,10 @@
  	} while (!OSCompareAndSwap16(pp_attr_current, pp_attr_template, &pp_attr_table[pai]));
  }
  
@@ -29,7 +29,7 @@ decision for every alias and every other cache mode, including GOP inhibit.
  /**
   * Batch updates the cache attributes of a list of pages in three passes.
   *
-@@ -11124,6 +11128,15 @@
+@@ -11116,6 +11120,15 @@
  			if (wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) {
  				rt_cache_flush_pass_needed = true;
  			}
@@ -45,7 +45,7 @@ decision for every alias and every other cache mode, including GOP inhibit.
  
  			pvh_unlock(pai);
  
-@@ -11220,6 +11233,24 @@
+@@ -11212,6 +11225,24 @@
  #endif /* XNU_MONITOR */
  	}
  

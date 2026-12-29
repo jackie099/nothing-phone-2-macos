@@ -1,6 +1,6 @@
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -435,6 +435,21 @@
+@@ -429,6 +429,21 @@
  	while (*s != '\0') {
  		pong_raw_putc(*s++);
  	}
@@ -22,16 +22,16 @@
  }
  
  /* Only a received command can grant time. Petting, TX, automatic
-@@ -621,7 +636,7 @@
- 		snprintf(line, sizeof(line), "pong: systrace for pids 1..%llu, %llu lines\n", st, st_lines);
- 		pong_note(line);
+@@ -607,7 +622,7 @@
+ 	if (PE_parse_boot_argn("pong-quiet", &quiet, sizeof(quiet)) && quiet != 0 && pong_freq != 0) {
+ 		pong_quiet = quiet * pong_freq;
  	}
 -	pong_last_out = pong_cnt();
 +	__atomic_store_n(&pong_last_out, pong_cnt(), __ATOMIC_RELAXED);
  }
  
  /* 1 s timer from EARLY_BOOT on: pets, the pong-quiet and pong-wdt deadlines. Runs at interrupt level. */
-@@ -662,7 +677,10 @@
+@@ -648,7 +663,10 @@
  		pong_note("\npong: 10 s before the pong-wdt deadline: boot counters\n");
  		pong_count_summary(pong_note);
  	}
@@ -43,7 +43,7 @@
  		pong_warm_reset("no console output for pong-quiet seconds");
  	} else if (!held && pong_wdt_on && now - pong_wdt_armed >= pong_wdt_span) {
  		pong_warm_reset("pong-wdt deadline");
-@@ -752,7 +770,7 @@
+@@ -705,7 +723,7 @@
  		pong_count_line[pos] = c;
  		__atomic_store_n(&pong_count_line_len, pos + 1u, __ATOMIC_RELAXED);
  	}

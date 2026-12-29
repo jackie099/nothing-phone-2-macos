@@ -323,7 +323,7 @@ want = ['pong-ramoops=0x85200000', 'pong-wdt=', 'pong-quiet=', 'pong-panic-reset
 check(all(w in args_line for w in want) and 'debug=0x14e' not in args_line,
       'kernel args: pong-ramoops, pong-wdt, pong-quiet, pong-panic-reset, pong-dload-off (unattended loop) and debug=0x144')
 check(all(s in kc for s in (b'_pong_ramlog_init', b'_pong_panic_reset', b'pong-ramoops', b'pong-panic-reset', b'pong-dload-off',
-                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'pong-systrace', b'pong_systrace_log', b'published in the commpage',
+                           b'pong-quiet', b'SYSTEM_RESET2 warm', b'published in the commpage',
                            b'pong AES registered IOAESAccelerator', b'NativeAES',
                            b'image4 kernel v2 complete', b'PONG step %u GCC before MMIO')),
       'kernel built with pong-ramlog.patch r8+ (symbols and boot-arg names present)')

@@ -8,7 +8,7 @@
  
  void pong_ramlog_init(void);
  void pong_panic_reset(void);
-@@ -398,8 +399,99 @@
+@@ -392,8 +393,99 @@
  	rh[7] = ~used;
  }
  
@@ -109,7 +109,7 @@
  {
  	if (c == '\r') {
  		return;
-@@ -414,6 +506,7 @@
+@@ -408,6 +500,7 @@
  		pong_md_hdr[2] = pong_md_used;
  	}
  	if (pong_ro_rings != 0) {
@@ -117,7 +117,7 @@
  		uint32_t at = pong_ro_next;
  		pong_ro_next = (at + 1 == pong_ro_cap) ? 0 : at + 1;
  		if (pong_ro_used < pong_ro_cap) {
-@@ -427,13 +520,41 @@
+@@ -421,13 +514,41 @@
  	}
  }
  
@@ -160,7 +160,7 @@
  	}
  }
  
-@@ -562,6 +683,7 @@
+@@ -556,6 +677,7 @@
  	uint64_t paddr = 0, wdt = 0, r_set = ~0ULL, r_on = ~0ULL;
  	char line[200];
  
@@ -168,7 +168,7 @@
  	pong_freq = __builtin_arm_rsr64("CNTFRQ_EL0");
  	if (PE_parse_boot_argn("pong-wdt", &wdt, sizeof(wdt)) && wdt != 0 && pong_freq != 0) {
  		r_set = (uint32_t)pong_smc(PONG_GH_WDT_SET_TIME, 30000, 32000, 0, NULL);
-@@ -613,6 +735,9 @@
+@@ -607,6 +729,9 @@
  			}
  		}
  	}
@@ -178,7 +178,7 @@
  	snprintf(line, sizeof(line), "pong: ramlog md_UEFI_LOG %s, ramoops %u rings of %u bytes; counter %llu at %llu Hz\n",
  	    pong_md_hdr != NULL ? "on" : "off", pong_ro_rings, pong_ro_cap, pong_cnt(), pong_freq);
  	pong_note(line);
-@@ -759,18 +884,9 @@
+@@ -712,18 +837,9 @@
  static inline void
  pong_ramlog_putc(char c)
  {
