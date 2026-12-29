@@ -42,20 +42,58 @@ static void arithmetic() {
     const unsigned mhz[]={395,414,494};
     for(unsigned i=0;i<3;i++) {
         const auto &d=desks[i];const unsigned size=sizeOf(d.w,d.h);
-        assert(shrinks(size) && phaseStep(d.w,1080)==multFrac(1u<<21,d.w,1080) && phaseStep(d.h,2412)==multFrac(1u<<21,d.h,2412));
-        assert(mdpClock(size)==linuxClock(d.h) && mdpClock(size)/1000000==mhz[i] && mdpClock(size)<=MdpHz);
+        assert(shrinks(size,500000000) && phaseStep(d.w,1080)==multFrac(1u<<21,d.w,1080) && phaseStep(d.h,2412)==multFrac(1u<<21,d.h,2412));
+        assert(mdpClock(size)==linuxClock(d.h) && mdpClock(size)/1000000==mhz[i] && mdpClock(size)<=500000000);
         assert(mdpRate(size)>=uint64_t(d.w)*2450*120*4*120/100 && mdpRate(size)<=PipeRate);
         assert(d.packed.ok(size) && whole(uint64_t(d.row)*d.h)<=room(size) && allowedSurface(d.row,room(size),room(size),size)==(ZOOM==1));
         printf("     %ux%u  %6x  %6x  %4u  %u\n",d.w,d.h,phaseStep(d.w,1080),phaseStep(d.h,2412),unsigned(mdpClock(size)/1000000),unsigned(mdpRate(size)/1000000));
     }
     assert(phaseStep(1280,1080)==0x25ed09 && phaseStep(2858,2412)==0x25eac5);
     assert(linuxClock(2412)/1000000==333 && mdpClock(Full)==linuxClock(2412));
-    assert(mdpClock(sizeOf(1600,3617))<=MdpHz && mdpClock(sizeOf(1600,3618))>MdpHz);
+    assert(mdpClock(sizeOf(1600,3617))<=500000000 && mdpClock(sizeOf(1600,3618))>500000000);
     for(auto [w,h]:std::vector<std::pair<unsigned,unsigned>>{{1601,3574},{1600,3575},{1079,2858},{1280,2411},{1080,2412},{540,1206},{2160,4824},{0,0},{65535,65535}})
-        assert(!shrinks(sizeOf(w,h)));
+        assert(!shrinks(sizeOf(w,h),~0u));
     assert(!shape(uint64_t(1)<<32|1280,2858) && !shape(1280,uint64_t(1)<<32|2858) && !shape(0,0) && !shape(~0ull,~0ull) && !shape(1280,65536+2858));
     assert(shape(1080/ZOOM,2412/ZOOM)==SizeOf && shape(1280,2858)==(ZOOM==1?sizeOf(1280,2858):0));
     puts("PASS steps, clock and limits as Linux has them, three sizes allowed, nothing above");
+}
+// The clock of the pipe: the calculation, and what the survey does with it.
+static void clocked() {
+    assert(mdpRunsAt(0,0x105,0x4e,0x2000)==500000000 && mdpRunsAt(0,0x105,0xab00004e,0x2000)==500000000); // above L: calibration
+    assert(mdpRunsAt(0,0x105,0x3a,0x9800)==375000000 && mdpRunsAt(0,0x104,0x4e,0x2000)==600000000); // half steps, and the most
+    assert(!mdpRunsAt(0,0x104,0x4e,0x2001) && !mdpRunsAt(0,0x103,0x4e,0x2000) && !mdpRunsAt(0,0x100,0x4e,0x2000) && !mdpRunsAt(0,0x105,65535,65535));
+    assert(mdpRunsAt(0,1,0,0)==19200000 && mdpRunsAt(0,3,0,0)==9600000);                             // the crystal: known, and too slow
+    for(unsigned source:{2,3,4,5,6,7})assert(!mdpRunsAt(0,source<<8|5,0x4e,0x2000));
+    assert(!mdpRunsAt(0,0,0x4e,0x2000) && !mdpRunsAt(0,~0u,0x4e,0x2000) && !mdpRunsAt(~0u,0x105,0x4e,0x2000) && !mdpRunsAt(~0u,~0u,~0u,~0u));
+    assert(!mdpRunsAt(0,0x105,0,0x2000) && !mdpRunsAt(0,0x105,~0u,0x2000) && !mdpRunsAt(0,0x105,0x4e,0) && !mdpRunsAt(0,0x105,0x4e,~0u) &&
+        !mdpRunsAt(0,0x105,0x10000,0x2000));
+    assert(!mdpRunsAt(1u<<31,0x105,0x4e,0x2000) && !mdpRunsAt(1,0x105,0x4e,0x2000) && !mdpRunsAt(1u<<4,0x105,0x4e,0x2000) &&
+        mdpRunsAt(2,0x105,0x4e,0x2000)==500000000);
+    // Without a rate the driver is the one without the scaler: 1:1 works, the switch stays on, and nothing is written elsewhere.
+    struct Case {unsigned at,value,denied;bool three,one;const char *what;};
+    const Case cases[]={{0,0,0,true,true,"500 MHz"},{0xaf00010,0x47,0,true,false,"455 MHz"},{0xaf00010,0x3a,0,false,false,"372 MHz"},
+        {0xaf080f0,0x405,0,false,false,"PLL1"},{0xaf080f0,~0u,0,false,false,"CFG all ones"},{0xaf080f0,0,0,false,false,"CFG zero"},
+        {0xaf080f0,1,0,false,false,"crystal"},{0xaf00010,~0u,0,false,false,"L all ones"},{0xaf00014,0,0,false,false,"alpha zero"},
+        {0xaf080ec,1u<<31,0,false,false,"root off"},{0,0,0xaf00010,false,false,"L not readable"},{0,0,0xaf080f0,false,false,"CFG not readable"}};
+    for(const auto &c:cases) {
+        handoff();odd();ignoreHint=ignoreTbi=true;r[C+0x10]=0x60;wc=0x344;scaling=1;Pairs::mode=0;
+        assert(shape(1600,3574) && clockNow()==~0u);                        // not read yet: the climb may start with it
+        char b[320];assert(pong_dpu_scale_format(b,sizeof b)>0 && strstr(b,"mdpMHz=0 "));
+        if(c.at)r[c.at]=c.value;
+        deny=c.denied;setTime(0);step(1);deny=0;
+        assert(writes.empty() && stats.ready.get()==1);
+        for(unsigned n=2;n<=4;n++){step(n);assert(stats.ready.get()==n);}
+        assert(!stats.blocked.get() && pllReads<=2 && pong_dpu_scale(-1)==1 && shape(1080,2412)==Full);
+        assert(!!shape(1280,2858)==c.three && !!shape(1600,3574)==c.one);
+        assert(show(0) && large(1,desks[0])==c.three);
+        if(!c.three)assert(stats.reason.get()==Input && !stats.blocked.get());
+        step(0);back();
+    }
+    // Every survey reads it again.
+    fresh();assert(shape(1280,2858) && pllReads==2);step(0);
+    r[0xaf080f0]=0x605;writes.clear();setTime(0);step(1);assert(!shape(1280,2858) && clockNow()==0 && pllReads==2);
+    step(0);r[0xaf080f0]=0x105;writes.clear();setTime(0);step(1);assert(shape(1280,2858) && clockNow()==500000000);step(0);
+    puts("PASS clock of the pipe: 500 MHz from its words, other sources, zeros, ones, off or not yet used leave the scaler off, 1:1 untouched");
 }
 static void switching() {
     for(const auto &d:desks) {
@@ -252,6 +290,7 @@ static void climbing() {
     const unsigned climbs=stats.climbs.get();for(int i=0;i<6000;i++)period();
     assert(stats.climbs.get()==climbs && !stats.blocked.get() && stats.phase.get()==unsigned(Phase::Frames) && stats.tries.get()==0);
     scaling=1;flips=stats.flips.get();assert(reach(8000,[&]{return stats.flips.get()>flips;}) && activeWidth==sizeOf(1600,3574));
+    assert(clockNow()==500000000);
     // The scaler fails: one fall, then copies without another try, and 1:1 comes back by itself.
     r[PP]|=1u<<26;period();assert(!device.level && !scaling && stats.error.get()==Fault);r[PP]&=~uint64_t(1u<<26);
     for(int i=0;i<12000;i++)period();
@@ -266,7 +305,7 @@ int main() {
         handoff();through(4);for(const auto &d:desks){assert(!large(0,d) && stats.reason.get()==Input && activeAddress==Gop);}
         assert(show(0) && !large(1,desks[0]));back();puts("PASS no other size in the enlarged raster");return 0;
     }
-    switching();faulty();inputs();compressed();climbing();
+    clocked();switching();faulty();inputs();compressed();climbing();
     memset(&stats,255,sizeof(stats));char b[320];const int n=pong_dpu_scale_format(b,sizeof b);assert(n>0 && n<int(sizeof b));
     printf("PASS longest counters %d bytes of %zu\n",n,sizeof b);
 }

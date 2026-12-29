@@ -252,10 +252,13 @@ static void larger(){
         // the copy of such a picture, and the read back of it for a snapshot
         if(ZOOM!=1)continue;
         assert(PongMode::blit(panel(),GopBytes,4320,src.data(),src.size()*4,row,whole,panelRect,false,nullptr,0xff000000));
-        front.invalidate();front.finish(59,4320,front.begin(0),true);assert(front.pid==59);
+        assert(front.eligible(nullptr,0x42475241,0,whole,panelRect,w,h)==59);
+        PongSnap::state=PongSnap::Armed;assert(!front.begin(59) && PongSnap::state==PongSnap::Armed);PongSnap::state=PongSnap::Free;
+        front.finish(59,4320,nullptr,true);assert(front.pid==59);
         PongSnap::attach(&display,&loop,serve);
         decode(take(PongSnap::Whole),1,"gop");
         PongSnap::detach(&display);
+        assert(front.eligible(nullptr,0x42475241,0,panelRect,panelRect)==59 && !front.shrunk);
     }
     puts("PASS larger desktops: bilinear snapshot within its bounds, whole surfaces only, copied ones can be read back");
 }
