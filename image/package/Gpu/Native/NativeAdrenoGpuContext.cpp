@@ -10,6 +10,14 @@ static const uint64_t kIovas[GpuBufferCount]={GpuSqeIova,GpuRingIova,GpuMemptrsI
     GpuPreemptRecordIova,GpuPreemptRecord1Iova,GpuPreemptSmmuIova,GpuPreemptSmmu1Iova,GpuRing1Iova,GpuMemptrs1Iova};
 static const size_t kBytes[GpuBufferCount]={GpuSqeBytes,GpuRingBytes,GpuPageBytes,GpuPageBytes,GpuPageBytes,
     GpuPreemptRecordBytes,GpuPreemptRecordBytes,GpuPageBytes,GpuPageBytes,GpuRingBytes,GpuPageBytes};
+/* As msm maps them on a chip with APRIV (CP_APRIV_CNTL): the microcode is read-only, the rings, their memptrs, the power-up list and the
+ * preemption state are for the CP's privileged side alone, so that no shader of any process reads or writes them. The scratch page is not:
+ * the first submissions run from it as an IB. */
+static unsigned rights(unsigned buffer)
+{
+    if(kIovas[buffer]==GpuSqeIova)return ArmSmmu4KRead|ArmSmmu4KExecute;
+    return kIovas[buffer]==GpuScratchIova?ArmSmmu4KRead|ArmSmmu4KWrite:ArmSmmu4KRead|ArmSmmu4KWrite|ArmSmmu4KPrivileged;
+}
 namespace {
 struct GpuCtxOobScope {
     void (*release)(void *)=nullptr;
@@ -117,7 +125,7 @@ IOReturn NativeAdrenoGpuContext::bringUpStreams(const ArmSmmu4KIo *io,unsigned b
          * Map the 64 KiB read-only zero page at VA 0x0..0xFFFF (read-only, no execute) for null-CBV reads. */
         status=vm_.map(&zero_page_,0,GpuZeroPageIova,1u,0,2,&zero_handle_);
         for(unsigned i=0;!status && i<GpuBufferCount;++i)
-            status=vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&handles_[i]);
+            status=vm_.map(&buffers_[i],0,kIovas[i],rights(i),0,2,&handles_[i]);
         report->spans=uint32_t(vm_.spanCount());
     }
     if(!status) {
@@ -176,7 +184,7 @@ IOReturn NativeAdrenoGpuContext::createVm(NativeAdrenoProcessVm **out)
     if(!status)status=p->vm_.map(&zero_page_,0,GpuZeroPageIova,1u,0,2,&p->zero_handle_);
     for(unsigned i=0;!status && i<GpuBufferCount;++i) {
         native_adreno_table_switches[7]=4+i;
-        status=p->vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&p->handles_[i]);
+        status=p->vm_.map(&buffers_[i],0,kIovas[i],rights(i),0,2,&p->handles_[i]);
     }
     if(status) {
         native_adreno_table_switches[6]=uint32_t(status);
