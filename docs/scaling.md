@@ -1,6 +1,6 @@
 # Larger desktops through the display controller's scaler
 
-State 2026-12-29: built and tested on the register model, **not yet on the phone**.
+State 2026-12-29: works on the phone in all three sizes, window drags at 106 to 111 fps, no faults. The picture on the panel has not been judged by eye yet.
 
 System Settings > Displays offers 640x1429, 672x1501 and 800x1787 points. macOS then draws one surface of twice that size and leaves the display at 1080x2412.
 The pipe (VIG0, QSEED3 3.1) reads that surface and shrinks it. Before, the processor did it for every picture: nearest neighbour, 69 fps in a window drag instead of 110.
