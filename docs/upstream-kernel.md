@@ -34,7 +34,8 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
   `IOHIDAsyncReportQueue`, `IOSkywalk*Queue`, `IOUserNetwork*Queue`, `IOAVIISAudioDMAEventSource`. Whether one of them explains a problem we have
   (Bluetooth nudge, Wi-Fi rejoin) is not known.
 - With power management alive macOS can sleep the whole system. Since 30 December the way back exists: S's hook (`sheng-platform-sleep.patch`) and
-  our wake sources (`image/package/Sleep`: the power key's interrupt through PDC and arbiter, an alarm for tests). `kern.pong_sleep=1` arms them;
+  our wake sources (`image/package/Sleep`): the power key, by its interrupt through PDC and arbiter and by a look at it once a second, and macOS's
+  planned wake-ups (alarms, housekeeping), for which S has no driver at all. `kern.pong_sleep=1` arms them;
   macOS is still told not to sleep (`pmset -a disablesleep 1`) until a real press of the key has been seen to wake the phone.
 - Three things S does not have, all needed here: `IOService::PMinit` asks the same compiler question about `powerChangeDone`, so the root domain
   never heard that its own change was done and hung half asleep (`fPCDFunctionOverride`); `PSCI CPU_ON` for a core that went off by itself; the

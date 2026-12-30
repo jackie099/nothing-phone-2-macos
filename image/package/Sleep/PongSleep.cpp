@@ -3,9 +3,10 @@
 // masked while the other cores are off. After UniXNU-sheng package/ShengSleep.cpp and ButtonProbe.cpp; here without a lid, so the pin
 // controller is not touched at all (GPIO 28 to 31 belong to TrustZone, looking at them resets the phone).
 // - The power key, by the interrupt of the PMIC arbiter (spmi@c400000, version 7, EE 0): PDC pin 1, SPI 481. While the phone is awake the
-//   interrupt is only acknowledged; Panel/PowerKey.h looks at the key itself.
-// - An alarm: kern.pong_sleep_alarm=SECONDS ends every sleep after that time, for tests without a hand on the phone.
-// - Every 10 s the hypervisor's watchdog is fed (pong-ramlog.patch arms it, 32 s). It resets a phone that does not come back.
+//   interrupt is only acknowledged; Panel/PowerKey.h looks at the key itself. Asleep we look too, once a second, in case the interrupt is lost.
+// - The clock: macOS's planned wake-ups (alarms, housekeeping, "pmset relative wake SECONDS" for tests). There is no clock chip the kernel could
+//   set, ArmCpu's timer runs through the sleep.
+// - Once a second the hypervisor's watchdog is fed (pong-ramlog.patch arms it, 32 s). It resets a phone that does not come back.
 // Nothing sleeps by itself: macOS decides, "pmset -a disablesleep 1" forbids it, and until root sets kern.pong_sleep=1 there is no wake source.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
@@ -13,6 +14,8 @@
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/IOPMPrivate.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include "PongSleep.h"
 
@@ -34,6 +37,7 @@ struct armcpu_sleep_stats {
 static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 48, "ArmCpuSleep.h");
 extern "C" {
 int armcpu_sleep_register(const armcpu_sleep_board *);
+uint32_t armcpu_sleep_alarm(int set, uint32_t seconds);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
@@ -62,6 +66,7 @@ Window observers, channels, pending, pdc;
 uint32_t channelCount, key;   // key: the channel of the PON block
 pong_sleep_status status;
 volatile int source;
+uint64_t alarms[PongAlarms];   // UTC, the relative one in seconds from the beginning of the sleep; 0 none
 
 void barrier() {__asm__ volatile("dsb sy" ::: "memory");}
 void count(uint32_t &n) {__atomic_fetch_add(&n, 1u, __ATOMIC_RELAXED);}
@@ -167,10 +172,25 @@ int setupKey() {
 }
 
 // The boot core alone, interrupts masked.
-void prepare() {source = PongWakeNone;}
+void prepare() {
+    source = PongWakeNone;
+    // A press from before whose interrupt was lost would end every sleep at its first look.
+    if (const uint32_t old = channels.r(kChannelStep * key + kIrqStatus)) {
+        channels.w(kChannelStep * key + kIrqClear, old);
+        write(kLatchedClear, uint8_t(old));
+    }
+}
 void restore() {}
 int shouldWake(uint32_t intid) {
     bool ours = false;
+    if (intid == PONG_SLEEP_LOOK) {
+        uint8_t level = 0;
+        ++status.looks;
+        if (read(kLevel, &level)) {level = 0; ++status.blind;}
+        if (!pong_sleep_key_wakes(level, channels.r(kChannelStep * key + kIrqStatus))) return 0;
+        source = PongWakeKeySeen;
+        return 1;
+    }
     if (intid != PONG_SLEEP_KEY_INTID || !acknowledge(true, ours)) return 0;
     source = PongWakeKey;
     return 1;
@@ -184,7 +204,38 @@ void feed() {
                      "x15", "x16", "x17", "memory");
 }
 const uint32_t wakeSources[] = {PONG_SLEEP_KEY_INTID};
-const armcpu_sleep_board board = {prepare, shouldWake, restore, wakeSources, 1, feed, 10};
+const armcpu_sleep_board board = {prepare, shouldWake, restore, wakeSources, 1, feed, 1};
+
+// macOS says when it wants to be woken: before every sleep, and for the user's alarms whenever they change. IOPMrootDomain keeps the reason.
+void setAlarm() {
+    clock_sec_t now;
+    clock_usec_t part;
+    clock_get_calendar_microtime(&now, &part);
+    status.alarm = pong_sleep_length(alarms, now);
+    armcpu_sleep_alarm(1, status.alarm);
+}
+IOReturn alarmChanged(OSObject *, const OSSymbol *, OSObject *value, uintptr_t which) {
+    uint64_t at = 0;
+    if (which == PongAlarmRelative) {
+        if (const OSNumber *n = OSDynamicCast(OSNumber, value)) at = n->unsigned32BitValue();
+    } else if (const OSData *data = OSDynamicCast(OSData, value); data && data->getLength() == sizeof(IOPMCalendarStruct)) {
+        const auto *c = static_cast<const IOPMCalendarStruct *>(data->getBytesNoCopy());
+        at = pong_sleep_seconds(c->year, c->month, c->day, c->hour, c->minute, c->second);
+    }
+    alarms[which] = at;
+    if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) setAlarm();
+    return kIOReturnSuccess;
+}
+bool takeAlarms(IOPMrootDomain *root) {
+    static const char *const names[PongAlarms] = {kIOPMSettingDebugWakeRelativeKey, kIOPMSettingAutoWakeCalendarKey,
+                                                  kIOPMSettingMaintenanceWakeCalendarKey, kIOPMSettingSleepServiceWakeCalendarKey};
+    static OSObject *handles[PongAlarms];
+    for (unsigned i = 0; i < PongAlarms; ++i) {
+        const OSSymbol *const list[] = {OSSymbol::withCString(names[i]), nullptr};
+        if (!list[0] || root->registerPMSettingController(const_cast<const OSSymbol **>(list), alarmChanged, nullptr, i, &handles[i])) return false;
+    }
+    return true;
+}
 
 // Root domain's messages to drivers. Every change of what the system can do comes as a capability change; a dark wake (only for housekeeping,
 // macOS sleeps again soon) sends nothing else. macOS decides on a full wake itself, but it has to hear that there is a user.
@@ -196,21 +247,25 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
     if (will && !to) {
         source = PongWakeNone;
         __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+        setAlarm();
         count(status.sleeps);
-        IOLog("pong-sleep: going to sleep\n");
+        IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
     }
     // Registering brings a first message about what the system can do already: that is no wake.
     if (!to || from || !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
     IOPMrootDomain *root = IOService::getPMRootDomain();
+    const uint32_t reason = armcpu_sleep_stats.last_reason;
     if (will) {
-        if (source == PongWakeKey) root->claimSystemWakeEvent(root, 1 /* kIOPMWakeEventSource */, "power key");
+        // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
+        if (source) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
+        else if (reason == PongArmWakeTimer) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
+        // macOS plans these anew before each sleep.
+        alarms[PongAlarmRelative] = alarms[PongAlarmMaintenance] = alarms[PongAlarmService] = 0;
         return kIOReturnSuccess;
     }
-    const uint32_t reason = armcpu_sleep_stats.last_reason;
     __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
     count(status.wakes);
-    // The alarm is for tests: they want to see everything come back.
-    if (source == PongWakeKey || reason == PongArmWakeTimer) root->requestUserActive(root, "pong-sleep");
+    if (source) root->requestUserActive(root, "power key");
     IOLog("pong-sleep: woke by %s after %llu ms\n", pong_sleep_woke_by(reason, source), armcpu_sleep_stats.asleep_ticks / 19200);
     return kIOReturnSuccess;   // maxWaitForReply stays 0: nothing to wait for
 }
@@ -222,6 +277,7 @@ extern "C" int pong_sleep_start(void) {   // PongSleepControl.c, one at a time
     if (armcpu_sleep_register(&board)) return -1;   // not started with platform-sleep=1; may be asked again
     int state = setupKey();
     if (!state && !registerPrioritySleepWakeInterest(sleepWake, nullptr, nullptr)) state = -8;
+    if (!state && !takeAlarms(IOService::getPMRootDomain())) state = -10;
     status.state = state ? state : 1;
     return state;
 }

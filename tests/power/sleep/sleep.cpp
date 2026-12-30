@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <map>
 #include <string>
 #include <vector>
@@ -22,10 +23,33 @@ template <class... A> static void IOLog(const char *f, A... a) {
     if constexpr (sizeof...(a) == 0) snprintf(line, sizeof line, "%s", f); else snprintf(line, sizeof line, f, a...);
     said.push_back(line);
 }
+struct OSObject {virtual ~OSObject() {}};
+struct OSNumber : OSObject {uint32_t n; OSNumber(uint32_t v) : n(v) {} uint32_t unsigned32BitValue() const {return n;}};
+struct IOPMCalendarStruct {uint32_t year; uint8_t month, day, hour, minute, second, selector;};
+struct OSData : OSObject {
+    std::vector<uint8_t> b; OSData(const void *p, size_t n) : b((const uint8_t *)p, (const uint8_t *)p + n) {}
+    unsigned getLength() const {return unsigned(b.size());} const void *getBytesNoCopy() const {return b.data();}
+};
+struct OSSymbol : OSObject {std::string s; static const OSSymbol *withCString(const char *c) {auto *o = new OSSymbol; o->s = c; return o;}};
+#define OSDynamicCast(T, o) dynamic_cast<const T *>(o)
+#define kIOPMSettingAutoWakeCalendarKey "WakeByCalendarDate"
+#define kIOPMSettingDebugWakeRelativeKey "WakeRelativeToSleep"
+#define kIOPMSettingMaintenanceWakeCalendarKey "MaintenanceWakeCalendarDate"
+#define kIOPMSettingSleepServiceWakeCalendarKey "SleepServiceWakeCalendarKey"
+enum {kIOPMWakeEventSource = 1};
+typedef unsigned long clock_sec_t; typedef int clock_usec_t;
+static clock_sec_t today = 1798600000;
+static void clock_get_calendar_microtime(clock_sec_t *s, clock_usec_t *u) {*s = today; *u = 0;}
+typedef IOReturn (*Setting)(OSObject *, const OSSymbol *, OSObject *, uintptr_t);
 struct IOPMrootDomain {
-    unsigned active = 0, claimed = 0;
+    unsigned active = 0, claimed = 0; std::string why;
+    std::map<std::string, std::pair<Setting, uintptr_t>> settings;
     void requestUserActive(IOPMrootDomain *, const char *) {++active;}
-    void claimSystemWakeEvent(IOPMrootDomain *, unsigned, const char *) {++claimed;}
+    void claimSystemWakeEvent(IOPMrootDomain *, unsigned flags, const char *reason) {CHECK(flags == 1); ++claimed; why = reason;}
+    IOReturn registerPMSettingController(const OSSymbol *list[], Setting f, OSObject *, uintptr_t which, OSObject **handle) {
+        CHECK(handle && list[0] && !list[1]); settings[list[0]->s] = {f, which}; return 0;
+    }
+    void set(const char *name, OSObject *value) {const auto &s = settings.at(name); CHECK(!s.first(nullptr, nullptr, value, s.second));}
 };
 static IOPMrootDomain power;
 struct IOService {static IOPMrootDomain *getPMRootDomain() {return &power;}};
@@ -93,6 +117,8 @@ static uint32_t attached; static void (*handler)(void *); static unsigned fed;
 static const armcpu_sleep_board *given; static bool sleepPossible = true;
 volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern "C" int armcpu_sleep_register(const armcpu_sleep_board *b) {if (!sleepPossible) return 46; given = b; return 0;}
+static uint32_t length = 77;
+extern "C" uint32_t armcpu_sleep_alarm(int set, uint32_t s) {CHECK(set); length = s; return s;}
 extern "C" int armcpu_spi_attach(uint32_t id, bool edge, void (*f)(void *), void *, uint32_t *, uint64_t *) {CHECK(!edge); attached = id; handler = f; return 0;}
 static pong_sleep_status now() {pong_sleep_status s; pong_sleep_get(&s); return s;}
 
@@ -104,7 +130,26 @@ static void change(unsigned flags, unsigned from, unsigned to) {
 }
 enum {Will = 1, Did = 2};
 
+static OSData date(uint64_t t) {
+    time_t s = time_t(t); tm g; gmtime_r(&s, &g);
+    IOPMCalendarStruct c = {uint32_t(g.tm_year + 1900), uint8_t(g.tm_mon + 1), uint8_t(g.tm_mday), uint8_t(g.tm_hour), uint8_t(g.tm_min), uint8_t(g.tm_sec), 0};
+    return OSData(&c, sizeof c);
+}
+static void clocks() {
+    // Every day until 2100 against the C library, each at another time of the day.
+    for (uint64_t t = 0; t < 4102444800ull; t += 86400 + 3671) {
+        const OSData d = date(t); const auto *c = static_cast<const IOPMCalendarStruct *>(d.getBytesNoCopy());
+        CHECK(pong_sleep_seconds(c->year, c->month, c->day, c->hour, c->minute, c->second) == t);
+    }
+    CHECK(!pong_sleep_seconds(0, 0, 0, 0, 0, 0) && !pong_sleep_seconds(2026, 13, 1, 0, 0, 0) && !pong_sleep_seconds(2026, 0, 1, 0, 0, 0) && !pong_sleep_seconds(1969, 12, 31, 0, 0, 0));
+    const uint64_t none[PongAlarms] = {}, past[PongAlarms] = {0, 5, 100, 99}, some[PongAlarms] = {0, 500, 160, 0}, soon[PongAlarms] = {30, 500, 160, 0}, late[PongAlarms] = {90, 0, 160, 0};
+    CHECK(pong_sleep_length(none, 100) == 0 && pong_sleep_length(past, 100) == 0 && pong_sleep_length(some, 100) == 60 && pong_sleep_length(soon, 100) == 30 && pong_sleep_length(late, 100) == 60);
+    const uint64_t far[PongAlarms] = {0, 1ull << 40, 0, 0};
+    CHECK(pong_sleep_length(far, 100) == 0x7fffffff);
+}
+
 int main() {
+    clocks();
     sleepPossible = false;
     CHECK(pong_sleep_start() == -1 && now().state == 0 && !attached && !chip.writes);   // without the boot argument nothing is touched, and it may be asked again
     sleepPossible = true;
@@ -114,7 +159,7 @@ int main() {
     CHECK(chip.pon[0x11] == 0xc0 && chip.pon[0x12] == 0xc1 && chip.pon[0x13] == 0x80 && chip.pon[0x15] == 0x80 && chip.access[7] == 1);
     const unsigned written = chip.writes;
     CHECK(pong_sleep_start() == 0 && chip.writes == written);   // twice is once
-    CHECK(given && given->wake_spi_count == 1 && given->wake_spis[0] == 513 && given->tick_s == 10);
+    CHECK(given && given->wake_spi_count == 1 && given->wake_spis[0] == 513 && given->tick_s == 1 && power.settings.size() == 4);
     given->tick(); CHECK(fed == 1);
 
     // Awake: a press is acknowledged, the line drops, other blocks are only cleared.
@@ -134,6 +179,7 @@ int main() {
     CHECK(sheng_system_sleeping == 1 && now().sleeps == 1);
     change(Did, 9, 0);
     CHECK(sheng_system_sleeping == 1);
+    CHECK(length == 0);   // nothing planned: only the key ends it
     given->prepare();
     chip.status[40] = 1; CHECK(!given->should_wake(513) && !chip.line());
     CHECK(!given->should_wake(240));
@@ -141,7 +187,7 @@ int main() {
     given->restore();
     armcpu_sleep_stats.last_reason = 1; armcpu_sleep_stats.asleep_ticks = 19200000ull * 3;
     change(Will, 0, 9);
-    CHECK(sheng_system_sleeping == 1 && power.claimed == 1 && !power.active);
+    CHECK(sheng_system_sleeping == 1 && power.claimed == 1 && power.why == "power key" && !power.active);
     change(Did, 0, 9);
     CHECK(!sheng_system_sleeping && power.claimed == 1 && power.active == 1 && now().wakes == 1 && now().ms == 3000);
     CHECK(said.back() == "pong-sleep: woke by power key after 3000 ms\n");
@@ -152,13 +198,39 @@ int main() {
     change(Will, 9, 0); given->prepare(); chip.press(true); chip.press(false); CHECK(given->should_wake(513)); handler(nullptr); CHECK(!chip.line());
     change(Will, 0, 9); change(Did, 0, 9); CHECK(power.active == 2);
 
-    // The alarm brings the screen back as well, and claims nothing. A wake by anything else stays dark.
-    change(Will, 9, 0); given->prepare(); armcpu_sleep_stats.last_reason = 2;
+    // The interrupt got lost: a look finds the key held down, or that it was pressed; one from before the sleep does not count.
+    chip.press(true); chip.press(false); CHECK(chip.line());
+    change(Will, 9, 0); given->prepare(); CHECK(!chip.line() && !given->should_wake(27));
+    chip.press(true); CHECK(given->should_wake(27) == 1 && now().source == PongWakeKeySeen);
+    chip.press(false); CHECK(given->should_wake(27) == 1);
+    armcpu_sleep_stats.last_reason = 1;
     change(Will, 0, 9); change(Did, 0, 9);
-    CHECK(power.claimed == 2 && power.active == 3 && said.back().find("alarm") != std::string::npos);
-    change(Will, 9, 0); given->prepare(); armcpu_sleep_stats.last_reason = 3;
+    CHECK(power.active == 3 && power.claimed == 3 && power.why == "power key" && said.back().find("power key, seen") != std::string::npos);
+    handler(nullptr); CHECK(!chip.line());
+    chip.observedStatus = 1 | 4;   // the arbiter refuses: no key
+    chip.pon[0x10] |= 0x80; change(Will, 9, 0); given->prepare(); CHECK(!given->should_wake(27) && now().blind == 1 && now().looks == 4); change(Will, 0, 9); change(Did, 0, 9);
+    chip.observedStatus = 1; chip.pon[0x10] = 0;
+    CHECK(power.active == 3 && power.claimed == 3);
+
+    // The clock: the earliest of macOS's wake-ups counts; it is told "rtc" and decides about the screen itself.
+    OSData user = date(today + 3600), house = date(today + 900), service = date(today + 700), never = date(0);
+    static_cast<IOPMCalendarStruct *>(const_cast<void *>(never.getBytesNoCopy()))->year = 0;
+    OSNumber twenty(20);
+    power.set("WakeByCalendarDate", &user); power.set("MaintenanceWakeCalendarDate", &house);
+    CHECK(length == 0);   // awake: only noted
+    change(Will, 9, 0); CHECK(length == 900 && now().alarm == 900 && said.back() == "pong-sleep: going to sleep, for 900 s at most\n");
+    power.set("SleepServiceWakeCalendarKey", &service); CHECK(length == 700);   // still on the way to sleep
+    given->prepare(); armcpu_sleep_stats.last_reason = 2; today += 700;
+    change(Will, 0, 9); CHECK(power.claimed == 4 && power.why == "rtc");
+    change(Did, 0, 9); CHECK(power.active == 3 && said.back().find("clock") != std::string::npos);
+    change(Will, 9, 0); CHECK(length == 2900);   // the housekeeping ones are over, the user's stays
     change(Will, 0, 9); change(Did, 0, 9);
-    CHECK(power.active == 3 && said.back().find("storm") != std::string::npos && now().sleeps == 4 && now().wakes == 4);
+    power.set("WakeRelativeToSleep", &twenty); change(Will, 9, 0); CHECK(length == 20); change(Will, 0, 9); change(Did, 0, 9);
+    power.set("WakeByCalendarDate", &never); change(Will, 9, 0); CHECK(length == 0);
+    power.set("WakeByCalendarDate", &twenty); power.set("WakeRelativeToSleep", &user); CHECK(length == 0);   // not what they should be
+    given->prepare(); armcpu_sleep_stats.last_reason = 3; const unsigned claimed = power.claimed;
+    change(Will, 0, 9); change(Did, 0, 9);
+    CHECK(power.active == 3 && power.claimed == claimed && said.back().find("storm") != std::string::npos && now().sleeps == now().wakes);
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;

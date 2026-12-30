@@ -7,14 +7,18 @@
 #define PONG_SLEEP_KEY_INTID (32u + 481u)   // the PMIC arbiter's interrupt (PDC pin 1), with the PMK8350's power key behind it
 #define PONG_SLEEP_KEY_BIT 0x80u            // interrupt 7 of its PON block
 #define PONG_SLEEP_IDLE_LIMIT 1000u
+#define PONG_SLEEP_LOOK 27u                 // what ArmCpu asks about after each tick: its own timer, no wake source of ours
 
-enum pong_wake {PongWakeNone, PongWakeKey};
+enum pong_wake {PongWakeNone, PongWakeKey, PongWakeKeySeen};   // Seen: not by its interrupt, but by looking once a second
+enum pong_alarm {PongAlarmRelative, PongAlarmUser, PongAlarmMaintenance, PongAlarmService, PongAlarms};   // macOS's wake-ups, by setting
 enum {PongArmWakeTimer = 2, PongArmWakeStorm = 3, PongArmWakePowerdown = 4};   // ArmCpuSleep.h, armcpu_wake_reason
 
 struct pong_sleep_status {
     int state;   // 0 not started, 1 ready, negative: the step that failed, -9 the key's line never ended and was masked
     int source;
     uint32_t channel, pdc, interrupts, foreign, sleeps, wakes;
+    uint32_t alarm;   // seconds the last sleep could last at most, 0: no end
+    uint32_t looks, blind;   // at the key while asleep, and how many of them the arbiter refused
     uint32_t phase, entries, reason, intid, spurious, masked, ticks, unarmed, failures;   // ArmCpu's
     uint64_t ms;
 };
@@ -24,8 +28,8 @@ static inline int pong_sleep_key_wakes(uint8_t level, uint32_t latched) {return 
 
 static inline const char *pong_sleep_woke_by(uint32_t reason, int source)
 {
-    if (source == PongWakeKey) return "power key";
-    if (reason == PongArmWakeTimer) return "alarm";
+    if (source) return source == PongWakeKey ? "power key" : "power key, seen";
+    if (reason == PongArmWakeTimer) return "clock";
     return reason == PongArmWakeStorm ? "storm" : reason == PongArmWakePowerdown ? "powerdown" : "nothing";
 }
 
@@ -34,5 +38,22 @@ static inline int pong_sleep_line_broken(uint32_t *idle, int ours)
 {
     if (ours) {*idle = 0; return 0;}
     return ++*idle >= PONG_SLEEP_IDLE_LIMIT;
+}
+
+// IOPMCalendarStruct, which is UTC, as seconds since 1970; 0 for "no wake-up" (year 0) and for no date at all.
+static inline uint64_t pong_sleep_seconds(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second)
+{
+    if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) return 0;
+    const uint32_t y = year - (month < 3), m = (month + 9) % 12;   // the year begins in March: the leap day is its last
+    const uint64_t days = (uint64_t)y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719468;
+    return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+// How long to sleep: until the first wake-up still to come, or `relative` seconds if that is sooner. 0: for ever.
+static inline uint32_t pong_sleep_length(const uint64_t at[PongAlarms], uint64_t now)
+{
+    uint64_t least = at[PongAlarmRelative];
+    for (int i = PongAlarmUser; i < PongAlarms; ++i)
+        if (at[i] > now && (!least || at[i] - now < least)) least = at[i] - now;
+    return least > 0x7fffffff ? 0x7fffffff : (uint32_t)least;
 }
 #endif
