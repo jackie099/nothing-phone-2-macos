@@ -487,8 +487,9 @@ extern "C" int pong_sleep_gpu(int set, int rests) {
     if (set) status.gpuRests = rests;
     return status.gpuRests;
 }
-// For tests: the clock rings while the phone is awake (kern.pong_sleep_stats counts it), 0 takes it back.
+// Until the key has ended a sleep no other lasts longer (setAlarm), 0: no limit.
 extern "C" void pong_sleep_longest(uint32_t most) {status.longest = most;}
+// For tests: the clock rings while the phone is awake (kern.pong_sleep_stats counts it), 0 takes it back.
 extern "C" int pong_sleep_ring(uint32_t after) {
     const boolean_t enabled = ml_set_interrupts_enabled(false);
     const bool done = status.state > 0 && canRing && setRing(after);

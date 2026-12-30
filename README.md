@@ -11,12 +11,13 @@ Everything the phone's macOS image and graphics driver are built from, in one pl
 | `build/` | Its scripts for the build host, and `base.sha256`: the board that the build host starts from (track base45d) |
 | `build/45d3308/` | How that starting point was made from UniXNU 45d3308, and our changes to UniXNU's own scripts (`docs/upstream-kernel.md`) |
 | `check.py` | Is a clean-up only a clean-up? Compares all compiled files with the last full image |
-| `driver/` | The Metal driver (NativeMetal V2), a repository of its own because it follows the public project. Branch `pong` is ours |
+| `driver/` | The Metal driver (NativeMetal V2), a repository of its own because it follows the public project. Branch `next` is ours: what the phone runs |
 | `mesa/pong.patch` | Our changes to Mesa 85fda3b, whose shader compiler is in the driver |
 | `build-driver.sh` | Builds `driver/` for the phone (80 s) |
 | `driver.path` | The built driver that goes into the next image |
 | `phone/` | Scripts and plug-ins that are installed on the phone itself |
-| `tests/` | Host tests: `tests/run.sh`. No phone needed |
+| `tests/` | Host tests: `tests/run.sh` (about 8 minutes on a quiet Mac). No phone needed |
+| `docs/` | How the larger parts work: [layers](docs/layers.md) and [scaling](docs/scaling.md) of the desktop, [system sleep](docs/sleep.md), and what comes from UniXNU ([kernel](docs/upstream-kernel.md), [parts](docs/upstream-parts.md)) |
 
 ## Rules
 - Only code that ran on the phone goes to `main`. A tag `works-DATE` marks a state whose image was booted and checked.
@@ -26,4 +27,4 @@ Everything the phone's macOS image and graphics driver are built from, in one pl
   another one. For a small change take a part in a patch instead (`pong-root.patch`).
 - A kernel source that is in `image/xnu` is edited only there: the parts of `pong-reset.patch` for these files are not used, and have to stay as they are.
   The build also refuses any change to `patches/xnu-12377/series`.
-- Switches (`kern.pong_*`) are used by scripts on the phone (`../notes/desktop-up`): do not rename them.
+- Switches (`kern.pong_*`) are used by the scripts in `phone/`, which are installed on the phone by hand: do not rename them.
