@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 
-enum { PONG_SLICES = 8 };  /* a picture in so many parts, each with its own working memory: more than fast cores, so that a slow one gets less */
+enum { PONG_SLICES = 4 };  /* a picture in so many parts, each with its own working memory: as many as there are fast cores. With 8 the slow ones
+                            * took their share too and nothing was ready earlier: 76 ms of all cores for 1920x1080 instead of 47. */
 
 struct pong_shape {
     struct pong_size sensor;

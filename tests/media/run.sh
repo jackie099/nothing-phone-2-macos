@@ -2,7 +2,8 @@
 # run.sh [mic|speaker|camera|camera-device|video|video-apps|video-faults|sensors|sharing|bell|usb|ucsi|battery|lights|quiet ...]: host tests of
 # sound, camera, video decoder, sensors and the doorbells that let workers sleep, on the Mac (arm64). They compile the files of image/
 # as they are against made-up hardware. No phone, no network. Tests in real time (camera-device, usb, quiet) can fail on a busy Mac.
-# Without a name: everything but camera-mistakes and video-all, which take several minutes and are for a change of the driver or of a test:
+# Without a name: everything but these:
+#   camera-pictures  only phone/camera, seconds instead of a minute and a half; part of camera
 #   camera-mistakes [PART/OF] [WORDS]   breaks the camera driver on purpose, about 150 times; each has to be caught
 #   video-all                           a fault at every access and not at every 7th
 # V=1: with the whole output. Firmware of this phone is only read, never copied; without it the parts that need it are SKIPPED:
@@ -325,7 +326,7 @@ quiet() {
 if [[ ${1:-} == camera-mistakes ]]; then shift; exec "$here/camera/mistakes.sh" "$@"; fi
 for part in "${@:-mic speaker camera camera-device video video-apps video-faults sensors sharing bell usb ucsi battery lights quiet}"; do for p in $part; do
   case $p in
-    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|battery|lights|quiet) $p;; camera-device) camera_device;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
+    mic|speaker|camera|video|sensors|sharing|bell|usb|ucsi|battery|lights|quiet) $p;; camera-device) camera_device;; camera-pictures) check "camera, noise and detail of the pictures" pictures; check "camera, exposure" exposure; done_with_these;; video-apps) video_apps;; video-faults) video_faults 7;; video-all) video_faults 1;;
     *) echo "no such part: $p"; exit 2;;
   esac
 done; done

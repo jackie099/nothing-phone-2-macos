@@ -9,7 +9,8 @@
 //                                 -> colour matrix
 //
 // greenRow(), colourRow() and buildTaps() are theirs. Changed for our sensors: the first line begins with green, only the columns that are
-// shown are worked on, the products are of 16 bits (half the multiplications), the matrix is that of the camera. Left out: the 8 bit output,
+// shown are worked on, the products are of 16 bits (half the multiplications), the matrix is that of the camera. Halves and
+// differences are one instruction each, resampleRow() looks its columns up in a table. Left out: the 8 bit output,
 // the 1:1 cut-out, the lens shading. More than two pixels of the sensor to one of the picture are too many for 4 taps; develop.c makes those lines.
 #ifndef OPD2515_RAW_HD_ISP_H
 #define OPD2515_RAW_HD_ISP_H
@@ -58,6 +59,12 @@ static inline S16x8 clampTo(S16x8 v, int32_t low, int32_t high) {
     v = (v < l) ? l : v;
     return (v > h) ? h : v;
 }
+// (a + b) / 2, a + b / 2 and a + |b - c| in one instruction each.
+static inline S16x8 mid(S16x8 a, S16x8 b) { return reinterpret_cast<S16x8>(vhaddq_s16(reinterpret_cast<int16x8_t>(a), reinterpret_cast<int16x8_t>(b))); }
+static inline S16x8 addHalf(S16x8 a, S16x8 b) { return reinterpret_cast<S16x8>(vsraq_n_s16(reinterpret_cast<int16x8_t>(a), reinterpret_cast<int16x8_t>(b), 1)); }
+static inline U16x8 addDiff(U16x8 a, S16x8 b, S16x8 c) {
+    return reinterpret_cast<U16x8>(vabaq_s16(reinterpret_cast<int16x8_t>(a), reinterpret_cast<int16x8_t>(b), reinterpret_cast<int16x8_t>(c)));
+}
 static inline U16x8 absDiff(S16x8 a, S16x8 b) {
     return reinterpret_cast<U16x8>(((a > b) ? a : b) - ((a > b) ? b : a));
 }
@@ -75,6 +82,8 @@ struct HdPlan {
     int16_t  lineTap[kMaxLines][4];      // Q15
     uint16_t smpPos[kMaxLine];           // first of 4 source columns, from firstCell on
     int16_t  smpTap[4][kMaxLine];        // Q15
+    uint16_t eightPos[kMaxLine / 8u + 1u];                 // the smallest smpPos of eight, and where in two vectors from there each of them lies
+    alignas(16) uint8_t eightPick[kMaxLine / 8u + 1u][16];
 };
 
 static inline double sinc(double x) {
@@ -126,6 +135,15 @@ static inline void makeHdPlan(const pong_shape &s, HdPlan *p) {
         p->smpPos[i] = static_cast<uint16_t>(p->smpPos[i] - 2u * p->firstCell);
         for (uint32_t k = 0u; k < 4u; ++k) p->smpTap[k][i] = tap[i][k];
     }
+    // At most 2 pixels of the sensor to one: eight outputs begin within 16 source columns.
+    for (uint32_t i = 0u; i < s.w; i += 8u) {
+        const uint32_t end = std::min(i + 8u, s.w), low = std::min(p->smpPos[i], p->smpPos[end - 1u]);
+        p->eightPos[i / 8u] = static_cast<uint16_t>(low);
+        for (uint32_t k = i; k < end; ++k) {
+            p->eightPick[i / 8u][2u * (k - i)] = static_cast<uint8_t>(2u * (p->smpPos[k] - low));
+            p->eightPick[i / 8u][2u * (k - i) + 1u] = static_cast<uint8_t>(2u * (p->smpPos[k] - low) + 1u);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -145,14 +163,14 @@ static inline void greenRow(const int16_t *c, const int16_t *gl, const int16_t *
         const S16x8 vc = loadV<S16x8>(c + i);
         const S16x8 l = loadV<S16x8>(gl + i), r = loadV<S16x8>(gr + i);
         const S16x8 u = loadV<S16x8>(gu + i), d = loadV<S16x8>(gd + i);
-        const S16x8 lapH = vc - ((loadV<S16x8>(c + i - 1) + loadV<S16x8>(c + i + 1)) >> 1);
-        const S16x8 lapV = vc - ((loadV<S16x8>(cu + i) + loadV<S16x8>(cd + i)) >> 1);
+        const S16x8 lapH = vc - mid(loadV<S16x8>(c + i - 1), loadV<S16x8>(c + i + 1));
+        const S16x8 lapV = vc - mid(loadV<S16x8>(cu + i), loadV<S16x8>(cd + i));
         const U16x8 aH = absDiff(lapH, none), aV = absDiff(lapV, none);
-        const U16x8 dH = absDiff(l, r) + aH + aH;
-        const U16x8 dV = absDiff(u, d) + aV + aV;
-        const S16x8 gH = ((l + r) >> 1) + (lapH >> 1);
-        const S16x8 gV = ((u + d) >> 1) + (lapV >> 1);
-        S16x8 g = gH + ((gV - gH) >> 1);
+        const U16x8 dH = addDiff(aH + aH, l, r);
+        const U16x8 dV = addDiff(aV + aV, u, d);
+        const S16x8 gH = addHalf(mid(l, r), lapH);
+        const S16x8 gV = addHalf(mid(u, d), lapV);
+        S16x8 g = addHalf(gH, gV - gH);
         g = (dH + noise < dV - (dV >> 2)) ? gH : g;
         g = (dV + noise < dH - (dH >> 2)) ? gV : g;
         g = clampTo(g, kFloor, kWhite);
@@ -172,12 +190,12 @@ static inline void colourRow(const int16_t *own, const int16_t *gSite, const int
                              int16_t *greenOwn, int16_t *greenG, int16_t *greenOther) {
     for (uint32_t i = 0u; i < n; i += 8u) {
         const S16x8 g = loadV<S16x8>(gSite + i), gk = loadV<S16x8>(gKnown + i);
-        const S16x8 v  = (loadV<S16x8>(ku + i) + loadV<S16x8>(kd + i)) >> 1;
-        const S16x8 v2 = (loadV<S16x8>(ku + i - side) + loadV<S16x8>(kd + i - side)) >> 1;
+        const S16x8 v  = mid(loadV<S16x8>(ku + i), loadV<S16x8>(kd + i));
+        const S16x8 v2 = mid(loadV<S16x8>(ku + i - side), loadV<S16x8>(kd + i - side));
         storeV(siteOwn + i, loadV<S16x8>(own + i));
         storeV(siteG + i, g);
-        storeV(siteOther + i, clampTo(g + ((v + v2) >> 1), kFloor, kWhite));
-        storeV(greenOwn + i, clampTo(gk + ((loadV<S16x8>(k + i) + loadV<S16x8>(k + i + side)) >> 1), kFloor, kWhite));
+        storeV(siteOther + i, clampTo(g + mid(v, v2), kFloor, kWhite));
+        storeV(greenOwn + i, clampTo(gk + mid(loadV<S16x8>(k + i), loadV<S16x8>(k + i + side)), kFloor, kWhite));
         storeV(greenG + i, gk);
         storeV(greenOther + i, clampTo(gk + v, kFloor, kWhite));
     }
@@ -201,17 +219,20 @@ static inline void blendRows(const int16_t *const e[4], const int16_t *const o[4
     }
 }
 
-// Resample one row: out[i] = sum of 4 neighbours from pos[i]. Eight outputs at a time, their neighbours turned into columns.
-static inline void resampleRow(const int16_t *src, const uint16_t *pos, const int16_t (*tap)[kMaxLine], uint32_t n, int16_t *out) {
-    for (uint32_t i = 0u; i < n; i += 8u) {
-        int16x8_t q[4];
-        for (uint32_t k = 0u; k < 4u; ++k) q[k] = vcombine_s16(vld1_s16(src + pos[i + k]), vld1_s16(src + pos[i + k + 4u]));
-        const int32x4_t a = vreinterpretq_s32_s16(vtrn1q_s16(q[0], q[1])), b = vreinterpretq_s32_s16(vtrn2q_s16(q[0], q[1]));
-        const int32x4_t c = vreinterpretq_s32_s16(vtrn1q_s16(q[2], q[3])), d = vreinterpretq_s32_s16(vtrn2q_s16(q[2], q[3]));
-        int16x8_t s = vqrdmulhq_s16(vreinterpretq_s16_s32(vtrn1q_s32(a, c)), vld1q_s16(tap[0] + i));
-        s = vqrdmlahq_s16(s, vreinterpretq_s16_s32(vtrn1q_s32(b, d)), vld1q_s16(tap[1] + i));
-        s = vqrdmlahq_s16(s, vreinterpretq_s16_s32(vtrn2q_s32(a, c)), vld1q_s16(tap[2] + i));
-        vst1q_s16(out + i, vqrdmlahq_s16(s, vreinterpretq_s16_s32(vtrn2q_s32(b, d)), vld1q_s16(tap[3] + i)));
+// Resample one row: out[i] = sum of 4 neighbours from smpPos[i]. Eight outputs at a time: the same pick from the source, moved on by one
+// column for each tap. Reads up to 18 values behind the smallest position.
+static inline void resampleRow(const HdPlan &p, const int16_t *src, int16_t *out) {
+    for (uint32_t i = 0u; i < p.lineLen; i += 8u) {
+        const uint8x16_t pick = vld1q_u8(p.eightPick[i / 8u]);
+        const int16_t *const from = src + p.eightPos[i / 8u];
+        auto column = [&](uint32_t k) {
+            const uint8x16x2_t two = { { vreinterpretq_u8_s16(vld1q_s16(from + k)), vreinterpretq_u8_s16(vld1q_s16(from + k + 8u)) } };
+            return vreinterpretq_s16_u8(vqtbl2q_u8(two, pick));
+        };
+        int16x8_t s = vqrdmulhq_s16(column(0u), vld1q_s16(p.smpTap[0] + i));
+        s = vqrdmlahq_s16(s, column(1u), vld1q_s16(p.smpTap[1] + i));
+        s = vqrdmlahq_s16(s, column(2u), vld1q_s16(p.smpTap[2] + i));
+        vst1q_s16(out + i, vqrdmlahq_s16(s, column(3u), vld1q_s16(p.smpTap[3] + i)));
     }
 }
 
@@ -271,7 +292,7 @@ public:
                 o[k] = s_->rgb[slot[k]][c][1] + first_;
             }
             blendRows(e, o, p_.lineTap[l], p_.cellCount, s_->wide);
-            resampleRow(s_->wide, p_.smpPos, p_.smpTap, p_.lineLen, out[c]);
+            resampleRow(p_, s_->wide, out[c]);
         }
         matrixRow(matrix_, p_.lineLen, out);
     }

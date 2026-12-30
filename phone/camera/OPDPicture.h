@@ -6,6 +6,7 @@
 //   - the curve is plain sRGB as in all our pictures, worked out in vectors
 //   - finished lines go to the caller, who turns them and also makes BGRA of them
 //   - without the lens shading, its table and the sums for the white balance
+//   - the same results with fewer instructions in apartRow(), pull() and sharpened()
 //
 // OPPO Pad Mini (OPD2515): less noise and more detail for the HD pictures of the camera extension, behind the setting camera.picture.
 // It takes the linear lines of OPDRawHdIsp.h and makes the NV12 picture of them. No kernel, Apple or other dependency:
@@ -196,15 +197,17 @@ static inline void chromaLine(const uint16_t a[3][kRowLen], const uint16_t b[3][
 // Difference to the last picture, for each 2x2: how large, and which way on the whole.
 static inline void apartRow(const int16_t *__restrict a0, const int16_t *__restrict a1, const int16_t *__restrict b0, const int16_t *__restrict b1,
                             uint32_t half, int16_t *__restrict apart, int16_t *__restrict shift) {
-    for (uint32_t i = 0u; i < half; ++i) {
-        const int16_t p = static_cast<int16_t>(a0[2u * i] - b0[2u * i]), q = static_cast<int16_t>(a0[2u * i + 1u] - b0[2u * i + 1u]);
-        const int16_t r = static_cast<int16_t>(a1[2u * i] - b1[2u * i]), s = static_cast<int16_t>(a1[2u * i + 1u] - b1[2u * i + 1u]);
-        const int16_t ap = p < 0 ? static_cast<int16_t>(-p) : p, aq = q < 0 ? static_cast<int16_t>(-q) : q;
-        const int16_t ar = r < 0 ? static_cast<int16_t>(-r) : r, as = s < 0 ? static_cast<int16_t>(-s) : s;
-        const uint16_t sum = static_cast<uint16_t>(static_cast<uint16_t>(ap + aq + ar + as) >> 2);
-        apart[i] = static_cast<int16_t>(sum < 1023u ? sum : static_cast<uint16_t>(1023u));
-        const int16_t d = static_cast<int16_t>((p + q + r + s) >> 2);
-        shift[i] = d > 1023 ? static_cast<int16_t>(1023) : (d < -1023 ? static_cast<int16_t>(-1023) : d);
+    // Four differences of at most 4080 each: 16 bits are enough.
+    const int16x8_t most = vdupq_n_s16(1023), least = vdupq_n_s16(-1023);
+    for (uint32_t i = 0u; i < half; i += 8u) {
+        int16x8_t far[2], way[2];
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            const int16x8_t p = vld1q_s16(a0 + 2u * i + 8u * k), q = vld1q_s16(b0 + 2u * i + 8u * k), r = vld1q_s16(a1 + 2u * i + 8u * k), s = vld1q_s16(b1 + 2u * i + 8u * k);
+            far[k] = vabaq_s16(vabdq_s16(p, q), r, s);
+            way[k] = vsubq_s16(vaddq_s16(p, r), vaddq_s16(q, s));
+        }
+        vst1q_s16(apart + i, vminq_s16(vshrq_n_s16(vpaddq_s16(far[0], far[1]), 2), most));
+        vst1q_s16(shift + i, vmaxq_s16(vminq_s16(vshrq_n_s16(vpaddq_s16(way[0], way[1]), 2), most), least));
     }
 }
 static inline void apartColours(const int16_t *__restrict u, const int16_t *__restrict v, const int16_t *__restrict hu, const int16_t *__restrict hv,
@@ -225,10 +228,11 @@ static inline S16x8 size(S16x8 a) { return most(a, -a); }
 static inline S16x8 bytesAt(const uint8_t *p) { return __builtin_convertvector(loadV<U8x8>(p), S16x8); }
 
 // One neighbour: it counts fully up to half of the limit, then less, and not at all from the limit on.
+// So: the difference, but no more than what is left of the limit beyond it, on either side.
 static inline S16x8 pull(const int16_t *neighbour, S16x8 v, S16x8 limit) {
-    const S16x8 d = loadV<S16x8>(neighbour) - v, a = size(d);
-    const S16x8 t = most(least(limit - a, a), S16x8{}), sign = d >> 15;
-    return (t ^ sign) - sign;
+    const S16x8 n = loadV<S16x8>(neighbour);
+    const S16x8 left = reinterpret_cast<S16x8>(vqsubq_u16(reinterpret_cast<uint16x8_t>(limit), reinterpret_cast<uint16x8_t>(absDiff(n, v))));
+    return most(least(n - v, left), -left);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -479,7 +483,8 @@ private:
         const S16x8 low = least(least(least(up, down), least(left, right)), here) - kBeside;
         const S16x8 top = most(most(most(up, down), most(left, right)), here) + kBeside;
         const S16x8 fine = here - blur, sign = fine >> 15;
-        const S16x8 more = (most(least(size(fine) - loadV<S16x8>(core), all(kFineMost)), all(0)) * kSharpen) >> 6;
+        const S16x8 raised = reinterpret_cast<S16x8>(vqsubq_u16(reinterpret_cast<uint16x8_t>(absDiff(here, blur)), vld1q_u16(reinterpret_cast<const uint16_t *>(core))));
+        const S16x8 more = (least(raised, all(kFineMost)) * kSharpen) >> 6;
         const S16x8 r = here + ((more ^ sign) - sign);
         return least(most(most(least(r, top), low), all(0)), all(3504));
     }

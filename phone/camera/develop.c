@@ -164,12 +164,17 @@ static void unpack(const uint8_t *line, int16_t *even, int16_t *odd, uint32_t fr
  * replaceOdd() in OPDRawHdIsp.h of the OPPO Pad Mini port. */
 static void broken_pixels(const int16_t *up, const int16_t *c, const int16_t *down, uint32_t from, uint32_t to, int16_t limit, int16_t *out)
 {
+    /* The smallest and the largest of a column of three serve the pixels on both sides of it. */
+    int16_t low3[PAD + CELLS + PAD + 8], high3[PAD + CELLS + PAD + 8];
+    for (uint32_t i = from; i < to + 2; i += 8) {
+        const int16x8_t a = vld1q_s16(up + i - 1), b = vld1q_s16(c + i - 1), d = vld1q_s16(down + i - 1);
+        vst1q_s16(low3 + i, vminq_s16(vminq_s16(a, d), b)), vst1q_s16(high3 + i, vmaxq_s16(vmaxq_s16(a, d), b));
+    }
     for (uint32_t i = from; i < to; i += 8) {
-        const int16x8_t near[8] = { vld1q_s16(up + i - 1), vld1q_s16(up + i), vld1q_s16(up + i + 1), vld1q_s16(c + i - 1), vld1q_s16(c + i + 1),
-                                    vld1q_s16(down + i - 1), vld1q_s16(down + i), vld1q_s16(down + i + 1) };
-        int16x8_t low = near[0], high = near[0];
-        for (int k = 1; k < 8; k++) low = vminq_s16(low, near[k]), high = vmaxq_s16(high, near[k]);
-        const int16x8_t v = vld1q_s16(c + i), far = vaddq_s16(vshrq_n_s16(vsubq_s16(high, low), 1), vdupq_n_s16(limit));
+        const int16x8_t a = vld1q_s16(up + i), b = vld1q_s16(down + i);
+        const int16x8_t low = vminq_s16(vminq_s16(a, b), vminq_s16(vld1q_s16(low3 + i), vld1q_s16(low3 + i + 2)));
+        const int16x8_t high = vmaxq_s16(vmaxq_s16(a, b), vmaxq_s16(vld1q_s16(high3 + i), vld1q_s16(high3 + i + 2)));
+        const int16x8_t v = vld1q_s16(c + i), far = vsraq_n_s16(vdupq_n_s16(limit), vsubq_s16(high, low), 1);
         const int16x8_t dark = vbslq_s16(vcgtq_s16(vsubq_s16(low, v), far), low, v);
         vst1q_s16(out + i, vbslq_s16(vcgtq_s16(vsubq_s16(v, high), far), high, dark));
     }
