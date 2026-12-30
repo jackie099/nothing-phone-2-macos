@@ -10,6 +10,7 @@
 
 int pong_sleep_start(void);
 void pong_sleep_get(struct pong_sleep_status *);
+void pong_sleep_longest(uint32_t most);
 int pong_sleep_deep(int set,uint32_t state), pong_sleep_osi(int set,int value), pong_sleep_dog(int set,int runs), pong_sleep_flash(int set,int how), pong_sleep_gpu(int set,int rests), pong_sleep_ring(uint32_t after);
 static LCK_GRP_DECLARE(sleep_group,"pong sleep");
 static LCK_MTX_DECLARE(sleep_lock,&sleep_group);
