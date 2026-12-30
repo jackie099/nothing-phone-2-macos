@@ -49,11 +49,15 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_touch_inject, CTLTYPE_STRING | CTLFLAG_WR | CT
 SYSCTL_PROC(_kern, OID_AUTO, pong_kbd_inject, CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_LOCKED,
     NULL, 1, sysctl_pong_inject, "A", "Pong development keyboard (US)");
 
-/* For the turning of the desktop (phone/sensors): never in the middle of a drag. */
-extern int pong_touch_lifted(void);
+/* For the turning of the desktop (phone/sensors): never in the middle of a drag. At most a day, also before the first touch. */
+extern uint64_t pong_touch_lifted_at;
 static int sysctl_pong_touch_lifted SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1,arg2)
-    int ms=pong_touch_lifted();
+    uint64_t at=__atomic_load_n(&pong_touch_lifted_at,__ATOMIC_ACQUIRE),ns=0; int ms=0;
+    if (at!=1) {
+        absolutetime_to_nanoseconds(mach_absolute_time()-at,&ns);
+        ms=!at||ns>=86400000000000ull ? 86400000 : ns<1000000 ? 1 : (int)(ns/1000000);
+    }
     return sysctl_handle_int(oidp,&ms,0,req);
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_touch_lifted, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,

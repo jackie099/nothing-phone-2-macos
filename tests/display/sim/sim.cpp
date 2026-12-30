@@ -266,6 +266,13 @@ static void scenario() {
     }
     for (const char *bad : {"pair 1 2 3 4 5 6 7 8","pair 1 2 3 4 5 6 7 8 9 10","pair 1 2 3 4 5 6 1080 8 100","pair 1 2 3 4 5 6 7 2412 100","pair 1 2 3 4 5 6 7 8 3001"})
         assert(pong_touch_inject(bad)==EINVAL);
+    // The desktop asks when the last finger left (kern.pong_touch_lifted): two fingers count until both are gone.
+    {
+        const uint64_t earlier=pong_touch_lifted_at;
+        assert(earlier>1 && earlier<=mach_absolute_time());
+        assert(!pong_touch_inject("down 200 200")); IOSleep(300); assert(pong_touch_lifted_at==1);
+        assert(!pong_touch_inject("up")); IOSleep(50); assert(pong_touch_lifted_at>earlier && pong_touch_lifted_at<=mach_absolute_time());
+    }
     puts("PASS two test fingers");
 
     // Finger already down when the key is pressed: lifted for macOS, no wake.

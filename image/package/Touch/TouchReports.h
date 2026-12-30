@@ -24,6 +24,8 @@ __attribute__((used)) uint64_t pong_touch_lead = 0;
 // Test only: 1 = injected gestures read the sensor in every round, so that
 // they cost and time the same as a finger. No finger is needed.
 __attribute__((used)) unsigned pong_touch_mimic = 0;
+// When the last finger left the screen, in absolute time; 1 while one is on it, 0 before the first. kern.pong_touch_lifted.
+__attribute__((used)) uint64_t pong_touch_lifted_at = 0;
 bool pong_display_edge(uint64_t now, uint64_t *next, uint64_t *period);
 }
 static bool pong_touch_synced(uint64_t now, uint64_t lead, uint64_t &wake) {
@@ -150,6 +152,8 @@ struct Sender {
     if (current.count>continuing) pong_panel_contact(); // after successful handleReport only
     downs += current.count-continuing;
     lifts += previous.count-continuing;
+    if (current.count) __atomic_store_n(&pong_touch_lifted_at, 1, __ATOMIC_RELEASE);
+    else if (previous.count) __atomic_store_n(&pong_touch_lifted_at, mach_absolute_time(), __ATOMIC_RELEASE);
     previous = current;
     sentAt = clockMs();
     ++sent;
