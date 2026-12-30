@@ -309,6 +309,14 @@ static int mode_control SYSCTL_HANDLER_ARGS
     __atomic_store_n(&mode,(unsigned)val,__ATOMIC_RELAXED);
     return 0;
 }
+static int locked;                                          /* the desktop's owner may hold it as it is; nothing else hangs on this */
+static int rotation_lock SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    int val=locked, rc=sysctl_handle_int(oidp,&val,0,req);
+    if (!rc && req->newptr) {if ((unsigned)val>1) return EINVAL; locked=val;}
+    return rc;
+}
 extern int pong_als_report(unsigned millilux);
 static int lux_control SYSCTL_HANDLER_ARGS
 {
@@ -377,6 +385,8 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_dsp_sleep,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCK
     NULL,0,sleeps,"A","Pong how long the audio, sensor and compute DSP have slept");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,mode_control,"I","Pong sensors 1 list 2 accel 4 rotate 8 light 16 proximity 32 brightness");
+SYSCTL_PROC(_kern,OID_AUTO,pong_rotation_lock,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
+    NULL,0,rotation_lock,"I","1: the desktop does not turn with the phone");
 SYSCTL_PROC(_kern,OID_AUTO,pong_kelvin,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,kelvin_control,"I","Colour of the light for macOS in kelvin, 1000..15000; shown: the last one, 0 before the first");
 SYSCTL_PROC(_kern,OID_AUTO,pong_lux,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,

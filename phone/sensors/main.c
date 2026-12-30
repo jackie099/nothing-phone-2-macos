@@ -385,7 +385,8 @@ int main(int argc, char **argv)
         watch_turn();
         if (now - ticked >= 100) {
             ticked = now;
-            const int m = get_number("kern.pong_sensors_mode");
+            int m = get_number("kern.pong_sensors_mode");
+            if (m > 0 && get_number("kern.pong_rotation_lock") == 1) m &= ~MODE_ROTATE;    // the menu's switch; -1: an older kernel
             if (m >= 0 && (unsigned)m != mode) {
                 note("mode: %u", (unsigned)m);
                 if (!((unsigned)m & MODE_ROTATE)) turning.failures = 0;

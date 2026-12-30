@@ -132,7 +132,7 @@ static void the_switch(void)
     chip={};transfers=0;
     CHECK(!put(0) && !transfers && !lights.starts && !get(),"0 at the start must not touch the chip");
     CHECK(put(-1)==EINVAL && put(129)==EINVAL && !transfers,"limits");
-    root=false;CHECK(put(5)==EPERM && !transfers,"not root");root=true;
+    root=false;CHECK(!put(5) && get()==5 && !put(0),"the desktop's user");root=true;chip={};transfers=0;lights={};
     CHECK(!put(128) && get()==128,"on");lit(128,"switch on");
     CHECK(strstr(status(),"ready, brightness 128, 1 starts") && strstr(status(),"chip 0x18"),"%s",status());
     CHECK(!put(0) && !get(),"off");lit(0,"switch off");

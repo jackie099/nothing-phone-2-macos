@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The lights on the back (an AW20036 with 34 LEDs): one brightness for all of them. Off, and the chip untouched, until root writes
+// The lights on the back (an AW20036 with 34 LEDs): one brightness for all of them. Off, and the chip untouched, until somebody writes
 // kern.pong_glyph. PongAw20036Device.cpp talks to the chip with the maker's current step and balance; its brightest is the maker's default.
 // The chip shares its bus (QUP0 SE5) with the USB repeater of the host role (Usb/Host/PongHostPhy.h): pong_qup5_lock is for both.
 #include <sys/param.h>
@@ -23,7 +23,6 @@ static struct {bool ready; int level; unsigned starts,chip; LedBacklightStatus l
 static int lights_level SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1,arg2)
-    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
     const LedBacklightBoardOps *chip=pong_aw20036_board_ops();
     int level=lights.level;
     int error=sysctl_handle_int(oidp,&level,0,req);
@@ -44,7 +43,7 @@ static int lights_level SYSCTL_HANDLER_ARGS
     lck_mtx_unlock(&lights_lock);
     return error;
 }
-SYSCTL_PROC(_kern,OID_AUTO,pong_glyph,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,lights_level,"I","Lights on the back: 0 off, 1..128 brightness");
+SYSCTL_PROC(_kern,OID_AUTO,pong_glyph,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,NULL,0,lights_level,"I","Lights on the back: 0 off, 1..128 brightness");
 
 static int lights_status SYSCTL_HANDLER_ARGS
 {

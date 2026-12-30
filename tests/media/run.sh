@@ -300,7 +300,11 @@ motor_one() {
   local d=$work/motor; mkdir -p "$d"; grep -v '^#include <\|^#pragma unused\|^extern ' "$package/Lights/PongMotor.c" >"$d/motor.inc"
   clang -std=gnu17 -g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -I"$d" -I"$package/Usb/Host" "$here/motor/motor_test.c" "$package/Usb/Host/GeniI2c.c" -o "$d/motor" && limit 60 "$d/motor"
 }
-lights() { check "lights on the back" lights_one; check "vibration motor" motor_one; done_with_these; }
+torch_one() {
+  local d=$work/torch; mkdir -p "$d"; grep -v '^#include <\|^#pragma unused\|^extern ' "$package/Lights/PongTorch.c" >"$d/torch.inc"
+  clang -std=gnu17 -g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -I"$d" "$here/torch/torch_test.c" -o "$d/torch" && limit 60 "$d/torch"
+}
+lights() { check "lights on the back" lights_one; check "vibration motor" motor_one; check "torch" torch_one; done_with_these; }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
   local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"

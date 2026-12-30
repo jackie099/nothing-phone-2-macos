@@ -52,6 +52,7 @@ bool pong_sleep_votes_wanted(void);
 bool pong_wifi_sleep(bool down), pong_wifi_rests(void);   // Wifi/drivers/PongWifi/Worker.h
 bool pong_usb_sleep(bool down), pong_usb_rests(void);     // Adsp/PongUsbRole.c
 bool pong_iris_busy(void), pong_camera_busy(void);
+void pong_torch_off(void);                                // Lights/PongTorch.c
 unsigned slpi_dsps_awake(void);
 int pong_ufs_park_ready(void), pong_ufs_park(int stop), pong_ufs_unpark(void);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
@@ -387,6 +388,7 @@ void goDown() {
     count(status.sleeps);
     IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
     down = true;
+    pong_torch_off();
     if (deepest()) (void)pong_wifi_sleep(true);
     // The programs have agreed to the sleep already, so little or nothing is left for the GPU to do.
     status.gpuAnswer = -8;
