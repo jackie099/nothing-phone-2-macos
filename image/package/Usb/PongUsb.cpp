@@ -52,6 +52,7 @@ static void beforeReset();
 extern "C" void pong_usb_probe(void);
 extern "C" void pong_usb_dump_done(unsigned mode);
 extern "C" void pong_run_session(unsigned event);
+extern "C" void pong_power_install(void);   // Sleep/PongPower.c
 extern "C" bool pong_run_offer(uint32_t id, uint32_t seconds, const char *line);
 // Same XNU globals used by IOKernelAllocateWithPhysicalRestrict (IOLib.cpp).
 extern "C" unsigned long gPhysBase, gPhysSize;
@@ -1501,7 +1502,7 @@ extern "C" bool pong_usb_host_dma_mapped(uint64_t address) { return PongUsb::ide
 extern "C" void pong_usb_probe(void) {
   // Called once from IOKitBSDInit: the root is not mounted and no process runs yet.
   static unsigned dated;
-  if (!__atomic_exchange_n(&dated, 1u, __ATOMIC_ACQ_REL)) PongUsb::PongRtc::start();
+  if (!__atomic_exchange_n(&dated, 1u, __ATOMIC_ACQ_REL)) {PongUsb::PongRtc::start(); pong_power_install();}
   unsigned mode = 0;
   if (!PE_parse_boot_argn("pong-usb", &mode, sizeof mode) || (mode != 1 && mode != 2)) return;
   static unsigned started;

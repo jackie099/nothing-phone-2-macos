@@ -39,6 +39,9 @@ struct Sample {
         const int word=has(Health) ? value[Health] : 0;
         return (word==0 || word==1 || word==11 || word==12) && (!left() || left()>=80);
     }
+    // macOS warns at the first and expects the phone to go off or to sleep at the second. From UniXNU-sheng, package/ShengBattmgr.c.
+    bool low() const {return !value[Usb] && percent()<=10;}
+    bool empty() const {return !value[Usb] && percent()<=2;}
     // What the charger offers, not what the phone takes, which is nothing once the battery is full.
     int adapterMa() const {
         int ma=mah(UsbMost);

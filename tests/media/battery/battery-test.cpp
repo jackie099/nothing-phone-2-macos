@@ -97,6 +97,15 @@ int main() {
   sample.value[Life] = 0; SAY(sample.left() == 94 && sample.good(), "4400 of 4700 mAh are %d %%", sample.left());
   sample.valid &= ~(1u << Life | 1u << ChargeFull); SAY(!sample.left() && sample.good(), "an unknown battery is no bad one");
 
+  // The two levels at which macOS warns and acts, never with a cable. The gauge counts hundredths of a percent.
+  const struct {int32_t capacity, cable; bool low, empty;} levels[] = {{1050, 0, false, false}, {1049, 0, true, false}, {250, 0, true, false}, {249, 0, true, true},
+      {0, 0, true, true}, {1049, 1, false, false}, {0, 1, false, false}};
+  for (const auto &l : levels) {
+    Sample at = sample;
+    at.value[Capacity] = l.capacity; at.value[Usb] = l.cable;
+    SAY(at.low() == l.low && at.empty() == l.empty, "%d, cable %d", l.capacity, l.cable);
+  }
+
   // macOS hears at once what a person sees, the rest once a minute.
   Report report{};
   SAY(report.due(sample, 1000), "the first one");

@@ -20,6 +20,8 @@ The three from U below came with the base later that day; our copies in `pong-ro
 | GPU driver core, 15 files of `package/Gpu/Native`: IFPC off before a context switch (#43), a wait for the panel is never given up early (#48), UBW0 (#44) | A 9bf9160, before 0bd6c5e | 7000037 |
 | Restart and shutdown: the missing reference of the root vnode | U `patches/xnu-12377/rootvnode-union-refcount.patch` 4a9aab7 | 20d520d |
 | A page that cannot be decrypted ends the program, no endless fault | U `patches/xnu-12377/vm-apple-protect-decrypt-err.patch` e1a0c0b | 20d520d |
+| The end of a shutdown and restart: which firmware call for which request | S `package/BootPower.h` 9c92108, unchanged; `Sleep/PongPower.c` installs it | with this line |
+| Battery levels for macOS: warning at 10 %, critical at 2 %, only without a cable | S `package/ShengBattmgr.c` 1bed824 | with this line |
 | Priority for reading swap back, also with `native-ufs-root=1` | U `patches/xnu-12377/swapin-io-priority.patch` ffab0a3 | 20d520d |
 | Event sources that never ran (see below), off without `pong-active=1` | C `patches/xnu-macos27/pong/macos-usb-host-port-callbacks.patch` 2a4103b | bddeeae |
 

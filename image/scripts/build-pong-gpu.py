@@ -145,7 +145,7 @@ for unit in sorted([*lights.glob('*.c'),*lights.glob('*.cpp')]):
     assert unit.stem not in {o.stem for o in objects}
     objects.append(compile_file(unit,('-I',str(lights),'-I',str(src.parent/'Usb/Host'))))
     print('pong-lights compiled',unit.name,flush=True)
-# System sleep: the power key as wake source.
+# System sleep (the power key as wake source) and the end of a shutdown.
 sleep=src.parent/'Sleep'
 for unit in sorted([*sleep.glob('*.c'),*sleep.glob('*.cpp')]):
     assert unit.stem not in {o.stem for o in objects}

@@ -81,6 +81,8 @@ public:
         setExternalConnected(s.value[Usb]);
         setExternalChargeCapable(s.value[Usb]);
         setIsCharging(s.value[Status]==1);
+        setAtWarnLevel(s.low());
+        setAtCriticalLevel(s.empty());
         setCurrentCapacity(s.percent());
         setMaxCapacity(100);
         setVoltage(s.mv());

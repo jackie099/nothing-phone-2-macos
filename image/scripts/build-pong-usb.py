@@ -22,7 +22,7 @@ TREE = HERE.parent
 SOURCE = TREE / 'kits/pong/Usb/PongUsb.cpp'
 OUT = TREE / 'build/pong-usb'
 RECORD = TREE / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-EXPORTS = ['_pong_panel_get', '_pong_panel_request', '_pong_panel_skip', '_pong_panel_ui_target', '_pong_pmic_format', '_pong_touch_corner_fixture', '_pong_touch_hz', '_pong_touch_inject', '_pong_touch_input_ready', '_pong_touch_lead', '_pong_touch_mimic', '_pong_touch_request', '_pong_touch_state', '_pong_usb_host_dma_mapped', '_pong_usb_probe']
+EXPORTS = ['_pong_panel_get', '_pong_panel_request', '_pong_panel_skip', '_pong_panel_ui_target', '_pong_pmic_format', '_pong_touch_before_reset', '_pong_touch_corner_fixture', '_pong_touch_hz', '_pong_touch_inject', '_pong_touch_input_ready', '_pong_touch_lead', '_pong_touch_mimic', '_pong_touch_request', '_pong_touch_state', '_pong_usb_host_dma_mapped', '_pong_usb_probe']
 
 
 def require(ok, message):

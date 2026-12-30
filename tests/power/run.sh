@@ -57,7 +57,15 @@ sdk() {
       -Wno-unused-parameter -Wno-deprecated-declarations -Wno-inconsistent-missing-override -Wno-macro-redefined -I "$k" "$f" 2>&1
   done | grep -E "KeyStore.*(error|warning)" && return 1 || echo "no complaint"
 }
-wake() { check "system sleep, wake sources" waking; }
+wake() { check "system sleep, wake sources" waking; check "shutdown and restart" ending
+  check "an empty battery" bash "$here/phone/battery-empty.sh" "$here/../../phone/pong-battery-empty.sh"; }
+ending() {
+  mkdir "$work/end"
+  sed 's/__asm__ volatile("dsb.*/firmware(\&x0, x1);/; /^ *"x13", "x14"/d; s/register uint64_t \(.*\)$/uint64_t \1/; s/ __asm__("x[0-3]")//g; /^#include </d' \
+    "$image/package/Sleep/PongPower.c" >"$work/end/PongPower.inc" && ! grep -q __asm__ "$work/end/PongPower.inc" &&
+    clang -std=gnu17 -O1 -g -Wall -Wextra -Werror -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all -I "$work/end" -I "$image/package/Sleep" \
+      "$here/sleep/power.c" -o "$work/end/t" && "$work/end/t"
+}
 keystore() { check "key store" python3 -I "$here/keystore/test.py"; [[ -z ${SDK:-} ]] || check "key store, kernel headers" sdk; }
 ufs() { check "storage" "$here/ufs/run.sh"; }
 wifi() { "$here/wifi/run.sh" || bad=1; }

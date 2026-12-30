@@ -321,6 +321,7 @@ static void beforeReset() {
 }
 } // namespace PongTouch
 
+extern "C" void pong_touch_before_reset(void) {PongTouch::beforeReset();}   // Sleep/PongPower.c
 extern "C" unsigned pong_touch_state(void) {
   using namespace PongTouch;
   unsigned v=rawState();
