@@ -55,6 +55,7 @@ PANEL_CTL(pong_touch_ignored,24,RD,"Contacts on a dark panel, never seen by macO
 PANEL_CTL(pong_panel_hold_ms,25,RD,"Milliseconds from dark to the copied path before the last sleep");
 PANEL_CTL(pong_panel_hold_fails,26,RD,"Zero-copy did not let go in time, panel stayed lit");
 PANEL_CTL(pong_touch_wake,27,RW,"1 a finger lights a dark panel, 0 only the power key does as long as it works");
+PANEL_CTL(pong_finger_light,28,RW,"Panel at the fingerprint sensor's brightness for that many milliseconds, 1..3000, 0 ends it");
 
 static int
 sysctl_pong_pmic SYSCTL_HANDLER_ARGS

@@ -18,7 +18,7 @@ namespace {
 namespace Panel {
 enum Index { Mode, Target, Slider, Key, State, Applied, Skips, Calls, KeyState, Presses, Published, Dark,
              Activity, ActivityErrors, KeyBlank, VolMode, VolState, VolPlus, VolMinus,
-             Press, Idles, Longs, Fallbacks, WakeTaps, Ignored, HoldMs, HoldFails, TouchWake, Count };
+             Press, Idles, Longs, Fallbacks, WakeTaps, Ignored, HoldMs, HoldFails, TouchWake, Finger, Count };
 static int fields[Count];
 static int get(Index i) { return __atomic_load_n(fields+i,__ATOMIC_ACQUIRE); }
 static void put(Index i,int v) { __atomic_store_n(fields+i,v,__ATOMIC_RELEASE); }
@@ -88,18 +88,24 @@ struct Input {
     }
 };
 static PanelDsi dsi;
+// The optical fingerprint sensor sees the finger by the panel's light: kern.pong_finger_light asks for the stock's finger brightness
+// (qcom,mdss-dsi-bl-hbm-level) for at most three seconds. macOS's own wish stays in Target and comes back by itself.
+enum { FingerDbv=0xff0, FingerMs=3000 };
+static uint64_t fingerUntil;
+static bool fingerLight() { return nowMs()<__atomic_load_n(&fingerUntil,__ATOMIC_ACQUIRE); }
+static int wanted() { return get(Target) && fingerLight()?int(FingerDbv):get(Target); }
 static bool apply(bool wake=false) {
     // Coalesce slider events while waiting. Recheck mode under the
     // transaction lock. Never call into backlight services holding it.
     int rc=pong_panel_begin_dcs();
     if (rc) return rc==EBUSY; // rollback/quarantine, keep Target pending
-    int value=get(Target);
+    const int value=wanted();
     bool send=wake || (get(Mode)>=2 && value && value!=get(Applied));
     bool ok=!send || dsi.brightness(value);
     pong_panel_end_dcs(ok,send);
     if (!ok || !send) return ok;
     put(Applied,value);
-    if (get(Published)==1) pong_light_publish(value);
+    if (get(Published)==1 && value!=FingerDbv) pong_light_publish(value);
     static unsigned sent;
     if (sent<8 || sent%64==0)
         IOLog("pong-panel: DCS 51 dbv=%d complete native=%d\n",value,get(Calls));
@@ -195,15 +201,15 @@ static bool cycle() {
             pong_dpu_hold(false);
         }
         if (!mode) surveyed=false;
-        if (!asleep && !dark && mode>=2 && get(Target) && get(Target)!=get(Applied) && !apply())
+        if (!asleep && !dark && mode>=2 && get(Target) && wanted()!=get(Applied) && !apply())
             return false;
         put(State,asleep?3:mode>=2?2:mode);
-        if (mode>=2 && !dark && get(Slider) && !get(Published))
+        if (mode>=2 && !dark && get(Slider) && !get(Published) && get(Applied)!=FingerDbv)
             put(Published,pong_light_start(get(Applied))?1:-1);
         IOSleep(mode>=2?16:200);
         // Lit and nothing under way: a key, a finger, a new brightness or a new mode rings. macOS turning its display off does not,
         // that is noticed up to 84 ms late. With the panel dark or on its way the short pace stays.
-        if (mode>=2 && !dark && !asleep && !held && !input.deadline && get(Target)==get(Applied))
+        if (mode>=2 && !dark && !asleep && !held && !input.deadline && wanted()==get(Applied))
             pong_quiet_nap(PongQuietPanel,seen,84);
     }
 }
@@ -245,7 +251,7 @@ static void pong_panel_dark_contact() {
     if (Panel::touchWakes()) pong_panel_contact();
 }
 extern "C" int pong_panel_get(int i) {
-    return i==Panel::Dark?int(pong_panel_dark()):Panel::get(Panel::Index(i));
+    return i==Panel::Dark?int(pong_panel_dark()):i==Panel::Finger?Panel::fingerLight():Panel::get(Panel::Index(i));
 }
 extern "C" int pong_panel_request(int i,int v) {
     using namespace Panel;
@@ -282,6 +288,10 @@ extern "C" int pong_panel_request(int i,int v) {
         } else if (i==Slider) {
             if (v>1) return EINVAL;
             if (v && (get(Mode)<2 || get(State)!=2 || !get(Applied) || get(Published)<0)) return EAGAIN;
+        } else if (i==Finger) {
+            if (v>FingerMs) return EINVAL;
+            if (v && (get(Mode)<2 || get(State)!=2 || !get(Applied) || blank())) return EAGAIN;
+            __atomic_store_n(&fingerUntil,v?nowMs()+unsigned(v):0,__ATOMIC_RELEASE);
         } else return EINVAL;
     }
     put(Index(i),v);

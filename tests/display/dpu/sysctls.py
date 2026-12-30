@@ -32,6 +32,7 @@ namespace Sim { namespace Panel {
 struct PanelDsi { bool brightness(unsigned n){sent=n;return true;} };
 static int launch(bool){return 0;}
 enum{PongQuietPanel};static void pong_quiet_ring(unsigned){}
+static uint64_t clockMs=1000;static uint64_t nowMs(){return clockMs;}static bool blank(){return false;}
 ''' + piece('enum Index','static bool started') + piece('static PanelDsi','static bool powered') + '}\n' +piece('extern "C" int pong_panel_get','extern "C" bool pong_panel_skip')
 out+='''
 }
@@ -60,6 +61,10 @@ int main(){
  assert(show(0));
  assert(pong_panel_ui_target(625) && pong_panel_ui_target(1114));
  assert(Panel::apply() && sent==1114 && published==sent && stats.dcs.get()==6);
+ // The light for the fingerprint sensor: macOS's wish and slider stay as they are, and it ends by itself.
+ assert(setPanel(28,3001)==EINVAL && !setPanel(28,500) && Panel::apply() && sent==0xff0 && published==1114);
+ Panel::clockMs+=499;assert(pong_panel_get(28)==1);Panel::clockMs++;assert(!pong_panel_get(28) && Panel::apply() && sent==1114);
+ assert(!setPanel(28,500) && !setPanel(28,0) && Panel::wanted()==1114);
  assert(show(1) && !setDpu(0));device.tick(&boot,true);back();
  // Order B: display sleep and key mode first, then zero-copy.
  assert(!setPanel(0,3) && !setPanel(3,1));Panel::put(Panel::KeyState,1);assert(!setPanel(3,2));

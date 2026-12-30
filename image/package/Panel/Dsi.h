@@ -92,7 +92,7 @@ struct PanelDsi {
         if (!(ctrl&4)) host.w(Ctrl,ctrl);
     }
     bool brightness(unsigned v) {
-        return v>=10 && v<=2048 &&
+        return ((v>=10 && v<=2048) || v==0xff0) && // the last one for the fingerprint sensor only
                send(0xc0390003,0xff000051|((v&255)<<16)|((v>>8)<<8),0,2,false);
     }
     bool sleep() {

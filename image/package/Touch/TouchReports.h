@@ -26,6 +26,8 @@ __attribute__((used)) uint64_t pong_touch_lead = 0;
 __attribute__((used)) unsigned pong_touch_mimic = 0;
 // When the last finger left the screen, in absolute time; 1 while one is on it, 0 before the first. kern.pong_touch_lifted.
 __attribute__((used)) uint64_t pong_touch_lifted_at = 0;
+// The first finger for the fingerprint service, in one word: x | y << 16, panel pixels, | 1 << 32 while it is down. kern.pong_finger_touch.
+__attribute__((used)) uint64_t pong_touch_finger = 0;
 bool pong_display_edge(uint64_t now, uint64_t *next, uint64_t *period);
 }
 static bool pong_touch_synced(uint64_t now, uint64_t lead, uint64_t &wake) {
@@ -152,6 +154,9 @@ struct Sender {
     if (current.count>continuing) pong_panel_contact(); // after successful handleReport only
     downs += current.count-continuing;
     lifts += previous.count-continuing;
+    if (current.count)
+      __atomic_store_n(&pong_touch_finger, 1ull << 32 | uint64_t(uint16_t(current.point[0].y)) << 16 | uint16_t(current.point[0].x), __ATOMIC_RELEASE);
+    else __atomic_and_fetch(&pong_touch_finger, 0xffffffffull, __ATOMIC_RELEASE);
     if (current.count) __atomic_store_n(&pong_touch_lifted_at, 1, __ATOMIC_RELEASE);
     else if (previous.count) __atomic_store_n(&pong_touch_lifted_at, mach_absolute_time(), __ATOMIC_RELEASE);
     previous = current;
