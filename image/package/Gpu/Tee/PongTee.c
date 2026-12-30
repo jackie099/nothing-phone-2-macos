@@ -360,6 +360,11 @@ static const struct cdevsw door={
     .d_open=node_open, .d_close=node_close, .d_read=eno_rdwrt, .d_write=eno_rdwrt, .d_ioctl=node_ioctl, .d_stop=eno_stop, .d_reset=eno_reset,
     .d_select=eno_select, .d_mmap=eno_mmap, .d_strategy=eno_strat, .d_reserved_1=eno_getc, .d_reserved_2=eno_putc
 };
+/* While the kernel starts its devices. Later there is often no piece that large any more: on 31 December the start script came too late. */
+void pong_tee_reserve(void)
+{
+    if (!t.pool && !pong_tee_memory(PoolBytes,&t.pool,&t.pool_pa)) {t.pool=NULL; printf("pong-tee: no %u MB in one piece\n",PoolBytes>>20);}
+}
 static int sysctl_pong_tee SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1,arg2)
@@ -368,7 +373,8 @@ static int sysctl_pong_tee SYSCTL_HANDLER_ARGS
     if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
     if (on!=1 || t.open) return EINVAL;
     if (node) return 0;
-    if (!t.pool && !pong_tee_memory(PoolBytes,&t.pool,&t.pool_pa)) {t.pool=NULL; return ENOMEM;}
+    pong_tee_reserve();                         // kept since the start, or a last try
+    if (!t.pool) return ENOMEM;
     const int number=cdevsw_add(-1,&door);
     if (number<0) return ENXIO;
     node=devfs_make_node(makedev(number,0),DEVFS_CHAR,UID_ROOT,GID_WHEEL,0600,"pongtee");

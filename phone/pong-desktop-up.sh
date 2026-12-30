@@ -20,7 +20,7 @@ if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
   sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
   # CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.
   [ "$(sysctl -n kern.pong_heat 2>/dev/null)" = 1 ] && { sysctl -w kern.pong_cpufreq_domains=7 >/dev/null 2>&1; sysctl -w kern.pong_cpufreq=2 >/dev/null 2>&1; }
-  # The way to the fingerprint sensor's program (docs/finger.md) needs 18 MB in one piece, which only a freshly started macOS has.
+  # The way to the fingerprint sensor's program (docs/finger.md) needs 18 MB in one piece. Images since 31 December keep them from the start.
   [ -d /private/var/root/.pong-finger/firmware ] && sysctl -w kern.pong_tee=1 >/dev/null 2>&1
 fi
 sysctl -n kern.pong_ltpo >/dev/null 2>&1 || exit 0

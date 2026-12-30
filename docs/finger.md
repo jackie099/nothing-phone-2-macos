@@ -19,8 +19,8 @@ Android's `persist` partition, and later the templates). Both are Nothing's or p
 ## Facts
 
 - Login: root object, operation 1 with a 13 byte credential. UniXNU's operation 5 is refused on this chip.
-- The program needs 13 MB in one piece while it is loaded. A few minutes after a start macOS has no such piece left, so the driver takes 18 MB when
-  `kern.pong_tee` is set and keeps them.
+- The program needs 13 MB in one piece while it is loaded. A started macOS often has no such piece left (on 31 December already the start script came too
+  late), so the kernel sets 18 MB aside while it starts its devices (`pong_tee_reserve()`) and keeps them. `kern.pong_tee=1` makes the device node.
 - `SET_HMAC_KEY` answers 0x3ec, as under Linux. Everything else answers 0.
 - A picture takes 160 ms, after 300 ms for the disc to settle. Loading the program and starting the sensor takes about 1 s, once.
 - With a dark panel nothing is drawn and no finger is looked for: only the power key wakes the phone.

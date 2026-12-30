@@ -1380,9 +1380,11 @@ static void pongGpuAutoWorker(void *,wait_result_t)
     thread_terminate(current_thread());
 }
 extern "C" void pong_llcc_start(void);              // PongLlcc.c
+extern "C" void pong_tee_reserve(void);             // Tee/PongTee.c
 extern "C" void pong_gpu_auto_probe(void)
 {
     pong_llcc_start();
+    pong_tee_reserve();
     unsigned on=1;
     PE_parse_boot_argn("pong-gpu-auto",&on,sizeof on);
     if(!on) {IOLog("pong-gpu: auto off (pong-gpu-auto=0)\n");return;}
