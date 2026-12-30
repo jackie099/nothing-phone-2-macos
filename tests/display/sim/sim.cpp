@@ -75,6 +75,7 @@ extern "C" void pong_panel_end_dcs(bool,bool);
 extern "C" bool pong_dpu_busy(void);
 static int get_state();
 static unsigned dcs;
+#include "gate.h"
 #include "mock.inc"
 namespace Berlin {
 constexpr unsigned Width=1080, Height=2412;

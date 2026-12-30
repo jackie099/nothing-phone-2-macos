@@ -5,6 +5,7 @@
 #include "PongSmmu.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "PongDpuPlan.h"
+#include "PongDispGate.h"
 #include "PongColour.h"
 extern "C" {
 int pong_touch_ld32(uintptr_t,uint32_t *);
@@ -16,6 +17,7 @@ unsigned pong_gpu_state(void);
 uint32_t pong_metal_page(uint64_t,uint32_t);
 uint64_t kvtophys(uintptr_t);
 bool pong_panel_dark(void);
+PongDispGate::Gate pong_display_gate;
 }
 namespace PongDpu {
 using PongVsync::Counter;
@@ -302,6 +304,10 @@ namespace PongDpu {
 extern "C" int pong_panel_begin_dcs(void) {
     auto *p=enterLink(true);
     if(!p)return ENOMEM;
+    if(PongDispGate::isClosed(pong_display_gate)) { // the display's power is off, or about to go
+        IOLockUnlock(p);
+        return EBUSY;
+    }
     quiet();
     PongLtpo::beforePanel();
     if(linkUnsafe || stats.restore.get()==2 || dcsFailed) {
@@ -507,12 +513,15 @@ struct Map {
         va=map->getVirtualAddress();pa=base;size=length;return true;
     }
     bool bad(unsigned off) {stats.mmio.add();stats.where.set(pa+off);return false;}
+    // The last line of defence: without the display's power an access never ends. Whoever comes here then was not told, see pong_dpu_power().
     bool read(unsigned off,unsigned &out) {
-        return (va && !(off&3) && off<size && !pong_touch_ld32(va+off,&out)) || bad(off);
+        PongDispGate::Use use(pong_display_gate);
+        return (use.ok && va && !(off&3) && off<size && !pong_touch_ld32(va+off,&out)) || bad(off);
     }
     bool is(unsigned off,unsigned v) {unsigned n;return read(off,n) && n==v;}
     bool put(unsigned off,unsigned v) {
-        return (va && !(off&3) && off<size && !pong_touch_st32(va+off,v)) || bad(off);
+        PongDispGate::Use use(pong_display_gate);
+        return (use.ok && va && !(off&3) && off<size && !pong_touch_st32(va+off,v)) || bad(off);
     }
 };
 static void clean(void *base,unsigned size) {
@@ -1794,6 +1803,22 @@ static void quiet() {
         if((irq&(1u<<8)) && !(status&6))return;
         IOSleep(1);
     }
+}
+// Sleep/PongDispCold.cpp takes the display's power away (false) or has brought it back with every register as it was (true).
+// Away only while the panel's worker holds the driver at the firmware's picture and there is nothing left to undo: then the display gate
+// writes nothing, and the next climb looks at every register afresh. Under the link lock, so no command or frame is on its way.
+extern "C" bool pong_dpu_power(bool on) {
+    using namespace PongDispGate;
+    if(on){open(pong_display_gate);return true;}
+    Transfer guard;
+    if(!guard.lock || !stats.hold.get() || pong_dpu_busy() || dcsFailed || linkUnsafe || device.failed || device.bankDirty ||
+       device.pipeDirty || device.timingDirty || device.measuring || device.outstanding)return false;
+    close(pong_display_gate);
+    for(unsigned ms=0;!isEmpty(pong_display_gate);ms++) {
+        if(ms==100){open(pong_display_gate);return false;}
+        IOSleep(1);
+    }
+    return true;
 }
 static bool fenceOK;
 // Whether the driver draws this surface into a companion. Then its own memory shows an old picture.

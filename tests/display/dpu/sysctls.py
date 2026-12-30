@@ -32,7 +32,7 @@ namespace Sim { namespace Panel {
 struct PanelDsi { bool brightness(unsigned n){sent=n;return true;} };
 static int launch(bool){return 0;}
 enum{PongQuietPanel};static void pong_quiet_ring(unsigned){}
-''' + piece('enum Index','static bool started') + piece('static PanelDsi','static bool cycle') + '}\n' +piece('extern "C" int pong_panel_get','extern "C" bool pong_panel_skip')
+''' + piece('enum Index','static bool started') + piece('static PanelDsi','static bool powered') + '}\n' +piece('extern "C" int pong_panel_get','extern "C" bool pong_panel_skip')
 out+='''
 }
 using namespace Sim;

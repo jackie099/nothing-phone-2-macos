@@ -329,8 +329,9 @@ static void worker(void *,wait_result_t) {
         const unsigned rate=target(ms), now=get(hz);
         if(again || (rate==120 && now!=120)) {
             IOLock *lock=PongDpu::enterLink(true);
-            PongDpu::quiet();
-            const bool go=lock && (PongDpu::dcsFailed || !d.live() || clear(d));
+            const bool off=PongDispGate::isClosed(pong_display_gate); // no power: the panel's wake ends its slow rate too
+            if(!off)PongDpu::quiet();
+            const bool go=lock && !off && (PongDpu::dcsFailed || !d.live() || clear(d));
             if(go) {
                 set(resend,0);
                 faster(d,again?unsigned(Off):get(why));
@@ -344,7 +345,7 @@ static void worker(void *,wait_result_t) {
             }
             if(lock)IOLockUnlock(lock);
             if(go)continue;
-            ms=20;
+            ms=off?1000:20;
         } else if(rate!=now) {
             if(slower(rate)) {later=20;continue;}
             count.busy.add();

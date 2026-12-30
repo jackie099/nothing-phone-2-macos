@@ -34,7 +34,7 @@ static bool smmuArray(unsigned start,unsigned end){
 // a read between two blocks (+0x30000) never came back and took the whole SoC down.
 struct Span { unsigned at,size; };
 static const Span mdssBlocks[]={
-    {0,0x200},{0x1000,0x494},                                             // subsystem, top
+    {0,0x200},{0x1000,0x380},{0x13a8,0xec},                                // subsystem, top without what Linux leaves out (DPU 8)
     {0x5000,0x32c},{0x7000,0x32c},{0x9000,0x32c},{0xb000,0x32c},          // VIG pipes
     {0x5a00,0x100},{0x7a00,0x100},{0x9a00,0x100},{0xba00,0x100},          // and their scalers
     {0x16000,0x204},{0x17000,0x204},{0x18000,0x204},{0x19000,0x204},{0x1a000,0x204},{0x1b000,0x204}, // CTL

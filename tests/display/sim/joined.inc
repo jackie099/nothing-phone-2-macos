@@ -38,6 +38,18 @@ static void joined() {
            get(HoldMs),off,on,(unsigned long long)(timeMs-200-t));
     assert(gate.resumes()==1 && !gate.falls() && !gate.tries());
 
+    // A system sleep takes the display's power, only from a sleeping panel. Nobody touches a register until the wake has brought it back.
+    assert(!gate.powerOff());
+    for (unsigned fails=0;fails<3;fails++) {
+        press(100); until([]{return get(State)==3;},1500); dark();
+        assert(gate.powerOff() && pong_panel_begin_dcs()==EBUSY && !pong_dpu_request(4)); IOSleep(60000); dark();
+        assert(gate.cold && !gate.badAccesses()); gate.failUps=fails;
+        press(100); IOSleep(700); lit(); assert(!gate.cold && gate.ups==fails+1);
+        climbed(8000,"after a system sleep");
+    }
+    assert(!pong_dpu_auto(1) && !gate.falls());
+    puts("PASS system sleep: no register while the power is off, back before the panel wakes, also at the third try");
+
     // Never a pause between two frames. Early flips must not starve the hold.
     gate.busy=true; IOSleep(3000); unsigned early=gate.earlyFlips, naps=gate.naps(); assert(getenv("EARLY")?early>60 && naps>200:!early);
     for (int i=0;i<20;i++) {
@@ -156,6 +168,12 @@ static function<void()> faultsFor(string kind) {
             displayOff=false; IOSleep(30000); assert(!gate.level() && gate.held() && gate.copies>1000);
             assert(!pong_touch_inject("tap 540 1200")); IOSleep(200); assert(reports.size()==before+2);
             printf("PASS sleep-in %s: worker stops, copied path only, touch works, %zu commands\n",kind.c_str(),sent);
+        } else if (kind=="cold") {
+            press(100); IOSleep(1000); dark(); assert(gate.powerOff()); gate.failUps=1000;
+            const size_t n=dsi.host.frames.size();
+            press(100); IOSleep(30000);
+            assert(get(State)==-1 && !panelSkips() && !gate.level() && gate.held() && gate.cold && !gate.badAccesses() && dsi.host.frames.size()==n);
+            puts("PASS display side not rebuilt: worker stops, no register is touched");
         } else {
             press(100); IOSleep(1000); dark(); dsi.host.failure=3;
             press(100); IOSleep(3000);
@@ -192,7 +210,7 @@ static function<void()> fuzz(unsigned seed) {
                 printf("step %u t=%llu state=%d quarantine=%d holdFails=%u\n",i,(unsigned long long)timeMs,get(State),gate.quarantined(),now(HoldFails));
                 gate.print("stopped"); gate.why(); assert(false);
             }
-            if (get(State)==3) assert(!pong_dpu_busy() && gate.clean());
+            if (get(State)==3) { assert(!pong_dpu_busy() && gate.clean()); if (i&1) assert(gate.powerOff() || get(State)!=3 || pong_dpu_busy()); }
         }
         gate.touchLost=gate.breakFlip=gate.idle=gate.clientStop=false; answers=true; IOSleep(5000);
         if (get(State)==3) { press(100); IOSleep(1500); }

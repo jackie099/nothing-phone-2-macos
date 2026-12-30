@@ -11,6 +11,11 @@ struct Gate {
     // injected trouble
     bool clientStop=false;    // another thread enters the gate during a flight
     unsigned naps() const;
+    // Sleep/PongDispCold.cpp: the registers have no power. failUps: how many rebuilds fail.
+    bool cold=false;
+    unsigned failUps=0,ups=0;
+    bool powerOff();
+    unsigned badAccesses() const;
     bool breakFlip=false,breakRollback=false,touchLost=false;
     void reset();
     unsigned level() const, ready() const, resumes() const, drops() const, tries() const, falls() const, climbs() const;

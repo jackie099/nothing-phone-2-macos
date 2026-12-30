@@ -21,11 +21,12 @@ struct Map {
         }
         return true;
     }
-    unsigned r(unsigned off) { assert(!(off&3) && off<sizeof reg); 
+    unsigned r(unsigned off) { assert(!(off&3) && off<sizeof reg && !gate.cold);
         // Kind 4: the FIFO setup reads back wrong, nothing is launched.
         if (off==0x15c && reg[off/4]==0x30006 && failure==4 && failures && (!hit || hit(fifo[0]))) { --failures; return 0; }
         return reg[off/4]; }
     void w(unsigned o,unsigned v) {
+        assert(!gate.cold);
         writes.push_back({o,v});
         if (o==0x110) { assert(v==0xa222aa03); reg[o/4]&=~1; return; }
         if (o==0x17c) { fifo.push_back(v); return; }

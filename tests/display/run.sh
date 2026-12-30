@@ -2,6 +2,7 @@
 # Host tests of the display, touch and USB sources: ./run.sh [PACKAGE]
 # About a minute. FULL=1 takes two: six random runs instead of two, and each corrupted DMA readback in all three patterns, not one.
 #   dpu/    the display controller's registers, clock, climb, LTPO and the two rasters, on a model of the hardware
+#   cold/   the display side stored, switched off and built again (Sleep/PongDispCold.cpp), on a model of its power, clocks and PLLs
 #   sim/    panel, power key, touch reports and display clock as threads on one simulated clock
 #   touch/  SPI4, GPI DMA and the touch controller, register by register, with every access cut off once
 #   ref/    UniXNU's driver and headers as they are before our patches
@@ -33,6 +34,9 @@ one() {
     swaps) d=$W/swaps; mkdir "$d"
         python3 -IB "$here/dpu/swaps.py" "$PKG" "$here/ref/NativeLegacyDisplay.cpp" "$d" &&
         build "$d/test" c++20 -I"$here/dpu" -I"$here/ref" "$d/swaps.cpp" && job swaps 60 "$d/test" ;;
+    cold) d=$W/cold; mkdir "$d"
+        for t in PongDispCold.cpp PongDispColdControl.c; do sed '/^#include /d' "$PKG/Sleep/$t" >"$d/${t%.*}.inc"; done
+        build "$d/test" c++20 -I"$d" -I"$PKG/Sleep" -include "$PKG/Sleep/PongDispCold.h" "$here/cold/cold.cpp" && job cold 60 "$d/test" ;;
     touch) d=$W/touch; mkdir "$d"
         python3 -IB "$here/touch/gen.py" "$PKG" "$d" &&
         build "$d/test" c++17 -I"$PKG/Ufs" -I"$PKG/Usb" -I"$d" -I"$d/Touch" -I"$here/touch" "$here/touch/test-touch.cpp" ;;
@@ -52,8 +56,8 @@ export -f build job one
 all() { tr ' ' '\n' | nice -n 15 xargs -n1 -P4 bash -c 'one "$1"' _; }
 
 # The two that others wait for come first, then the longest.
-echo touch sim1 sim2 model swaps {test,climb,sysctls,plan,scale,clock,ltpo,hidpi,colour}-{1,2} | all || exit 1
+echo touch sim1 sim2 model swaps cold {test,climb,sysctls,plan,scale,clock,ltpo,hidpi,colour}-{1,2} | all || exit 1
 if [ -n "${FULL-}" ]; then fuzz=$(echo sim1:fuzz,{1,2,3} sim2:fuzz,{4,5,6}); else fuzz="sim1:fuzz,1 sim2:fuzz,2"; fi
 echo touch:{soft{0,1,2},cuts} sim{1,2}:{joined,keys} $fuzz touch:{input,dma,contexts,steps} \
-    sim{1,2}:faults,{rollback,sleep,error,stuck,wake} | sed 's/,/+/g' | all || exit 1
+    sim{1,2}:faults,{rollback,sleep,error,stuck,wake,cold} | sed 's/,/+/g' | all || exit 1
 echo "ALL PASS"

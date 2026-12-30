@@ -2,6 +2,7 @@
 // SM8475 DSI0. Register offsets include the 6G +4 shift. Vendor
 // dsi_ctrl_hw_cmn_kickoff_fifo_command, msm/dsi_host.c and PongBacklight.
 // Only one worker owns these windows. No DMA address, PLL or pixel registers.
+#include "../PongDispGate.h"
 namespace {
 struct PanelDsi {
     PongUsb::Map cc, host;
@@ -12,6 +13,7 @@ struct PanelDsi {
         Busy=2, Done=1, Error=1u<<24, Enables=0xa222aa02u
     };
     bool clocks() {
+        if (PongDispGate::isClosed(pong_display_gate)) return false; // everything here starts with this question
         // sm8450.dtsi and dispcc-sm8450.c, read-only GDSCR and CBCRs.
         unsigned power=cc.r(0x1000);
         if (power==~0u || !(power>>31)) return false;
