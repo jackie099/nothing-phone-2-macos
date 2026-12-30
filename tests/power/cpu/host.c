@@ -159,7 +159,7 @@ static bool shows(struct pong_cpu_screen *s,uint64_t *us,uint32_t *frames,unsign
 static void film(const struct pong_cpu_table *t) {
     static const struct { unsigned every;bool film; } rate[]={{41708,1},{40000,1},{33333,1},{20000,1},{16667,1},{16000,1},{11111,0},{8333,0}};
     for(unsigned i=0;i<sizeof rate/sizeof *rate;i++)
-        for(unsigned window=8;window<=16;window+=8) {
+        for(unsigned window=8;window<=PongFilmMs;window*=2) {
             struct pong_cpu_screen s={.seen=0xfffffff0};        // the counter may wrap
             uint64_t us=5000000;
             uint32_t frames=0xfffffff0;
@@ -179,15 +179,15 @@ static void film(const struct pong_cpu_table *t) {
         assert(t[d].khz[m.s.level]/1000*100>=top*83);           // seen in 8 ms windows it wants nearly everything
         struct pong_cpu_now n={.frames=1,.film=1};
         for(unsigned i=0;i<50;i++) {
-            m.us+=16000;n.us=m.us;n.busy=(unsigned)(250.*top*1000/t[d].khz[m.s.level]);
+            m.us+=PongFilmMs*1000;n.us=m.us;n.busy=(unsigned)(250.*top*1000/t[d].khz[m.s.level]);
             pong_cpu_next(&m.s,&t[d],m.cap,&m.r,&n);
         }
         const double clock=t[d].khz[m.s.level]/1000.,ms=4.*top/clock;
         assert(clock<top*.72 && ms<=6.8);                       // less, and still done within one tick of 120 Hz
-        n.busy=900;m.us+=16000;n.us=m.us;
+        n.busy=900;m.us+=PongFilmMs*1000;n.us=m.us;
         assert(pong_cpu_next(&m.s,&t[d],m.cap,&m.r,&n)==t[d].top);      // a full core is a full core
         m.r.film=0;n.busy=100;                                          // switched off: the floor of any motion
-        for(unsigned i=0;i<50;i++) {m.us+=16000;n.us=m.us;pong_cpu_next(&m.s,&t[d],m.cap,&m.r,&n);}
+        for(unsigned i=0;i<50;i++) {m.us+=PongFilmMs*1000;n.us=m.us;pong_cpu_next(&m.s,&t[d],m.cap,&m.r,&n);}
         assert((t[d].khz[m.s.level]/1000+1)*100>=top*75);
     }
 }

@@ -124,10 +124,11 @@ static inline bool pong_cpu_moving(struct pong_cpu_screen *s,uint64_t us,uint32_
     return us<s->until;
 }
 /* Calm motion, such as a film: at most 75 frames a second, counted over 160 ms and more, and no finger in the last 3 s (what follows a
- * finger wants every frame of the screen). Such a frame has 16 ms, so its work is looked at in windows of 16 ms: in one of 8 ms the
- * 5 ms that a program needs for a frame look like a full core, and the clock stood at its highest for a whole film. The core may be
- * 42 % full in it, that is 7 ms: whoever would like to draw 120 frames still can, and is seen to be fast then. */
-enum { PongFilmMs=16,PongFilmRate=75,PongFilmCountMs=160,PongFilmTouchMs=3000 };
+ * finger wants every frame of the screen). Such a frame has 16 ms and more. Its work is looked at in windows of 32 ms: in one of 8 ms the
+ * 5 ms that a program needs for a frame look like a full core, and the clock stood at its highest for a whole film; in one of 16 ms
+ * the work of two frames meets now and then. The core may be 42 % full, 7 ms for a frame of 60 Hz: whoever would like to draw 120
+ * frames still can, and is seen to be fast then. */
+enum { PongFilmMs=32,PongFilmRate=75,PongFilmCountMs=160,PongFilmTouchMs=3000 };
 static inline bool pong_cpu_film(struct pong_cpu_screen *s,uint64_t us,bool moving,uint64_t since_touch_ms) {
     const uint64_t took=us-s->from;
     if(!moving) {s->from=us;s->first=s->seen;s->slow=false;}
