@@ -13,7 +13,6 @@ int pong_touch_st32(uintptr_t,uint32_t);
 int pong_touch_st64(uintptr_t,uint64_t);
 unsigned pong_touch_state(void);
 unsigned pong_gpu_state(void);
-bool pong_usb_active(void);
 uint32_t pong_metal_page(uint64_t,uint32_t);
 uint64_t kvtophys(uintptr_t);
 bool pong_panel_dark(void);
@@ -714,8 +713,7 @@ struct Driver {
         }
         table.init();clean(table.base,Bytes);
         if(!clocks(false) || !boundary() || !belongs() || !smmu.is(cb,oldSctlr) ||
-           !onlyCtl() || !pathStill(gop(),false) || !healthy() || !same(Ctl+0x18,0) ||
-           stats.requested.get()!=3 || !pong_usb_active())return reject(Changed);
+           !onlyCtl() || !pathStill(gop(),false) || !healthy() || !same(Ctl+0x18,0) || stats.requested.get()!=3)return reject(Changed);
         bankDirty=true;
         if(!context(CbTcr2,0x10,Tcr2) || !context(CbTcr,0x30,Tcr) || !context(CbMair,0x38,Mair0) ||
            !ttbr(Asid|table.phys) || !sync() || !context(CbSctlr,0,Enable))return false;
@@ -1413,8 +1411,7 @@ struct Driver {
            !belongs() || !smmu.is(cbPage(bank),bankDirty?stats.cbEnable.get():oldSctlr))
             return miss(Ownership,0,1,0,Changed);
         if(!undo && (!pathStill(latched,scaled) || !healthy()))return reject(Changed);
-        if(!undo && (!stats.requested.get() || !pong_usb_active() ||
-            pong_touch_state()!=208 || pong_gpu_state()!=5))return reject(Prereq);
+        if(!undo && (!stats.requested.get() || pong_touch_state()!=208 || pong_gpu_state()!=5))return reject(Prereq);
         const bool layout=small!=scaled || l.size!=latched.size || undo,larger=l.size!=Full && l.size!=Half;
         if(small && scaled && !shown)return reject(Geometry);
         const bool other=layout || !l.meta!=!latched.meta || l.row!=latched.row || l.metaRow!=latched.metaRow;
@@ -1630,7 +1627,7 @@ struct Driver {
         if(!automatic() && (!resume || stats.blocked.get())){goal=0;resume=false;}
         if(!goal){phase(Phase::Off);return;}
         if(stats.dcsError.get() || (tries>=MaxTries && !resume)){phase(Phase::GaveUp);return;}
-        if(!on || !pong_usb_active() || pong_touch_state()!=208 || pong_gpu_state()!=5 || pong_panel_dark()) {
+        if(!on || pong_touch_state()!=208 || pong_gpu_state()!=5 || pong_panel_dark()) {
             since=now;phase(Phase::Prereq);return;
         }
         const uint64_t pause=resume?ResumeUs:restUs>SteadyUs?restUs:SteadyUs;
@@ -1675,7 +1672,7 @@ struct Driver {
             }
             return;
         }
-        if(!want || !on || stats.dcsError.get() || !pong_usb_active() || pong_touch_state()!=208 || pong_gpu_state()!=5) {
+        if(!want || !on || stats.dcsError.get() || pong_touch_state()!=208 || pong_gpu_state()!=5) {
             stop(boot,want?Prereq:0);return;
         }
         if(!level) {
@@ -1758,7 +1755,7 @@ struct Driver {
         if(k<0) {
             refuse(Wire);stop(boot,why?why:Wire);return false;
         }
-        if(!live() || !pong_usb_active() || pong_gpu_state()!=5 || pong_touch_state()!=208 ||
+        if(!live() || pong_gpu_state()!=5 || pong_touch_state()!=208 ||
            pid!=PongSnap::currentWS()) {
             stop(boot);return refuse(Prereq);
         }

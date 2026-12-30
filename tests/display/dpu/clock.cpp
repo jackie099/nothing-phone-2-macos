@@ -242,11 +242,11 @@ int main(int argc,char **) {
            pace.locked.get(),pace.unlocked.get(),stats.drops.get(),stats.resumes.get(),stats.falls.get());
     need(pace.locked.get()==pace.unlocked.get()+1 && !stats.falls.get());
 
-    // A refused flip, a lost USB link, WindowServer's own blank.
+    // A refused flip, the graphics chip not ready, WindowServer's own blank.
     l=pace.locked.get();inject=P+0x14;run(2000,[]{return stats.blocked.get();});run(30);
     need(!d->pongRaw && !device.nextEdge && pace.unlocked.get()==l);climbed("after a refusal",30000);need(pace.locked.get()==l+1);
-    usb=0;run(200);need(!d->pongRaw && !device.nextEdge && pace.unlocked.get()==l+1);usb=1;climbed("USB back",100000);
-    puts("PASS refusal and USB loss unlock, the next climb locks again");
+    gpuState=4;run(200);need(!d->pongRaw && !device.nextEdge && pace.unlocked.get()==l+1);gpuState=5;climbed("GPU back",100000);
+    puts("PASS refusal and GPU loss unlock, the next climb locks again");
 
     // The panel stops refreshing while zero-copy stays up: free-running ticks, then locked again.
     timestampRate=0;const unsigned y=vblanks;drag=false;run(3000);need(vblanks>y+330 && !device.nextEdge);

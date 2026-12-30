@@ -42,9 +42,8 @@ static int setAuto(int n){Req q{n};return sysctl_pong_dpu_auto(0,0,0,&q);}
 int main(){
  handoff();root=false;
  assert(setPanel(0,1)==EPERM && setDpu(1)==EPERM && setAuto(1)==EPERM);
- root=true;usb=0;
- assert(setPanel(0,1)==ENOTCONN && setDpu(1)==ENOTCONN && !setAuto(0));
- usb=1;device.tick(&boot,true);
+ root=true;assert(!setAuto(0));
+ device.tick(&boot,true);
  assert(!setPanel(0,1));Panel::put(Panel::State,1);
  assert(!setPanel(0,2));Panel::put(Panel::State,2);
  assert(!setPanel(1,1024) && Panel::apply() && sent==1024);

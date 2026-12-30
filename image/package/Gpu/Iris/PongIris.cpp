@@ -25,7 +25,6 @@ bool pong_audio_route_lock(void);               // sound, Wi-Fi, the sensor DSP,
 void pong_audio_route_unlock(void);
 unsigned pong_audio_route_slot(void);
 unsigned pong_gpu_state(void), pong_touch_state(void);
-bool pong_usb_active(void);
 bool pong_adsp_take_tcs(void);
 void pong_adsp_drop_tcs(void);
 int get_system_inshutdown(void);
@@ -104,7 +103,6 @@ uint64_t iris_hw_ns(void)
 const char *iris_hw_stop(void)
 {
     if (get_system_inshutdown()) return "shutting down";
-    if (!pong_usb_active()) return "USB console is gone";
     if (pong_gpu_state()!=5) return "GPU is not ready";     // it and touch have finished voting in these states
     if (pong_touch_state()!=208) return "touch is not ready";
     return nullptr;

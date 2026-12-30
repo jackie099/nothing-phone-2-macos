@@ -4,7 +4,6 @@
 #include <sys/sysctl.h>
 #include <sys/kauth.h>
 #include <sys/errno.h>
-extern bool pong_usb_active(void);
 extern int pong_panel_get(int);
 extern unsigned pong_dpu_level(void);
 extern int pong_dpu_request(unsigned);
@@ -22,7 +21,6 @@ static int sysctl_pong_dpu SYSCTL_HANDLER_ARGS
     // 10/11, 60..120 and 200..286 set the display clock (PongVsync.h).
     if (value >= 8 && value <= 286) return pong_dpu_request((unsigned)value);
     if (value < 0 || value > 4) return EINVAL;
-    if (value && !pong_usb_active()) return ENOTCONN;
     // Panel modes, sleep and the power key exclude no level: the panel
     // worker holds the climb back while the panel is dark. A stopped
     // worker (state -1) keeps the copied path until the next boot.

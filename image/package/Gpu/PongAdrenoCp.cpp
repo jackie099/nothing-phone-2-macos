@@ -1260,7 +1260,6 @@ extern "C" int pong_gpu_request(unsigned);
 // Leave the existing accelerator registered and live clients alone. This
 // property is consulted at discovery in each new Metal process.
 extern "C" int pong_nmetal_install(void);
-extern "C" bool pong_usb_active(void);
 extern "C" unsigned pong_touch_state(void);
 extern "C" int pong_nmetal_select(unsigned mode) {
     const bool v2=mode==2;
@@ -1268,13 +1267,13 @@ extern "C" int pong_nmetal_select(unsigned mode) {
     IOService *acc=__atomic_load_n(&pong_metal_accelerator,__ATOMIC_ACQUIRE);
     if(!acc || pong_gpu_metal[0]!=5)return ENXIO;
     if(v2) {
-        if(!pong_usb_active() || pong_gpu_state()!=5 || pong_touch_state()!=208)return EBUSY;
+        if(pong_gpu_state()!=5 || pong_touch_state()!=208)return EBUSY;
         if(!installed) {
             int error=pong_nmetal_install();
             if(error)return error;
             installed=true;
         }
-        if(!pong_usb_active() || pong_gpu_state()!=5 || pong_touch_state()!=208)return EBUSY;
+        if(pong_gpu_state()!=5 || pong_touch_state()!=208)return EBUSY;
     }
     const char *plugin=v2?"NativeAdrenoMetalV2":"NativeAdrenoMetal";
     if(!acc->setProperty("MetalPluginName",plugin))return EIO;

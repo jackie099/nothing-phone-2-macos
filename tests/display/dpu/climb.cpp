@@ -106,8 +106,8 @@ static void refusals() {
     sets=0;assert(!pong_dpu_auto(1));wantLevel(4,20000);
     puts("PASS a new surface set after a good run rebuilds the slots, fast changes use up the tries");
 
-    usb=0;run(1000);back();assert(now()==Phase::Prereq && stats.blocked.get());
-    run(200000);assert(now()==Phase::Prereq);usb=1;wantLevel(4,16000);assert(!stats.tries.get());
+    gpuState=4;run(1000);back();assert(now()==Phase::Prereq && stats.blocked.get());
+    run(200000);assert(now()==Phase::Prereq);gpuState=5;wantLevel(4,16000);assert(!stats.tries.get());
     touchState=5;run(200);back();touchState=208;wantLevel(4,16000);assert(!stats.tries.get());
     puts("PASS USB and touch loss wait, then climb again");
 

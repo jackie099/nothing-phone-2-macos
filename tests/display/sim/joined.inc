@@ -45,7 +45,7 @@ static void joined() {
         press(100); IOSleep(300); lit(); climbed(8000,"busy");
         IOSleep(1000);
     }
-    gate.usbLost=true; until([]{return !gate.level();},200); lit(); assert(gate.clean()); gate.usbLost=false;
+    gate.touchLost=true; until([]{return !gate.level();},200); lit(); assert(gate.clean()); gate.touchLost=false;
     climbed(20000,"USB back, busy");
     printf("PASS 20 sleeps while frames follow each other without a pause: %u early flips, gate opened %u times in flight, longest gap between ticks %llu ms, slowest hold %d ms\n",
            gate.earlyFlips,gate.naps(),(unsigned long long)gate.longestTick,get(HoldMs));
@@ -118,8 +118,8 @@ static void joined() {
     until([=]{return gate.falls()==fallen+1;},9000); lit(); assert(gate.clean() && gate.tries()==1);
     IOSleep(5000); lit(); assert(!gate.level()); climbed(12000,"after a refusal");
     // USB gone while dark.
-    press(100); IOSleep(1000); dark(); gate.usbLost=true; IOSleep(3000); press(100); IOSleep(5000);
-    lit(); assert(!gate.level() && !strcmp(gate.phase(),"prereq")); gate.usbLost=false;
+    press(100); IOSleep(1000); dark(); gate.touchLost=true; IOSleep(3000); press(100); IOSleep(5000);
+    lit(); assert(!gate.level() && !strcmp(gate.phase(),"prereq")); gate.touchLost=false;
     climbed(15000,"USB back");
     puts("PASS refusal after the wake leaves a lit copied panel and retries, USB loss waits");
 
@@ -182,7 +182,7 @@ static function<void()> fuzz(unsigned seed) {
             case 7: (void)pong_panel_request(Target,10+pick(2000)); break;
             case 8: (void)pong_dpu_request(pick(5)); break;
             case 9: (void)pong_dpu_auto(pick(4)?1:0); break;
-            case 10: gate.usbLost=!pick(4); break;
+            case 10: gate.touchLost=!pick(4); break;
             case 11: gate.set=pick(3); break;
             case 12: gate.idle=pick(2); gate.busy=pick(2); if (!pick(6)) gate.clientStop=true; break;
             case 13: if (!pick(4)) gate.breakFlip=true; answers=pick(5); break;
@@ -194,7 +194,7 @@ static function<void()> fuzz(unsigned seed) {
             }
             if (get(State)==3) assert(!pong_dpu_busy() && gate.clean());
         }
-        gate.usbLost=gate.breakFlip=gate.idle=gate.clientStop=false; answers=true; IOSleep(5000);
+        gate.touchLost=gate.breakFlip=gate.idle=gate.clientStop=false; answers=true; IOSleep(5000);
         if (get(State)==3) { press(100); IOSleep(1500); }
         lit(); assert(!pong_dpu_auto(1)); climbed(120000,"end of fuzz");
         press(100); IOSleep(2000); dark(); press(100); IOSleep(500); lit(); climbed(10000,"last wake");

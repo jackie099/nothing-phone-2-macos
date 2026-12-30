@@ -28,7 +28,6 @@ unsigned pong_touch_state(void);
 unsigned pong_gpu_state(void);
 bool pong_touch_input_ready(void);
 bool pong_adsp_auto_settled(void);
-bool pong_usb_active(void);
 int get_system_inshutdown(void);
 int pong_touch_ld32(uintptr_t,uint32_t *);
 int pong_touch_ld64(uintptr_t,uint64_t *);

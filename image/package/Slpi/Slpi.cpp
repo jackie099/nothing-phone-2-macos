@@ -33,7 +33,6 @@ int pong_touch_st32(uintptr_t,uint32_t);
 int pong_touch_st64(uintptr_t,uint64_t);
 int pong_pas12(unsigned,uint64_t,uint64_t);
 unsigned pong_gpu_state(void), pong_touch_state(void);
-bool pong_usb_active(void);
 bool pong_adsp_take_tcs(void);
 void pong_adsp_drop_tcs(void);
 bool pong_audio_route_lock(void);
@@ -97,7 +96,7 @@ static uint64_t ms() {
 }
 static bool stop() {return get_system_inshutdown() || __atomic_load_n(&cancelled,__ATOMIC_ACQUIRE);}
 static bool desktopReady() {return pong_gpu_state()==5 && pong_touch_state()==208;}
-static bool environment() {return !denied && !stop() && pong_usb_active() && desktopReady();}
+static bool environment() {return !denied && !stop() && desktopReady();}
 static void report(const char *detail) {
     if (!__atomic_exchange_n(&summaryLock,1,__ATOMIC_ACQUIRE)) {
         strlcpy(summary,detail,sizeof(summary));

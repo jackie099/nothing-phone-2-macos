@@ -31,7 +31,6 @@ int pong_gpu_st32(uintptr_t,uint32_t);
 int pong_gpu_st8(uintptr_t,unsigned);
 int pong_pas1(unsigned,uint64_t,uint64_t);
 unsigned pong_gpu_state(void), pong_touch_state(void);
-bool pong_usb_active(void);
 void pong_adsp_state(unsigned);
 void pong_adsp_release_image(void);
 }
@@ -95,7 +94,7 @@ static uint64_t ms() {
 extern "C" int get_system_inshutdown(void);
 static bool stop() {return get_system_inshutdown() || __atomic_load_n(&cancelled,__ATOMIC_ACQUIRE);}
 static bool environment() {
-    return !denied && !stop() && pong_usb_active() && pong_gpu_state()==5 && pong_touch_state()==208;
+    return !denied && !stop() && pong_gpu_state()==5 && pong_touch_state()==208;
 }
 static void report(const char *detail) {
     if (!__atomic_exchange_n(&summaryLock,1,__ATOMIC_ACQUIRE)) {

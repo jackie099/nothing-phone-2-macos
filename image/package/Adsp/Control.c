@@ -13,7 +13,6 @@
 #include <kern/kalloc.h>
 #include "Pin.h"
 
-extern bool pong_usb_active(void);
 extern unsigned pong_gpu_state(void), pong_touch_state(void);
 extern int pong_adsp_launch(const uint8_t *, bool);
 extern void pong_adsp_cancel(void);
@@ -80,7 +79,6 @@ static int command(unsigned op)
         else if (s==Starting || s==Live || s==Checking) pong_adsp_cancel();
         return 0;
     }
-    if (!pong_usb_active()) return ENOTCONN;
     if (pong_gpu_state()!=5 || pong_touch_state()!=208) return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
     if (op==1 && (s==Off || s==Upload)) {
         if (!node) {
@@ -177,7 +175,7 @@ bool pong_adsp_auto_settled(void)
 void pong_adsp_auto_check(void)
 {
     for (unsigned i=0;i<300 && !manual_control();i++) {
-        if (pong_gpu_state()!=5 || pong_touch_state()!=208 || !pong_usb_active()) {
+        if (pong_gpu_state()!=5 || pong_touch_state()!=208) {
             pong_adsp_sleep();
             continue;
         }

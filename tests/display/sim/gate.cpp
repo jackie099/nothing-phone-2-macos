@@ -64,7 +64,7 @@ void gateThread() {
         loop.closeGate();
         gate.ticks++;gate.longestTick=std::max(gate.longestTick,simNow()/1000-last);last=simNow()/1000;
         if(simNow()>us)setTime(simNow());
-        usb=!gate.usbLost;
+        touchState=gate.touchLost?207:208;
         ::stuck=gate.breakRollback && device.shown;
         device.tick(&boot,vsyncOn);
         auto copyPath=[&]{

@@ -21,7 +21,7 @@ extern "C" {
 unsigned long gPhysBase=0x801004000,gPhysSize=0x280000000;
 boolean_t pmap_valid_page(ppnum_t p) {return ram.count(uint64_t(p)<<14)!=0;}
 int get_system_inshutdown() {return 0;}
-unsigned pong_gpu_state() {return 5;} unsigned pong_touch_state() {return 208;} bool pong_usb_active() {return true;}
+unsigned pong_gpu_state() {return 5;} unsigned pong_touch_state() {return 208;}
 unsigned pong_adsp_current() {return is("noadsp") ? 4 : 5;}
 static int leases,route;
 bool pong_adsp_take_tcs() {assert(!leases++); return true;} void pong_adsp_drop_tcs() {assert(!--leases);}

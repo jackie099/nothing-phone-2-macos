@@ -8,7 +8,6 @@ int pong_air_admin(void);
 int pong_air_admin(void){return kauth_cred_issuser(kauth_cred_get());}
 extern unsigned pong_wifi_state(void);
 extern int pong_wifi_request(unsigned);
-extern bool pong_usb_active(void);
 static int
 sysctl_pong_wifi SYSCTL_HANDLER_ARGS
 {
@@ -17,7 +16,6 @@ sysctl_pong_wifi SYSCTL_HANDLER_ARGS
     int value = (int)pong_wifi_state();
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
-    if (value && !pong_usb_active()) return ENOTCONN;
     // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
     error = pong_wifi_request((unsigned)value);
     return error==EAGAIN ? EBUSY : error;

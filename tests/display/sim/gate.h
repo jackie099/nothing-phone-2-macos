@@ -11,7 +11,7 @@ struct Gate {
     // injected trouble
     bool clientStop=false;    // another thread enters the gate during a flight
     unsigned naps() const;
-    bool breakFlip=false,breakRollback=false,usbLost=false;
+    bool breakFlip=false,breakRollback=false,touchLost=false;
     void reset();
     unsigned level() const, ready() const, resumes() const, drops() const, tries() const, falls() const, climbs() const;
     bool quarantined() const, clean() const, held() const, blocked() const;

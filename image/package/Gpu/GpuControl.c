@@ -6,7 +6,6 @@
 #include <sys/errno.h>
 extern unsigned pong_gpu_state(void);
 extern int pong_gpu_request(unsigned);
-extern bool pong_usb_active(void);
 static int
 sysctl_pong_gpu SYSCTL_HANDLER_ARGS
 {
@@ -15,7 +14,6 @@ sysctl_pong_gpu SYSCTL_HANDLER_ARGS
     int value = (int)pong_gpu_state();
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
-    if (value && !pong_usb_active()) return ENOTCONN;
     // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals
     error = pong_gpu_request((unsigned)value);
     return error==EAGAIN ? EBUSY : error;

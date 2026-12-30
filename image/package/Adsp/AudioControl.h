@@ -9,7 +9,7 @@ static int speaker_test SYSCTL_HANDLER_ARGS {
     int rc=sysctl_handle_int(oidp,&v,0,req);
     if(rc||!req->newptr)return rc;
     if((unsigned)v>2)return EINVAL;
-    if(v&&(current()!=Live||!pong_usb_active()||pong_gpu_state()!=5||pong_touch_state()!=208))return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
+    if(v&&(current()!=Live||pong_gpu_state()!=5||pong_touch_state()!=208))return EBUSY; // never EAGAIN: XNU repeats such a sysctl for ever
     if(!take())return EBUSY;
     rc=pong_audio_command((unsigned)v);
     drop();

@@ -8,7 +8,6 @@
 
 extern int pong_panel_get(int);
 extern int pong_panel_request(int,int);
-extern bool pong_usb_active(void);
 extern int pong_pmic_format(char *,int);
 
 static int
@@ -19,7 +18,6 @@ sysctl_pong_panel SYSCTL_HANDLER_ARGS
     int value = pong_panel_get(arg2);
     int error = sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
-    if (value && !pong_usb_active()) return ENOTCONN;
     // Every request is asynchronous. The panel worker gets the display
     // back on firmware GOP by itself before it sleeps (pong_dpu_hold).
     // XNU repeats a sysctl that answers EAGAIN, for ever and deaf to signals

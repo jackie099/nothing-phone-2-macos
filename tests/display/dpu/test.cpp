@@ -78,7 +78,7 @@ static void IOLockUnlock(IOLock *p){lockOwner=nullptr;p->unlock();}
 #endif
 static std::atomic<bool> inDcs;
 static uint64_t us;
-static unsigned fps,deny,stall,usb=1,wc=0x744;
+static unsigned fps,deny,stall,wc=0x744;
 static bool hangBusy=false,noBusy=false,stuck=false,frozenTe=false,simulateLog=false;
 static unsigned baseFrame,activeAddress,activeWidth,activePitch;
 static bool ignoreTbi,midLine,ignoreHint;
@@ -200,7 +200,6 @@ int pong_touch_st64(uintptr_t a,uint64_t v){assert(a==C+0x20);writes.push_back(a
 extern "C++" {static unsigned touchNow();static unsigned gpuNow();static bool vsyncNow();}
 unsigned pong_touch_state(){return touchNow();}
 unsigned pong_gpu_state(){return gpuNow();}
-bool pong_usb_active(){return usb;}
 
 }
 struct OSObject{int refs=1;void retain(){refs++;}void release(){assert(--refs>=0);}};
@@ -385,7 +384,7 @@ static void reset(bool cmd=true,unsigned rate=60) {
  midLine=ignoreTbi=frozenTe=ignoreHint=false;
  abortOnce=abortAfterStore=corrupt=inject=statusReads=statusValue=0;flipMask=1;
  panelDark=false;touchState=208;gpuState=5;vsyncOn=true;
- stall=deny=0;usb=1;wc=0x744;stuck=hangBusy=noBusy=false;PongSnap::state=0;
+ stall=deny=0;wc=0x744;stuck=hangBusy=noBusy=false;PongSnap::state=0;
  r[0x137004]=1;r[0xaf09000]=0x80000000;
  for(unsigned x:{0xa4,0xc,0x28,4,0x24})r[0xaf08000+x]=1;
  r[0xaf080f0]=0x105;r[0xaf00010]=0x4e;r[0xaf00014]=0x2000;mdpHz=~0u;pllReads=0; // 500 MHz: 19.2 * 78.125 / 3
@@ -575,7 +574,8 @@ int main() {
 
  reset();through(4);wc=0x7ff;assert(!show(2));back();
  reset();through(4);for(unsigned i=0;i<Slots;i++)assert(show(i));assert(!show(Slots));back();
- reset();through(4);assert(show(0));usb=0;device.tick(&boot,true);back();
+ reset();through(4);assert(show(0));touchState=207;device.tick(&boot,true);back();
+ reset();through(4);assert(show(0));gpuState=4;device.tick(&boot,true);back();
  reset();through(4);assert(show(0));r[C+0x58]=2;device.tick(&boot,true);back();
  reset();through(4);assert(show(0));step(0);back();
  writes.clear();setTime(0);through(4);assert(show(0));step(0);back();

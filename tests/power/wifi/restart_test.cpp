@@ -139,7 +139,7 @@ int nw_wifi_step(void){
 int pong_wifi_flag(int){return 1;}int pong_wifi_join(void){return connect();}int wifi_crypto_ready(void){return 1;}
 static bool carrier;void pong_wifi_rx(const uint8_t *,size_t){}bool pong_wifi_drain(void){return false;}void pong_wifi_net_stats(void){}int pong_wifi_en1(const uint8_t *){return 0;}
 int pong_wifi_link(bool on){carrier=on;return 0;}
-void read_random(void *p,size_t n){memset(p,4,n);}bool pong_usb_active(void){return true;}
+void read_random(void *p,size_t n){memset(p,4,n);}
 extern unsigned pong_wifi_restart,pong_wifi_rest;unsigned pong_wifi_restart=3,pong_wifi_rest=0;unsigned nw_wifi_resting(void){return 0;}bool pong_panel_dark(void){return touch!=208;}
 unsigned pong_air_counts[7];
 unsigned pong_wifi_state(void);
