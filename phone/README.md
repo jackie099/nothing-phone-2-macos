@@ -13,6 +13,7 @@ Installed by hand on the phone's Data volume; an image does not carry them.
 | `lockkeyboard/` | `/usr/local/libexec/pong-lockkeyboard`, `/Library/LaunchAgents/org.unixnu.pong-lockkeyboard.plist` | Apple's on-screen keyboard while the screen is locked, and only then: PongKeyboard cannot appear there. `build.sh /ABSOLUTE/OUT`. Log: `~pong/Library/Logs/pong-lockkeyboard.log` |
 | `camera/` | `/Library/PongCamera/` and its launchd job | Camera extension for all apps. Its digest is pinned in the image |
 | `sensors/` | `/private/var/root/.pong-sensors/bin/` | Talks to the sensor DSP: turns the desktop with the phone and gives macOS the light sensor. `build.sh /ABSOLUTE/OUT`. Qualcomm's files beside it are private and stay in `../../notes/opus-sensors` |
+| `finger/` | `/private/var/root/.pong-finger/pong-finger`, `/usr/local/bin/pong-finger-screen` | Fingerprint sensor under the display: tool and what the finger sees. `build.sh /ABSOLUTE/OUT`. `../docs/finger.md` |
 | `microphone/` | `/Library/Audio/Plug-Ins/HAL/PongMicrophone.driver` | Core Audio plug-in |
 
 In the first minutes after a start root's crontab also runs `pong-panel-up.sh` and `pong-desktop-up.sh` every 2 s, so that the power key works about 40 s after the desktop is there and not
