@@ -133,6 +133,12 @@ static int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answ
 typedef int boolean_t;
 static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
+// The GPU's driver: what it was told, and how it answers.
+static struct {unsigned off = 0, on = 0; int answer = 0; bool parked = false;} gpu;
+extern "C" int pong_gpu_park(int on, uint32_t ms) {
+    if (on) {CHECK(ms == 500); ++gpu.off; gpu.parked = !gpu.answer; return gpu.answer;}
+    CHECK(!ms); ++gpu.on; gpu.parked = false; return 0;
+}
 static int32_t dog(uint64_t what, uint64_t a, uint64_t b, uint64_t *answer) {
     ++hound.calls;
     if (what == 0x86000007) {++fed; return 0;}
@@ -224,6 +230,24 @@ static void deep() {
     CHECK(!pong_sleep_ring(0) && pong_sleep_dog(1, 1) == 1 && !chip.line());
 }
 
+// The GPU goes off with the system only if it was asked for, and comes back with the first word of a wake.
+static void gpus() {
+    auto round = [](bool off) {
+        const unsigned offs = gpu.off, ons = gpu.on;
+        change(Will, 15, 9); change(Did, 15, 9); CHECK(gpu.off == offs && gpu.on == ons);   // only the screen
+        change(Will, 9, 0); CHECK(gpu.off == offs + off && gpu.on == ons && gpu.parked == (off && !gpu.answer));
+        change(Did, 9, 0); CHECK(gpu.off == offs + off && gpu.on == ons);
+        given->prepare(); given->restore(); armcpu_sleep_stats.last_reason = 2;
+        change(Will, 0, 9); CHECK(!gpu.parked && gpu.on == ons + 1);
+        change(Did, 0, 9); change(Will, 9, 15); change(Did, 9, 15); CHECK(!gpu.parked && gpu.off == offs + off);
+    };
+    CHECK(!pong_sleep_gpu(0, 0)); round(false);
+    CHECK(pong_sleep_gpu(1, 1) == 1); round(true);
+    CHECK(!now().gpuAnswer);
+    gpu.answer = -1; round(true); CHECK(now().gpuAnswer == -1); gpu.answer = 0;   // busy: the phone sleeps all the same
+    round(true); CHECK(!pong_sleep_gpu(1, 0)); round(false);
+}
+
 int main() {
     clocks();
     const uint32_t started = 0xfffff800;   // the clock may run over while we are looking
@@ -311,6 +335,7 @@ int main() {
     CHECK(power.active == 3 && power.claimed == claimed && said.back().find("storm") != std::string::npos && now().sleeps == now().wakes);
 
     deep();
+    gpus();
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;

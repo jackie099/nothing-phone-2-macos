@@ -39,6 +39,9 @@ public:
     IOReturn program(const ArmSmmu4KIo *);
     /* Attach the caller's exact stream routes to the programmed bank. */
     IOReturn attach(const ArmSmmu4KStream *,size_t count);
+    /* The SMMU was without power: the same bank and the same streams once more, from the tables that lived on in memory. The bank has to
+     * be disabled and the routes faulting, as for program and attach. A failure may be answered with another power-off and another try. */
+    IOReturn again();
     /* Read-only observation of the owned enabled context. */
     IOReturn observe() const;
     /* Only after attach; leaves streams faulted by the caller's own recovery. */

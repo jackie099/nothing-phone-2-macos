@@ -23,6 +23,7 @@ static bool versionOK;
 static Mapping dist;
 static bool cycleDenied;
 static unsigned resetOwner;
+static unsigned gmuStarts;      // PongGpuPark.inc counts them, with resetOwner taken
 struct PongVoteGuard {
     bool held;
     PongVoteGuard() {
@@ -83,20 +84,24 @@ static void stopScaling(PongFreqStatus &r,unsigned error,PongGpuStatus result=Po
 static int readCounter(const Mapping &m,size_t offset,uint32_t &value)
 {
     if(!m.cpu || (offset&3) || offset+4>m.bytes)return EINVAL;
+    if(away(m,offset))return EBUSY;
     return pong_gpu_ld32(m.cpu+offset,&value);
 }
 
 static constexpr unsigned selectors=0x19171320; // XOCLK0 busy, XOCLK1..3 BCL
-static bool setupCounters()
+static bool startCounters()
 {
-    // Stock Cape GICD. Observe pending bits only. No IRQ enable or clear.
-    if(!map(dist,0x17100000,0x1000) || gpuState()!=5 || !live() || healthy(nullptr))return false;
     const auto &gm=windows[PongGpuGmu];
     // Nothing gen7_start and gen7_gmu_register_config. Only count events.
     // No change to AOSS ACD or the TZ-dependent BCL feature state.
     return !pong_gpu_st32(gm.cpu+gmOffset(0x23b0e),0xff000000) &&
            !pong_gpu_st32(gm.cpu+gmOffset(0x1f841),selectors) &&
            !pong_gpu_st32(gm.cpu+gmOffset(0x1f840),1);
+}
+static bool setupCounters()
+{
+    // Stock Cape GICD. Observe pending bits only. No IRQ enable or clear.
+    return map(dist,0x17100000,0x1000) && gpuState()==5 && live() && !healthy(nullptr) && startCounters();
 }
 
 static bool sample(PongSample &s,PongFreqStatus &r)
@@ -165,7 +170,7 @@ static void scale()
         PongVoteGuard guard;
         if(!guard.held || !setupCounters())return stopScaling(r,PongFreqSetup);
     }
-    unsigned failures=0,skip=0,still=0,seen=0;
+    unsigned failures=0,skip=0,still=0,seen=0,starts=gmuStarts;
     dbgGpu.ring=[] {pong_quiet_ring(PongQuietGpu);};
     for(;;) {
         if(r.active || failures) {
@@ -183,6 +188,14 @@ static void scale()
         PongVoteGuard guard;
         if(!guard.held) {IOSleep(2);continue;}
         if(gpuState()!=5 || cancelled())return stopScaling(r,PongFreqStopped);
+        if(starts!=gmuStarts) {
+            // A GMU that was off runs the boot level again, and its counters began anew. As at the first start, from the probe on.
+            starts=gmuStarts;
+            governor=PongGovernor{};
+            completed(r,2);
+            r.active=0;
+            failures=skip=still=0;
+        }
         // A page fault of an app is no reason to stop: it is terminated and the GPU goes on (pong_clear_user_fault). A fatal one leaves state 5.
         if(r.active && dbgGpu.claim()){
             unsigned level=r.level;

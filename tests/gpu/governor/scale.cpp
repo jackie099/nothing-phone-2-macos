@@ -45,6 +45,7 @@ static int healthy(void*){return 0;}
 enum {IfpcHold=1};
 static struct {bool held() {return true;} void leave(unsigned) {} void look() {} uint32_t aoFault(uint32_t ao,bool) {return ao&0x29;}} ifpc;
 static bool sleeps() {return false;}
+static bool away(const Mapping &,size_t) {return false;}    // tests/gpu/park is about a GPU without power
 static void record(const char*,unsigned,unsigned=0,unsigned=0) {}
 static void IOLog(const char*,...) {}
 static void IOSleep(unsigned);
@@ -111,7 +112,7 @@ static void controls() {
     }
 }
 
-enum Scenario {normal,nack,stall,missing,late,corrupt,probe,misread,blip,userfault,badinput,hot,hotSoc,cancelledHigh,wrong,shutdown,deny,wrongfw,Scenarios};
+enum Scenario {normal,nack,stall,missing,late,corrupt,probe,misread,blip,userfault,badinput,hot,hotSoc,cancelledHigh,wrong,shutdown,deny,wrongfw,startedAgain,Scenarios};
 static Scenario which;
 static std::vector<unsigned> sent;
 alignas(16384) static uint32_t shared[4096];
@@ -201,6 +202,18 @@ static void IOSleep(unsigned n) {
         if(which==deny)denied=true;
     }
     if(which==blip && ticks==9) {assert(r.active && r.sampleErrors==3);gm[gmOffset(0x1f841)/4]=selectors;}
+    if(which==startedAgain) {
+        // Off and on again under a high clock, as after a sleep of the phone: the boot level and counters from 0, and no word of an error.
+        static size_t before;
+        if(ticks==6) {
+            assert(r.level==13);
+            before=sent.size();
+            ++gmuStarts;
+            for(unsigned i=0;i<4;i++)gm[gmOffset(0x1f844+2*i)/4]=0;
+        }
+        if(ticks==7)assert(sent.size()==before+1 && sent.back()==2 && r.level==2 && !r.sampleErrors);
+        if(ticks==20) {assert(r.level==1 && !r.error && !r.sampleErrors);cancel=true;}
+    }
     // A page fault of an app and a few bad looks at the counters end nothing.
     if((which==blip || which==userfault) && ticks==20) {assert(r.active && !r.error);cancel=true;}
     if(which==hotSoc) {assert(ticks<5 || r.level<=5);if(ticks==20)cancel=true;}
@@ -361,7 +374,7 @@ int main() {
     scale();
     fast=false;
     puts("PASS governor, 8 ms rule: naps when idle, 900 MHz in one step, down after 200 ms to what the load needs, no nap under a finger");
-    puts("PASS governor, 32 ms rule: sysctl permission, ranges and readbacks, worker admission, rise/idle, pins, throttle, heat, cancellation, an app's fault, lost samples and 18 peer schedules");
+    puts("PASS governor, 32 ms rule: sysctl permission, ranges and readbacks, worker admission, rise/idle, pins, throttle, heat, cancellation, an app's fault, lost samples, a GMU that was off and 19 peer schedules");
     reset(normal);
     for(unsigned i=0;i<9000;i++)assert(!PongAdrenoGmuVotePerfLevel(&gmu,i%13+1,0));
     for(auto i:{0u,14u,65535u,~0u})assert(PongAdrenoGmuVotePerfLevel(&gmu,i,0)==PongGpuArgument);

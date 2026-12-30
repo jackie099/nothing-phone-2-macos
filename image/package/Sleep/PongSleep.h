@@ -26,6 +26,7 @@ struct pong_sleep_status {
     bool canRing, dogRests;   // the power chip's clock; the watchdog in a deep sleep
     uint32_t rings, refused;   // awake; deep sleeps that became ordinary ones
     int dogBack;               // the hypervisor's answer when the watchdog was started again
+    int gpuRests, gpuAnswer;   // whether the GPU's power goes too, and what pong_gpu_park() said to it last
     uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
     int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE
 };

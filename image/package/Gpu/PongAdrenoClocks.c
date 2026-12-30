@@ -144,6 +144,8 @@ static PongClockStatus cape_pll(const PongClockOps *io,uint32_t base,
        update(io,PongClockGpucc,base,4,4,r))return PongClockIo;
     return PongClockSuccess;
 }
+/* GMU 300 MHz/1.5, HUB 300 MHz/2, TCXO/1 */
+static const struct {uint32_t cmd,cfg;} roots[]={{0x9318,0x100602},{0x93ec,0x100603},{0x9010,0x100001}};
 PongClockStatus PongAdrenoEnableCxClocks(const PongClockOps *io,
     PongClockState *state,PongClockResult *r)
 {
@@ -181,19 +183,50 @@ PongClockStatus PongAdrenoEnableCxClocks(const PongClockOps *io,
     status=cape_pll(io,0x1000,0x34,0x1555,r);if(status)goto failed;
     /* Final Cape GPUCC probe write, before any GMU/GX rate requests. */
     if(update(io,PongClockGpucc,0x9534,~0u,0,r)){status=PongClockIo;goto failed;}
-    status=source(io,0x9318,0x100602,r);if (status) goto failed; /*300MHz/1.5*/
-    status=source(io,0x93ec,0x100603,r);if (status) goto failed; /*300MHz/2*/
-    status=source(io,0x9010,0x100001,r);if (status) goto failed; /*TCXO/1*/
+    for (unsigned i=0;i<3;i++) {
+        status=source(io,roots[i].cmd,roots[i].cfg,r);
+        if (status) goto failed;
+    }
     r->phase=4;
     for (unsigned i=PongCxFirstGpucc;i<PongCxBranchCount;i++) {
         status=branch(io,i,state,r);
         if (status) goto failed;
     }
     r->phase=5;status=PongClockIo;
-    const uint32_t roots[]={0x9318,0x93ec,0x9010};
-    for (unsigned i=0;i<3;i++) if (update(io,PongClockGpucc,roots[i],2,0,r)) goto failed;
+    for (unsigned i=0;i<3;i++) if (update(io,PongClockGpucc,roots[i].cmd,2,0,r)) goto failed;
     if (io->prerequisites(io->cookie)) {status=PongClockPrerequisite;goto failed;}
     state->ready=1;r->phase=6;return PongClockSuccess;
 failed:
     state->poisoned=1;return status;
+}
+/* clk_bulk_disable_unprepare() and then the GDSC, as in gen7_gmu_power_off(). The GDSC's other bits stay, its RETAIN_FF among them. */
+PongClockStatus PongAdrenoDisableCxClocks(const PongClockOps *io,PongClockState *state,PongClockResult *r)
+{
+    if (!r) return PongClockArgument;
+    *r=(PongClockResult){0};r->resources_must_retain=1;
+    if (!io || !state || !io->read32 || !io->write32 || !io->barrier || !io->now_us || !io->wait_us)
+        return PongClockArgument;
+    state->ready=0;r->phase=1;
+    uint32_t cx;
+    if (rd(io,PongClockGpucc,0x953c,&cx)) return PongClockIo;
+    if (cx&0x80000000u) {
+        /* A root that lost its source would not take the next start's setting: none may be left on a PLL of the GMU's. One that does not
+         * switch is no reason to leave the power on. */
+        for (unsigned i=0;i<3;i++) {
+            uint32_t cfg;
+            if (rd(io,PongClockGpucc,roots[i].cmd+4,&cfg)) return PongClockIo;
+            if ((cfg&0x10371f)==roots[i].cfg) continue;
+            if (source(io,roots[i].cmd,roots[i].cfg,r)==PongClockIo || update(io,PongClockGpucc,roots[i].cmd,2,0,r))
+                return PongClockIo;
+        }
+        r->phase=2;
+        for (unsigned i=PongCxBranchCount;i>PongCxCfg+1;i--)
+            if (update(io,PongCxBranches[i-1].window,PongCxBranches[i-1].offset,1,0,r)) return PongClockIo;
+    }
+    r->phase=3;
+    if (update(io,PongClockGcc,0x62000,(1u<<15)|(1u<<16),0,r) ||
+        update(io,PongClockGpucc,0x9108,1,1,r)) return PongClockIo;
+    const PongClockStatus status=poll(io,PongClockGpucc,0x953c,0x80000000,0,10000,r);
+    if (!status) r->phase=4;
+    return status;
 }

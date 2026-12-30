@@ -119,6 +119,36 @@ sysctl_pong_gpu_recovery SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_recovery, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu_recovery, "A", "Pong GPU hang and restart counters");
 
+/* kern.pong_gpu_park: the GPU without power (PongGpuPark.inc). 1 off, 0 on again, N > 1 off for N seconds. While it is off, who draws waits,
+ * WindowServer too: for a try with the screen on, seconds are the way, and few of them. */
+extern int pong_gpu_park(int,uint32_t),pong_gpu_park_for(uint32_t,uint32_t),pong_gpu_park_text(char *,size_t);
+static int
+sysctl_pong_gpu_park SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    char text[8]={0},msg[500];
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    if (req->newptr) {
+        if (req->newlen==0 || req->newlen>=sizeof text) return EINVAL;
+        const int error=SYSCTL_IN(req,text,req->newlen);
+        if (error) return error;
+        unsigned want=0;
+        for (const char *c=text;*c && *c!='\n';++c) {
+            if (*c<'0' || *c>'9') return EINVAL;
+            want=want*10+(unsigned)(*c-'0');
+        }
+        if (want>600 || text[0]<'0') return EINVAL;
+        const int rc=want>1 ? pong_gpu_park_for(500,want*1000) : pong_gpu_park((int)want,want ? 500 : 3000);
+        return rc>0 ? ENXIO : rc ? EBUSY : 0;
+    }
+    if (!req->oldptr) return SYSCTL_OUT(req,NULL,sizeof msg);
+    const int n=pong_gpu_park_text(msg,sizeof msg);
+    if (n<0 || (size_t)n>=sizeof msg) return EOVERFLOW;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_park, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_park, "A", "Turns the GPU off: 1 off, 0 on again, N off for N seconds; reading says how it went");
+
 #include "PongGpuFreq.h"
 static int
 sysctl_pong_gpu_freq SYSCTL_HANDLER_ARGS

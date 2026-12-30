@@ -22,6 +22,7 @@
 #include "PongAdrenoSmmu.h"
 #include "PongAdrenoRegisters.h"
 #include "PongAdrenoCp.h"
+#include "PongGpuPark.h"
 
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
 extern "C" const size_t PongAdrenoGmuFirmwareBytes;
@@ -60,8 +61,10 @@ static ArmSmmu4KIo smmu_io;
 static uint64_t bank_offset;
 static unsigned parents_ready;
 
+static const char *firstFailure;     // since PongGpuPark.inc last cleared it
 static void record(const char *phase,unsigned result,uint64_t a=0,uint64_t b=0)
 {
+    if(result && !firstFailure)firstFailure=phase;
     IOLog("pong-gpu: %s result=%u a=0x%llx b=0x%llx\n",phase,result,
         (unsigned long long)a,(unsigned long long)b);
 }
@@ -96,15 +99,28 @@ static void refuse(const Mapping &m,size_t at,unsigned op)
     __atomic_compare_exchange_n(&denied,&empty,(uint64_t(op)<<56)|(m.pa+at),false,
                                 __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
 }
+// Shut while the GPU is parked (PongGpuPark.inc). Whoever comes by themselves takes a right first (GxRight), so that it does not shut under
+// them; the others are kept out by a lock of their own. away() is the last look, and no fault of the bus: nothing is latched.
+static PongGpuGate gpuGate;
+static uint64_t me() {return uint64_t(uintptr_t(current_thread()));}
+static bool away(const Mapping &m,size_t at)
+{
+    if (!gpuGate.shut() || gpuGate.mine(me()) || &m<windows || &m>=windows+PongGpuWindowCount) return false;
+    gpuGate.refuse(m.pa+at);
+    return true;
+}
+static bool bad() {return failure() || (gpuGate.shut() && !gpuGate.mine(me()));}
 static uint32_t rd(const Mapping &m, size_t at)
 {
     uint32_t v=0;
+    if (away(m,at)) return 0;
     if (!failure() && (!m.cpu || (at&3) || m.bytes<4 || at>m.bytes-4 ||
         pong_gpu_ld32(m.cpu+at,&v))) refuse(m,at,1);
     return v;
 }
 static void wr(const Mapping &m,size_t at,uint32_t v)
 {
+    if (away(m,at)) return;
     if (!failure() && (!m.cpu || (at&3) || m.bytes<4 || at>m.bytes-4 ||
         pong_gpu_st32(m.cpu+at,v))) refuse(m,at,2);
 }
@@ -186,21 +202,35 @@ static uint32_t db_copy[0x20000/4];
 static PongPowerInputs inputs;
 static PongPowerTables power;
 static uint32_t old_mx,old_cx;
+static uint32_t our_mx,our_cx;
 static bool voted, clocks_attempted;
 static uint32_t old_vote,old_cx_ctl;
 #include "PongActiveVote.inc"
 
 static bool vote_parents()
 {
-    if (!active_vote(true,old_mx,old_cx)) return false;
+    uint32_t now_mx=0,now_cx=0;
+    if (!active_vote(true,now_mx,now_cx)) return false;
     // 500 MHz GMU OPP is SVS. Preserve any higher inherited APSS floor.
     const unsigned vote=power.performance[54];
     uint32_t mx=(vote>>8)&255,cx=vote&255;
-    if (old_mx>mx) mx=old_mx;
-    if (old_cx>cx) cx=old_cx;
-    if (mx==old_mx && cx==old_cx) return true;
+    if (now_mx>mx) mx=now_mx;
+    if (now_cx>cx) cx=now_cx;
+    if (mx==now_mx && cx==now_cx) return true;
     if (!active_vote(false,mx,cx)) return false;
+    old_mx=now_mx;old_cx=now_cx;
+    our_mx=mx;our_cx=cx;
     voted=true;
+    return true;
+}
+// What vote_parents() raised goes back, unless somebody voted since: then it is theirs.
+static bool unvote_parents()
+{
+    uint32_t mx=0,cx=0;
+    if (!voted) return true;
+    if (!active_vote(true,mx,cx)) return false;
+    if (mx==our_mx && cx==our_cx && !active_vote(false,old_mx,old_cx)) return false;
+    voted=false;
     return true;
 }
 
@@ -209,7 +239,7 @@ static int clock_read(void *, PongClockWindow w, size_t at, uint32_t *v)
     const Mapping &m = (w == PongClockGcc) ? gcc : windows[PongGpuClock];
     if (at > m.bytes - 4) return 1;
     *v = rd(m, at);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int clock_write(void *, PongClockWindow w, size_t at, uint32_t v)
@@ -217,7 +247,7 @@ static int clock_write(void *, PongClockWindow w, size_t at, uint32_t v)
     const Mapping &m = (w == PongClockGcc) ? gcc : windows[PongGpuClock];
     if (at > m.bytes - 4) return 1;
     wr(m, at, v);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int clock_prerequisite(void *)
@@ -243,7 +273,7 @@ static bool sleeps();          // PongGpuIfpc.inc: GX may be off now
 static uint64_t cx_missing;     // the last clock that was off: its register and what that said
 static bool cx_live(CxTrace *trace=nullptr)
 {
-    if (failure() || !parents_ready || !clocks.ready) return false;
+    if (bad() || !parents_ready || !clocks.ready) return false;
     bool ok=true;
     for (unsigned i=0;i<PongCxBranchCount;++i) {
         if (i==PongCxFirstGpucc) {
@@ -254,9 +284,9 @@ static bool cx_live(CxTrace *trace=nullptr)
         }
         const auto &b=PongCxBranches[i];
         const bool delayed=b.halt==PongHaltDelay;
-        if (!delayed && sleeps()) {
-            // With GX off nobody may want a clock that the hardware switches by itself (bit 1). Enabled (bit 0) is what counts then, as
-            // in Linux's clk_branch.
+        if (!delayed && (sleeps() || gpuGate.shut())) {
+            // With GX off, for a nap or on the way down, nobody may want a clock that the hardware switches by itself (bit 1). Enabled
+            // (bit 0) is what counts then, as in Linux's clk_branch.
             const uint32_t value=rd(b.window==PongClockGcc ? gcc : windows[PongGpuClock],b.offset);
             if (failure()) return false;
             if (!(value&0x80000000u) || (value&3)==3) continue;
@@ -286,34 +316,45 @@ static bool gx_live()
         !(rd(windows[PongGpuGmu],gmOffset(0x1f8d0))&3) && !failure();
 }
 
+struct Powered {
+    const bool right;
+    explicit Powered(size_t smmu):right(gpuGate.enter(me(),windows[PongGpuSmmu].pa+smmu)) {}
+    ~Powered() {if(right)gpuGate.leave(me());}
+    Powered(const Powered &)=delete;
+    Powered &operator=(const Powered &)=delete;
+};
 static int smmu_read(void *, size_t at, uint32_t *v)
 {
-    if (!cx_live() || at > windows[PongGpuSmmu].bytes - 4) return 1;
+    const Powered on(at);
+    if (!on.right || !cx_live() || at > windows[PongGpuSmmu].bytes - 4) return 1;
     *v = rd(windows[PongGpuSmmu], at);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int smmu_read64(void *, size_t at, uint64_t *v)
 {
-    if (!cx_live() || at > windows[PongGpuSmmu].bytes - 8) return 1;
+    const Powered on(at);
+    if (!on.right || !cx_live() || at > windows[PongGpuSmmu].bytes - 8) return 1;
     const Mapping &m=windows[PongGpuSmmu];
-    if(!failure() && ((at&7) || pong_gpu_ld64(m.cpu+at,v))) refuse(m,at,3);
-    return failure()?1:0;
+    if(!away(m,at) && !failure() && ((at&7) || pong_gpu_ld64(m.cpu+at,v))) refuse(m,at,3);
+    return bad()?1:0;
 }
 
 static int smmu_write(void *, size_t at, uint32_t v)
 {
-    if (!cx_live() || at > windows[PongGpuSmmu].bytes - 4) return 1;
+    const Powered on(at);
+    if (!on.right || !cx_live() || at > windows[PongGpuSmmu].bytes - 4) return 1;
     wr(windows[PongGpuSmmu], at, v);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int smmu_write64(void *, size_t at, uint64_t v)
 {
-    if (!cx_live() || at > windows[PongGpuSmmu].bytes - 8) return 1;
+    const Powered on(at);
+    if (!on.right || !cx_live() || at > windows[PongGpuSmmu].bytes - 8) return 1;
     const Mapping &m=windows[PongGpuSmmu];
-    if(!failure() && ((at&7) || pong_gpu_st64(m.cpu+at,v))) refuse(m,at,4);
-    return failure()?1:0;
+    if(!away(m,at) && !failure() && ((at&7) || pong_gpu_st64(m.cpu+at,v))) refuse(m,at,4);
+    return bad()?1:0;
 }
 
 static int read_table(void *, uint64_t pa, uint64_t *out)
@@ -328,6 +369,53 @@ static bool failed(const char *step, uint64_t a=0, uint64_t b=0)
 {
     record(step,1,a,b);
     return false;
+}
+
+static unsigned gmu_slots[2]={~0u,~0u};      // the SMMU's places for the GMU's two streams
+// The GMU's bank off and with nothing old in it, its two routes refused, the SMMU itself on.
+static bool clear_gmu_bank(bool ex)
+{
+    const Mapping &m = windows[PongGpuSmmu];
+    const unsigned bank = 1;
+    wr(m, bank_offset, 0);
+    if (rd(m, bank_offset) != 0 || failure()) return failed("FAIL GMU bank disable",bank);
+    wr(m, bank_offset + 0x618, 0);
+    wr(m, bank_offset + 0x7f0, 0);
+    if (!poll(m, bank_offset + 0x7f4, 1, 0, 2000)) return failed("FAIL GMU bank TLB sync",bank);
+    const uint32_t fsr=rd(m, bank_offset + 0x58);
+    if ((fsr & 0xc00001feu) || failure()) return failed("FAIL GMU bank FSR",bank,fsr);
+    wr(m, bank_offset + 4, 0x32b);
+    const uint32_t actlr=rd(m, bank_offset + 4);
+    if (actlr != 0x32b) return failed("FAIL GMU bank ACTLR",bank,actlr);
+    const uint32_t scr = (rd(m, 0) & ~9u) | 0x406u | (ex ? 8u : 0u);
+    wr(m, 0, scr);
+    if (failure()) return failed("FAIL SMMU SCR0",scr);
+    for (unsigned i = 0; i < 2; i++) {
+        wr(m, 0xc00 + 4 * gmu_slots[i], 0x20000);
+        wr(m, 0x800 + 4 * gmu_slots[i], (ex ? 0 : 0x80000000u) | (i ? 0x405u : 5u));
+        wr(m, 0xc00 + 4 * gmu_slots[i], 0x20000 | (ex ? 1024 : 0));
+        if (failure()) return failed("FAIL GMU program route",i,gmu_slots[i]);
+    }
+    return true;
+}
+// From the tables in memory, which start_smmu() built once.
+static bool start_gmu_bank()
+{
+    PongAdrenoSmmuResult result = {};
+    const auto status = PongAdrenoSmmuStart(&smmu_io, 0x03da0000, PongAdrenoSmmuGmu, 1, gmu_slots,
+                                            &config, &audit, 4096, &context, &result);
+    record("GMU native4K context", status, 1, result.phase);
+    if (status != ArmSmmu4KSuccess) {
+        record("GMU stream state", status, result.streams.scr0, result.streams.global_fault);
+    }
+    if (status == ArmSmmu4KStateMismatch) {
+        const auto &v = result.context.readback;
+        record("GMU mismatch CBAR/CBA2R", status, v.cbar, v.cba2r);
+        record("GMU mismatch TCR/TCR2", status, v.tcr, v.tcr2);
+        record("GMU mismatch SCTLR/MAIR", status, v.sctlr, (uint64_t(v.mair1) << 32) | v.mair0);
+        record("GMU mismatch roots", status, v.ttbr0, v.ttbr1);
+    }
+    return status == ArmSmmu4KSuccess;
 }
 
 static bool start_smmu()
@@ -363,7 +451,7 @@ static bool start_smmu()
     if (rd(m,pages*4096)&1) return failed("FAIL live GPU bank",0);
     if (rd(m,(pages+1)*4096)&1) return failed("FAIL live GMU bank",1);
     if (failure()) return failed("FAIL SMMU bank check");
-    unsigned slots[2] = {~0u, ~0u}, found = 0;
+    unsigned (&slots)[2] = gmu_slots, found = 0;
     for (unsigned i = 0; i < groups; i++) {
         const uint32_t smr = rd(m, 0x800 + 4 * i), s2cr = rd(m, 0xc00 + 4 * i);
         if (failure()) return failed("FAIL GMU existing route scan",i);
@@ -387,27 +475,8 @@ static bool start_smmu()
         if (!valid && i != slots[0]) slots[found++] = i;
     }
     if (found != 2) return failed("FAIL GMU route count",found,groups);
-    const unsigned bank = 1;
-    bank_offset = uint64_t(pages + bank) * 4096;
-    wr(m, bank_offset, 0);
-    if (rd(m, bank_offset) != 0 || failure()) return failed("FAIL GMU bank disable",bank);
-    wr(m, bank_offset + 0x618, 0);
-    wr(m, bank_offset + 0x7f0, 0);
-    if (!poll(m, bank_offset + 0x7f4, 1, 0, 2000)) return failed("FAIL GMU bank TLB sync",bank);
-    const uint32_t fsr=rd(m, bank_offset + 0x58);
-    if ((fsr & 0xc00001feu) || failure()) return failed("FAIL GMU bank FSR",bank,fsr);
-    wr(m, bank_offset + 4, 0x32b);
-    const uint32_t actlr=rd(m, bank_offset + 4);
-    if (actlr != 0x32b) return failed("FAIL GMU bank ACTLR",bank,actlr);
-    const uint32_t scr = (rd(m, 0) & ~9u) | 0x406u | (ex ? 8u : 0u);
-    wr(m, 0, scr);
-    if (failure()) return failed("FAIL SMMU SCR0",scr);
-    for (unsigned i = 0; i < 2; i++) {
-        wr(m, 0xc00 + 4 * slots[i], 0x20000);
-        wr(m, 0x800 + 4 * slots[i], (ex ? 0 : 0x80000000u) | (i ? 0x405u : 5u));
-        wr(m, 0xc00 + 4 * slots[i], 0x20000 | (ex ? 1024 : 0));
-        if (failure()) return failed("FAIL GMU program route",i,slots[i]);
-    }
+    bank_offset = uint64_t(pages + 1) * 4096;
+    if (!clear_gmu_bank(ex)) return false;
     if (!allocate(cache, 0xffc000)) return failed("FAIL GMU cache allocation");
     if (!allocate(dummy, 0x2000)) return failed("FAIL GMU dummy allocation");
     if (!allocate(hfi, 0x4000)) return failed("FAIL GMU HFI allocation");
@@ -437,21 +506,7 @@ static bool start_smmu()
     config.asid = 1;
     config.continue_after_fault = 1;
     smmu_io = {nullptr, m.bytes, smmu_read, smmu_read64, smmu_write, smmu_write64, barrier};
-    PongAdrenoSmmuResult result = {};
-    const auto status = PongAdrenoSmmuStart(&smmu_io, 0x03da0000, PongAdrenoSmmuGmu, bank, slots,
-                                            &config, &audit, 4096, &context, &result);
-    record("GMU native4K context", status, bank, result.phase);
-    if (status != ArmSmmu4KSuccess) {
-        record("GMU stream state", status, result.streams.scr0, result.streams.global_fault);
-    }
-    if (status == ArmSmmu4KStateMismatch) {
-        const auto &v = result.context.readback;
-        record("GMU mismatch CBAR/CBA2R", status, v.cbar, v.cba2r);
-        record("GMU mismatch TCR/TCR2", status, v.tcr, v.tcr2);
-        record("GMU mismatch SCTLR/MAIR", status, v.sctlr, (uint64_t(v.mair1) << 32) | v.mair0);
-        record("GMU mismatch roots", status, v.ttbr0, v.ttbr1);
-    }
-    return status == ArmSmmu4KSuccess;
+    return start_gmu_bank();
 }
 
 static int healthy(void *)
@@ -459,7 +514,7 @@ static int healthy(void *)
     if (!cx_live() || !context.ready) return 1;
     if (rd(windows[PongGpuSmmu], 0x48) & 0x3ffu) return 1;
     if (rd(windows[PongGpuSmmu], bank_offset + 0x58) & 0xc00001feu) return 1;
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 #include "PongGpuIfpc.inc"
@@ -468,20 +523,20 @@ static int healthy(void *)
 static bool in_gx(unsigned w,size_t at) {return w==PongGpuCore && at!=0x3c45u*4;}
 static int gpu_read(void *, unsigned w, size_t at, uint32_t *v)
 {
-    const GxRight gx(in_gx(w,at),uint32_t(at/4));
-    if (!cx_live() || (in_gx(w,at) && (!gx.right || !gx_live()))) return 1;
     if (w >= PongGpuWindowCount || at > windows[w].bytes - 4) return 1;
+    const GxRight gx(in_gx(w,at),uint32_t((windows[w].pa+at-0x03d00000)/4));
+    if (!gx.right || !cx_live() || (in_gx(w,at) && !gx_live())) return 1;
     *v = rd(windows[w], at);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int gpu_write(void *, unsigned w, size_t at, uint32_t v)
 {
-    const GxRight gx(in_gx(w,at),uint32_t(at/4));
-    if (!cx_live() || (in_gx(w,at) && (!gx.right || !gx_live()))) return 1;
     if (w >= PongGpuWindowCount || at > windows[w].bytes - 4) return 1;
+    const GxRight gx(in_gx(w,at),uint32_t((windows[w].pa+at-0x03d00000)/4));
+    if (!gx.right || !cx_live() || (in_gx(w,at) && !gx_live())) return 1;
     wr(windows[w], at, v);
-    return failure()?1:0;
+    return bad()?1:0;
 }
 
 static int publish(void *, void *owned_cpu, size_t bytes)
@@ -551,9 +606,38 @@ static bool preflight()
 #include "DbgGpu.h"
 #include "PongGpuFreq.inc"
 
+// The firmware anew into the memory that the GMU's bank shows it, and its HFI up to the first vote: 285 MHz.
+static bool start_gmu()
+{
+    constexpr unsigned power_level=PongAdrenoBootPowerLevel;
+    PongGpuGmuConfig gc = {
+        PongAdrenoChipId, PongAdrenoGmuFirmware, PongAdrenoGmuFirmwareBytes,
+        {reinterpret_cast<volatile uint32_t *>(cache.cpu), cache.bytes, 0x4000},
+        {reinterpret_cast<volatile uint32_t *>(dummy.cpu), dummy.bytes, 0x60000000},
+        {reinterpret_cast<volatile uint32_t *>(hfi.cpu), hfi.bytes, 0x60002000},
+        {reinterpret_cast<volatile uint32_t *>(logmem.cpu), logmem.bytes, 0x60006000}
+    };
+    PongGpuGmuResult gr = {};
+    record("start GMU",0);
+    const auto gs = PongAdrenoGmuStart(&gmu, &gc, &gr);
+    record("GMU fw/HFI", gs, (uint64_t(gr.last_register) << 32) | gr.last_value, gr.phase);
+    if (gs) return failed(gr.step,gr.phase,gs);
+    PongGpuPowerResult pr = {};
+    record("GMU versions",0,gr.core_version,gr.hfi_version);
+    const auto ps = PongAdrenoGmuStartPower(&gmu, &inputs, power_level, &pr);
+    record("GMU power", ps, (uint64_t(pr.command) << 32) | pr.firmware_error, pr.acknowledged);
+    if (ps) return failed("FAIL GMU power phase/transport",pr.phase,pr.transport);
+    record("GMU freq/bw ok", 0, PongAdrenoPowerLevels[power_level].hz, PongAdrenoPowerLevels[power_level].bus);
+    const unsigned messages=gmu.ifpc?5:4;
+    record("IFPC 0 off 2 told 3 refused",0,gmu.ifpc);
+    versionOK=gr.core_version==0x40000007 && gr.hfi_version==0x20010000 &&
+        pr.acknowledged==messages && pr.published==messages;
+    return true;
+}
+
+static IOLock *parkLock;     // PongGpuPark.inc
 static bool bringup()
 {
-    const unsigned power_level=PongAdrenoBootPowerLevel;
     if (!map(gcc,0x100000,0x1f4200) || !map(rsc,0x17a20000,0x10000) ||
         !map(windows[PongGpuClock],0x03d90000,0xa000)) return failed("FAIL clock/RSC map");
     for (unsigned i=0;i<PongGpuWindowCount;i++) {
@@ -613,6 +697,8 @@ static bool bringup()
     }
     ifpcLock=IOLockAlloc();
     if (!ifpcLock) return failed("FAIL IFPC lock");
+    parkLock=IOLockAlloc();
+    if (!parkLock) return failed("FAIL park lock");
     ifpc.io=ifpcOps;
     PongCpOps cp = {{nullptr, cp_write, cp_read, barrier, nullptr, nullptr,
         [](void *) {return pong_gx_enter(0);},[](void *,unsigned right) {pong_gx_leave(right);},
@@ -627,66 +713,75 @@ static bool bringup()
     unsigned tell=1;
     PE_parse_boot_argn("pong-gpu-ifpc",&tell,sizeof tell);
     gmu.ifpc=tell==1;
-    PongGpuGmuConfig gc = {
-        PongAdrenoChipId, PongAdrenoGmuFirmware, PongAdrenoGmuFirmwareBytes,
-        {reinterpret_cast<volatile uint32_t *>(cache.cpu), cache.bytes, 0x4000},
-        {reinterpret_cast<volatile uint32_t *>(dummy.cpu), dummy.bytes, 0x60000000},
-        {reinterpret_cast<volatile uint32_t *>(hfi.cpu), hfi.bytes, 0x60002000},
-        {reinterpret_cast<volatile uint32_t *>(logmem.cpu), logmem.bytes, 0x60006000}
-    };
-    PongGpuGmuResult gr = {};
-    record("start GMU",0);
-    const auto gs = PongAdrenoGmuStart(&gmu, &gc, &gr);
-    record("GMU fw/HFI", gs, (uint64_t(gr.last_register) << 32) | gr.last_value, gr.phase);
-    if (gs) return failed(gr.step,gr.phase,gs);
-    PongGpuPowerResult pr = {};
-    record("GMU versions",0,gr.core_version,gr.hfi_version);
-    const auto ps = PongAdrenoGmuStartPower(&gmu, &inputs, power_level, &pr);
-    record("GMU power", ps, (uint64_t(pr.command) << 32) | pr.firmware_error, pr.acknowledged);
-    if (ps) return failed("FAIL GMU power phase/transport",pr.phase,pr.transport);
-    record("GMU freq/bw ok", 0, PongAdrenoPowerLevels[power_level].hz, PongAdrenoPowerLevels[power_level].bus);
+    if (!start_gmu()) return false;
     const auto cp_status = PongAdrenoCpStart(&gmu);
-    record("CP test",unsigned(cp_status),gr.core_version,gr.hfi_version);
-    const unsigned messages=gmu.ifpc?5:4;
-    record("IFPC 0 off 2 told 3 refused",0,gmu.ifpc);
-    versionOK=gr.core_version==0x40000007 && gr.hfi_version==0x20010000 &&
-        pr.acknowledged==messages && pr.published==messages;
+    record("CP test",unsigned(cp_status));
     return !cp_status && !gmu.hfi.poisoned && !gmu.hfi.pending_header;
 }
 
 static int hfi_wait(void *) { IODelay(100);return 0; }
-static bool shutdown()
+// The CP is quiet (PongAdrenoCpQuiesce): nothing of the GPU's is under way on the bus after this.
+static bool halt()
 {
-    if (!gx_live()) return failed("FAIL shutdown GX live");
-    if (!PongAdrenoCpQuiesce()) return failed("FAIL shutdown CP quiesce");
-    record("CP drained, IRQ closed",0);
     const Mapping &gm=windows[PongGpuGmu],&core=windows[PongGpuCore];
-    const size_t busy=gmOffset(0x23b0c);
-    if (!poll(gm,busy,1u<<23,0,100000)) return failed("FAIL shutdown GMU idle");
+    if (!poll(gm,gmOffset(0x23b0c),1u<<23,0,100000)) return failed("FAIL shutdown GMU idle");
     for(unsigned mask=1;mask<=2;mask<<=1) {
         wr(core,0x3c45u*4,mask);
         if (!poll(core,0x3c46u*4,mask,mask,10000)) return failed("FAIL shutdown GBIF halt ACK",mask);
     }
     wr(core,0x3c45u*4,0);
-    wr(gm,gmOffset(GEN7_GMU_HOST2GMU_INTR_SET),1u<<31);
+    return !failure() || failed("FAIL shutdown GBIF release");
+}
+// gen7_gmu_wait_for_lowest_idle: a firmware that was told of IFPC turns GX off by itself once nobody asks for it.
+static bool lowest_idle()
+{
+    const Mapping &gm=windows[PongGpuGmu];
+    for(const uint64_t begin=microseconds();microseconds()-begin<100000;IODelay(20)) {
+        if (rd(gm,gmOffset(IfpcPowerState))==3 && (rd(gm,gmOffset(IfpcGxStatus))&3)) return true;
+        if (failure()) return false;
+    }
+    return false;
+}
+// gen7_complete_rpmh_votes: none of the RSC's four command sets is under way.
+static bool votes_done(unsigned us)
+{
+    static const size_t status[]={0x346,0x3ee,0x496,0x53e}; // GEN7_RSCC_TCS0_DRV0_STATUS and on
+    bool ok=true;
+    for(const size_t reg : status) ok&=poll(windows[PongGpuRscc],reg*4,1,1,us);
+    return ok;
+}
+// gen7_gmu_power_off() up to its clocks: GX off, the GMU's votes at the RPMh given back, its processor in reset. After the first line only
+// a new start of the GMU brings GX back.
+static bool slumber()
+{
+    const Mapping &gm=windows[PongGpuGmu];
     gmu.gpu_held=0; // no more core accesses
+    wr(gm,gmOffset(GEN7_GMU_HOST2GMU_INTR_SET),1u<<31);
+    if (gmu.ifpc==2 && !lowest_idle()) return failed("FAIL shutdown lowest idle",rd(gm,gmOffset(IfpcPowerState)),rd(gm,gmOffset(IfpcGxStatus)));
+    if (!votes_done(2000)) return failed("FAIL shutdown RPMh votes");
     wr(gm,gmOffset(0x1f840),0);
-    if (failure()) return failed("FAIL shutdown GBIF/OOB release");
+    if (failure()) return failed("FAIL shutdown OOB release");
     uint32_t msg[2]={0,0},response[16]={},error=0;
     size_t count=0;
     const auto ack=PongAdrenoHfiExchange(&gmu.hfi,33,msg,2,10000,hfi_wait,response,16,&count,&error);
     record("HFI PREPARE_SLUMBER",ack,error,count);
     if (ack || error) return failed("FAIL shutdown HFI slumber",ack,error);
-    if (!poll(gm,busy,1u<<23,0,10000)) return failed("FAIL shutdown slumber idle");
+    wr(gm,gmOffset(IfpcFence),0);
+    if (!poll(gm,gmOffset(0x23b0c),1u<<23,0,10000)) return failed("FAIL shutdown slumber idle");
+    const uint32_t mask=rd(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_MASK));
     wr(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_MASK),~0u);
-    wr(gm,gmOffset(GEN7_GMU_CM3_SYSRESET),1);
-    if (!poll(gm,gmOffset(GEN7_GMU_CM3_SYSRESET),1,1,1000)) return failed("FAIL shutdown CM3 reset");
-    wr(gm,gmOffset(0x23b07),1);
-    if (!poll(windows[PongGpuRscc],GEN7_GPU_RSCC_RSC_STATUS0_DRV0*4,1u<<16,1u<<16,10000))
-        return failed("FAIL shutdown RSC sleep");
-    wr(gm,gmOffset(0x23b07),0);
+    if (const auto status=PongAdrenoGmuSleepRsc(&gmu)) return failed("FAIL shutdown RSC sleep",status);
+    wr(gm,gmOffset(GEN7_GMU_GMU2HOST_INTR_MASK),mask);  // nothing runs that could raise one, and the next start finds what the first found
     if (!poll(windows[PongGpuClock],0x905c,1u<<31,0,10000)) return failed("FAIL shutdown GX off");
     record("CM3 reset, RSC sleep and GX off",0);
+    return true;
+}
+static bool shutdown()
+{
+    if (!gx_live()) return failed("FAIL shutdown GX live");
+    if (!PongAdrenoCpQuiesce()) return failed("FAIL shutdown CP quiesce");
+    record("CP drained, IRQ closed",0);
+    if (!halt() || !slumber()) return false;
     PongAdrenoSmmuResult r={};
     if (!cx_live()) return failed("FAIL shutdown CX live");
     if (!PongAdrenoCpStopContext()) return failed("FAIL shutdown GPU context");
@@ -695,6 +790,8 @@ static bool shutdown()
     record("GPU and GMU translations stopped",0);
     return true;
 }
+
+#include "PongGpuPark.inc"
 
 static bool restore()
 {
@@ -831,6 +928,22 @@ extern "C" void pong_gpu_held_failed()
 {
     unsigned expected=5;
     __atomic_compare_exchange_n(&state,&expected,4u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
+
+// kern.pong_gpu_park and the system sleep (PongSleep.cpp). 1: the GPU goes off once it is done with its work; `ms` is how long to wait for
+// that. 0: it is off. Positive: there is no GPU to turn off. Negative: it was busy or did not go off, and runs as before.
+// 0: it comes back; with `ms` 0 the caller does not wait for it. Both may be called from any thread that may sleep, but not from one that
+// holds something the GPU's users need.
+extern "C" int pong_gpu_park(int on,uint32_t ms) {return park_request(on!=0,ms,0);}
+// Off, and back by itself after `limit` ms.
+extern "C" int pong_gpu_park_for(uint32_t ms,uint32_t limit) {return park_request(1,ms,limit);}
+extern "C" int pong_gpu_park_text(char *text,size_t size)
+{
+    static const char *const names[]={"runs","going off","off","coming back","lost"};
+    return snprintf(text,size,"%s | off %u times, failures %u, forced %u, more tries up %u, last failure: %s | "
+        "waited %u us, down %u us, up %u us | GPUCC while off: power %x cx %x gx %x | refused %u accesses, last at %llx",
+        names[park.state],park.runs,park.failures,park.forced,park.retries,park.step ? park.step : "-",park.drain,park.down,park.up,
+        park.status,park.cx,park.gx,gpuGate.refused,(unsigned long long)gpuGate.refusedAt);
 }
 
 extern "C" unsigned pong_gpu_hfi_index(void)

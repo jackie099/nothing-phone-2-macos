@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included inside the platform namespace. State 5 retains all five maps. HFI messages have one sender, the scaling loop: it takes these
 // requests between its own votes.
-// The caller reads GX through the bare pointer, so it takes the right to GX first (DbgExec.h) and keeps it until it is done.
+// The caller reads through the bare pointer, so it takes the right first (DbgExec.h) and keeps it until it is done: to GX with `core`, else
+// to what is on whenever the GPU has power.
 static unsigned dbgInside;
-extern "C" unsigned pong_dbg_gx_enter(){
+extern "C" unsigned pong_dbg_gx_enter(bool core){
+    if(!core)return pong_cx_enter(0xffff);
     const unsigned right=pong_gx_enter(0xffff);
     if(right)__atomic_fetch_add(&dbgInside,1u,__ATOMIC_ACQ_REL);
     return right;
 }
 extern "C" void pong_dbg_gx_leave(unsigned right){
-    if(!right)return;
-    __atomic_fetch_sub(&dbgInside,1u,__ATOMIC_ACQ_REL);
+    if(right && right!=PoweredRight)__atomic_fetch_sub(&dbgInside,1u,__ATOMIC_ACQ_REL);
     pong_gx_leave(right);
 }
 extern "C" uintptr_t pong_dbg_gpu_map(unsigned base,unsigned size){
