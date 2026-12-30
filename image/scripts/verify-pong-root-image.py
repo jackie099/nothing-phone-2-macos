@@ -541,9 +541,9 @@ with tempfile.TemporaryDirectory() as scratch:
     absent = (RUNTIME / 'absentd.cdhash').read_text().strip()
     health = (RUNTIME / 'health.cdhash').read_text().strip()
     expected = Path(scratch, 'expected.bundle')
-    subprocess.run([sys.executable, scripts / 'trust-append-module.py', apple, expected, *sorted([cdhash, absent, health]+['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939']+['4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d', '1d9d70dbf242aac1e6c3c32b5045b89716438819', 'b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'])],
+    subprocess.run([sys.executable, scripts / 'trust-append-module.py', apple, expected, *sorted([cdhash, absent, health]+['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939']+['4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d', '1d9d70dbf242aac1e6c3c32b5045b89716438819', 'b1923bda8b71ad21fcd3019d0378788726b7c787', '7053c7ce53a487021854fef664cd9574a432492d'])],
                    check=True)
-    check(all(re.fullmatch('[0-9a-f]{40}', h) for h in (cdhash, absent, health)) and len({cdhash, absent, health}) == 3 and len({cdhash, absent, health, '4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d','1d9d70dbf242aac1e6c3c32b5045b89716438819','b1923bda8b71ad21fcd3019d0378788726b7c787', '730abd81ba217b909e704b93ae152330a2ad0a9f'}) == 8
+    check(all(re.fullmatch('[0-9a-f]{40}', h) for h in (cdhash, absent, health)) and len({cdhash, absent, health}) == 3 and len({cdhash, absent, health, '4ac6d7500d8e553b978e6493b679b9ba248a2a3f', '12285c3daf42c39daddd1be4edc0ab823b00068d','1d9d70dbf242aac1e6c3c32b5045b89716438819','b1923bda8b71ad21fcd3019d0378788726b7c787', '7053c7ce53a487021854fef664cd9574a432492d'}) == 8
           and len(set(['fe85bcb760237b23b684b14d69423e93a5a5f270', '7e30fe6bcec886f85c34f1607758903f69148919', '90e909005a3fdfadbd7c238051b171a840485939'])) == 3 and struct.unpack_from('<I',tc,struct.unpack_from('<I',tc,16)[0]+20)[0]==11 and tc == expected.read_bytes() and int.from_bytes(tc[:4], 'little') == 4,
           'GPU1 pinned originals plus only the 11 Mac-verified CDHashes including V2 and BT')
     pol = (OUT / 'tree/build/pong-storage/root-policies.bin').read_bytes()
@@ -1022,7 +1022,7 @@ check(all([arg for arg in line if arg.startswith('pong-inject')]==[] for line in
 slpi = touch.parent/'Slpi'
 check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
           ('Slpi.cpp','1d0c2b9ae9d6db479ffa6a14f8cc219e9b6e4dcc5616c6bf34d02a8de65e1971'),
-          ('SlpiControl.c','a586cbcb02041ce0dad0488c4bd40cd4356ac0013ed98dc9c71075af9fba401e'),
+          ('SlpiControl.c','c548e59441d03711208a02cfc3bc02d60f9e8a553883b444d8c404a1a58724f7'),
           ('SlpiLink.h','61ccf2a9beed89855369dd79aa3b7f4a1b8b62f03389518dc640c052c1bdbc27'),
           ('SlpiPin.h','40e9dc0b9576ff8aab57b03349fa98ee552008f10eb38314af008bc273c88594'),
           ('SlpiRing.h','9895e4f3f6f1814e754b2aa3c8c8ce2b214bcbff1629dc39e9fe08581e847fdf'),
@@ -1037,7 +1037,7 @@ check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
       'sensors: pinned SLPI link and Wi-Fi route, no automatic start, root-only controls')
 light = touch.parent/'Light'
 check(all(sha((light/name).read_bytes()) == digest for name, digest in (
-          ('ShengAlsHidService.cpp','77b344a9cd86f1c3a6c654620c567d72f82397c8ceb524903ced63930a09f7e7'), ('ShengAlsHidCore.h','3a0148541826dbf35a4d7dfd70e4e611c972f7a713f245307e74cb3c42cff709')))
+          ('ShengAlsHidService.cpp','92450c08d3a886b455028da348fb9409c028a40c3405378a24dd072045309f91'), ('ShengAlsHidCore.h','9734911df4ce94550675cf8a93423113014f448bac417647f432c23ef142edf0')))
       and display_report['source_sha256'].get('kits/pong/Light/ShengAlsHidService.cpp') == sha((light/'ShengAlsHidService.cpp').read_bytes())
       and all(x in kc for x in (b'_pong_als_report', b'ShengAlsHidService', b'pong-panel: light sensor attached=%u started=%u')),
       "light: UniXNU-sheng's sensor service unchanged, started by the first reading only")
