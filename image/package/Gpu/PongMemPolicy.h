@@ -95,8 +95,9 @@ struct pong_mem_rule {
     unsigned hold;      // ms without need before the level comes down
     unsigned touch;     // lowest level with a finger on the glass and for a second after it
     unsigned frames;    // lowest level while the screen moves without a finger
+    unsigned film;      // 1: not for a film, pong_cpu_film()
 };
-static const struct pong_mem_rule pong_mem_default={.hold=200,.touch=5,.frames=4};
+static const struct pong_mem_rule pong_mem_default={.hold=200,.touch=5,.frames=4,.film=1};
 struct pong_mem_now { uint64_t us; unsigned need; bool touch,frames,dark; unsigned hot; };  // hot: levels a warm phone has to do without
 struct pong_mem_state { unsigned level,below; uint64_t peak; };     // as pong_cpu_state
 /* Up at once, down after `hold` ms to what the busiest window since then needed, off at once with the panel. */

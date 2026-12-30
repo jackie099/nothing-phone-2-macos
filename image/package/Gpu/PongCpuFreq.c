@@ -162,7 +162,9 @@ static unsigned cpufreq_step(void) {
     absolutetime_to_nanoseconds(touched && now>touched?now-touched:0,&age);
     cf.now.dark=pong_panel_dark();
     cf.now.touch=touched && age<(uint64_t)rule.touch*1000000;
+    const uint64_t rested=touched?age/1000000:UINT64_MAX;
     cf.now.frames=pong_cpu_moving(&cf.screen,cf.now.us,__atomic_load_n(&pong_edge_frames,__ATOMIC_RELAXED));
+    cf.now.film=pong_cpu_film(&cf.screen,cf.now.us,cf.now.frames,rested) && rule.film;
     __atomic_store_n(&cf.full,cf.now.touch,__ATOMIC_RELAXED);
     absolutetime_to_nanoseconds(window,&ns);
 
@@ -196,7 +198,7 @@ static unsigned cpufreq_step(void) {
         cf.asked[d]=row;
         cf.ours[d]=ours;
     }
-    return cf.now.touch?TouchMs:!quiet || cf.now.frames?WindowMs:cf.now.dark?DarkMs:QuietMs;
+    return cf.now.touch?TouchMs:cf.now.film?PongFilmMs:!quiet || cf.now.frames?WindowMs:cf.now.dark?DarkMs:QuietMs;
 }
 static void cpufreq_worker(void *arg,wait_result_t result) {
 #pragma unused(arg,result)
@@ -264,8 +266,8 @@ static int sysctl_pong_cpufreq_stats SYSCTL_HANDLER_ARGS {
     if(!text)return ENOMEM;
     lck_mtx_lock(&cpufreq_lock);
     const char *why=cpufreq_look();
-    size_t used=scnprintf(text,size,"mode=%d error=\"%s\" look=\"%s\" steps=%llu touch=%d moving=%d dark=%d domains=0x%x messages=%u\n",cf.mode,cf.error,
-        why?why:"ok",cf.steps,cf.now.touch,cf.now.frames,cf.now.dark,domains,pong_clock_idle_sent());
+    size_t used=scnprintf(text,size,"mode=%d error=\"%s\" look=\"%s\" steps=%llu touch=%d moving=%d film=%d dark=%d domains=0x%x messages=%u\n",cf.mode,cf.error,
+        why?why:"ok",cf.steps,cf.now.touch,cf.now.frames,cf.now.film,cf.now.dark,domains,pong_clock_idle_sent());
     for(unsigned d=0;d<PongCpuDomains;d++) {
         const struct pong_cpu_table *t=&cf.table[d];
         uint32_t row=0,running=0;
@@ -290,7 +292,7 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_cpufreq_stats, CTLTYPE_STRING | CTLFLAG_RD | C
 
 static const struct { unsigned *value,least,most; } cpufreq_knob[]={
     {&domains,0,(1u<<PongCpuDomains)-1},{&rule.fill,30,90},{&rule.hold,0,5000},{&rule.touch,0,10000},{&rule.frames,0,100},{&rule.idle,0,100},
-    {&power_mode,0,2},
+    {&power_mode,0,2},{&rule.film,0,90},
 };
 static int sysctl_pong_cpufreq_knob SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1)
@@ -312,4 +314,5 @@ KNOB(pong_cpufreq_hold_ms,2,"Time without need before the clock comes down");
 KNOB(pong_cpufreq_touch_ms,3,"Full clock for this long after the last touch report");
 KNOB(pong_cpufreq_frames,4,"Lowest clock while the screen moves without a finger, percent");
 KNOB(pong_cpufreq_idle,5,"Lowest clock while the screen is on, percent");
+KNOB(pong_cpufreq_film,7,"How full the busiest core may be during a film, percent; 0: a film is like any other motion");
 KNOB(unixnu_power_mode,6,"0 automatic, 1 low power: lower limit for the clocks of the big cores, 2 high power");

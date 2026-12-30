@@ -74,13 +74,15 @@ struct pong_cpu_rule {
     unsigned touch;     // ms that the full clock outlasts the last touch report
     unsigned frames;    // lowest clock while the screen moves without a finger, percent
     unsigned idle;      // lowest clock while the screen is on, percent
+    unsigned film;      // how full the busiest core may be in the longer windows of a film; 0: a film is like any other motion
 };
-static const struct pong_cpu_rule pong_cpu_default={.fill=60,.hold=200,.touch=1000,.frames=75,.idle=35};
+static const struct pong_cpu_rule pong_cpu_default={.fill=60,.hold=200,.touch=1000,.frames=75,.idle=35,.film=42};
 
 struct pong_cpu_now {
     uint64_t us;        // time of this window's end
     unsigned busy;      // permille of the window that the busiest core of the domain worked
     bool touch,frames,dark;
+    bool film;          // calm frames, see pong_cpu_film()
 };
 struct pong_cpu_state {
     unsigned level;     // the row in force during the window
@@ -95,8 +97,9 @@ static inline unsigned pong_cpu_next(struct pong_cpu_state *s,const struct pong_
     unsigned to=cap;    // A finger, or a nearly full window: that says nothing about how much work waits behind it
     if(!n->touch && n->busy<850) {
         const uint64_t top=t->khz[cap];
-        uint64_t khz=ran*n->busy/(10*r->fill);
-        const uint64_t floor=n->dark?0:top*(n->frames && r->frames>r->idle?r->frames:r->idle)/100;
+        const bool film=n->film && r->film;
+        uint64_t khz=ran*n->busy/(10*(film?r->film:r->fill));
+        const uint64_t floor=n->dark?0:top*(n->frames && !film && r->frames>r->idle?r->frames:r->idle)/100;
         if(khz<floor)khz=floor;
         to=pong_cpu_row(t,khz,cap);
     }
@@ -111,7 +114,7 @@ static inline unsigned pong_cpu_next(struct pong_cpu_state *s,const struct pong_
 
 /* Is the screen moving? Two windows with new frames within 50 ms say so, for the next 300 ms. A clock that ticks or a cursor
  * that blinks draws single frames and does not count. */
-struct pong_cpu_screen { uint32_t seen; uint64_t at,until; };
+struct pong_cpu_screen { uint32_t seen; uint64_t at,until; uint32_t first; uint64_t from; bool slow; };
 static inline bool pong_cpu_moving(struct pong_cpu_screen *s,uint64_t us,uint32_t frames) {
     if(frames!=s->seen) {
         if(s->at && us-s->at<=50000)s->until=us+300000;
@@ -119,6 +122,21 @@ static inline bool pong_cpu_moving(struct pong_cpu_screen *s,uint64_t us,uint32_
         s->at=us;
     }
     return us<s->until;
+}
+/* Calm motion, such as a film: at most 75 frames a second, counted over 160 ms and more, and no finger in the last 3 s (what follows a
+ * finger wants every frame of the screen). Such a frame has 16 ms, so its work is looked at in windows of 16 ms: in one of 8 ms the
+ * 5 ms that a program needs for a frame look like a full core, and the clock stood at its highest for a whole film. The core may be
+ * 42 % full in it, that is 7 ms: whoever would like to draw 120 frames still can, and is seen to be fast then. */
+enum { PongFilmMs=16,PongFilmRate=75,PongFilmCountMs=160,PongFilmTouchMs=3000 };
+static inline bool pong_cpu_film(struct pong_cpu_screen *s,uint64_t us,bool moving,uint64_t since_touch_ms) {
+    const uint64_t took=us-s->from;
+    if(!moving) {s->from=us;s->first=s->seen;s->slow=false;}
+    else if(took>=PongFilmCountMs*1000) {
+        s->slow=(uint64_t)(s->seen-s->first)*1000000<=(uint64_t)PongFilmRate*took;
+        s->from=us;
+        s->first=s->seen;
+    }
+    return s->slow && since_touch_ms>=PongFilmTouchMs;
 }
 /* Permille of the window that a core did not idle. An idle time that ran backwards or outran the window counts as work or as
  * none, never as a huge number. */

@@ -448,6 +448,8 @@ static unsigned memvote_step(void) {
     absolutetime_to_nanoseconds(touched && now>touched?now-touched:0,&age);
     mv.now.touch=touched && age<(uint64_t)TouchMs*NSEC_PER_MSEC;
     mv.now.frames=pong_cpu_moving(&mv.screen,mv.now.us,__atomic_load_n(&pong_edge_frames,__ATOMIC_RELAXED));
+    const bool film=pong_cpu_film(&mv.screen,mv.now.us,mv.now.frames,touched?age/NSEC_PER_MSEC:UINT64_MAX) && rule.film;
+    if(film)mv.now.frames=false;                        // what it needs is measured; in windows as long as its frames
     mv.now.dark=pong_panel_dark();
     mv.now.hot=memvote_hot();
     const unsigned was=mv.state.level,level=pong_mem_next(&mv.state,&rule,&mv.now);
@@ -459,7 +461,7 @@ static unsigned memvote_step(void) {
         __atomic_store_n(&mv.disk,1u,__ATOMIC_SEQ_CST);
         thread_wakeup((event_t)&mv.disk);
     }
-    return mv.now.dark?DarkMs:level?WindowMs:QuietMs;
+    return mv.now.dark?DarkMs:film?PongFilmMs:level?WindowMs:QuietMs;
 }
 static void memvote_worker(void *arg,wait_result_t result) {
 #pragma unused(arg,result)
@@ -672,7 +674,7 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_memvote_stats, CTLTYPE_STRING | CTLFLAG_RD | C
     NULL, 0, sysctl_pong_memvote_stats, "A", "Memory votes: last request and answer, errors, clients, count per level; reads only");
 
 static const struct { unsigned *value,most; } memvote_knob[]={
-    {&fixed_level,PongMemLevels-1},{&rule.touch,PongMemLevels-1},{&rule.frames,PongMemLevels-1},{&rule.hold,5000},
+    {&fixed_level,PongMemLevels-1},{&rule.touch,PongMemLevels-1},{&rule.frames,PongMemLevels-1},{&rule.hold,5000},{&rule.film,1},
 };
 static int sysctl_pong_memvote_knob SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1)
@@ -695,4 +697,5 @@ static int sysctl_pong_memvote_knob SYSCTL_HANDLER_ARGS {
 KNOB(pong_memvote_level,0,"Level for pong_memvote=2: 0 none, 1 to 6 for 547, 768, 1555, 2092, 2736, 3196 MHz");
 KNOB(pong_memvote_touch,1,"Lowest level with a finger on the glass and for a second after it");
 KNOB(pong_memvote_frames,2,"Lowest level while the screen moves without a finger");
+KNOB(pong_memvote_film,4,"1: that level is not for a film, 0: it is");
 KNOB(pong_memvote_hold_ms,3,"Time without need before the level comes down");
