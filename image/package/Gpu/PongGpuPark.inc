@@ -148,13 +148,13 @@ static void park_up()
     const uint64_t began=microseconds();
     firstFailure=nullptr;
     park.state=ParkComing;
-    bool up=false;
+    bool up=false,off=true;
     for (unsigned tries=0;!up && tries<3;++tries) {
         if (tries) ++park.retries;
         up=power_up(tries);
         if (up) break;
         force_off();
-        (void)cx_off();
+        off=cx_off();
         IOSleep(10);
     }
     if (firstFailure) park.step=firstFailure;
@@ -165,7 +165,7 @@ static void park_up()
         PongAdrenoCpPassIrq(true);
     } else {
         ++park.failures;
-        (void)vote(false);
+        if (off) (void)vote(false);         // CX needs its votes for as long as it is on
         pong_gpu_held_failed();
     }
     park.state=up ? ParkRuns : ParkLost;

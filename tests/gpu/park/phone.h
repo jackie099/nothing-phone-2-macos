@@ -243,6 +243,9 @@ struct Phone {
         if(at>=0x90000 && at<0x9a000) {
             const uint32_t c=at-0x90000;
             if(branch(false,c)) {
+                // It is asked with every TLBI of the CPUs unless PTM is set
+                if(c==0x7000 && !(v&1) && !(mmu(0)&0x1000))die("the SMMU cannot answer the CPUs any more",mmu(0));
+                if(!(v&1) && (gpu[w]&1) && (c==0x913c || c==0x93e8 || c==0x9148))die("a clock that Linux never turns off",c);
                 if((v&1) && !(gpu[w]&1) && fails(BranchStuck))stuck=c;
                 if(!(v&1) && stuck==c)stuck=0;
             }
@@ -348,7 +351,10 @@ struct Phone {
             else if(!write && at==0x10)*v=31;
             else if(!write && at==0x14)*v=0x4000;
             else if(!write && branch(true,at))*v=(gcc[at/4]&0x7fffffff)|(gcc[at/4]&1 ? 0 : 1u<<31);
-            else if(write)gcc[at/4]=*v;
+            else if(write) {
+                if(at==0x62000 && (~*v&gcc[at/4]&3u<<15) && cc(0x93e8)&1 && cc(0x93f0)&0x700)die("the clock controller's own hub loses GPLL0",cc(0x93f0));
+                gcc[at/4]=*v;
+            }
             else *v=gcc[at/4];
         } else if(pa>=0x17a20000 && pa<0x17a30000) {
             if(write)storeRsc(uint32_t(pa)-0x17a20000,*v);

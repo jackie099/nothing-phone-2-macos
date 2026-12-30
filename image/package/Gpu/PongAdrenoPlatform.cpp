@@ -387,7 +387,9 @@ static bool clear_gmu_bank(bool ex)
     wr(m, bank_offset + 4, 0x32b);
     const uint32_t actlr=rd(m, bank_offset + 4);
     if (actlr != 0x32b) return failed("FAIL GMU bank ACTLR",bank,actlr);
-    const uint32_t scr = (rd(m, 0) & ~9u) | 0x406u | (ex ? 8u : 0u);
+    // PTM and VMIDPNE (0x1800) as in Linux's arm_smmu_device_reset(), "disable TLB broadcasting": the driver invalidates by the registers.
+    // The firmware leaves the SMMU among those that have to answer each TLBI of the CPUs, which it could not without its clocks.
+    const uint32_t scr = (rd(m, 0) & ~9u) | 0x1c06u | (ex ? 8u : 0u);
     wr(m, 0, scr);
     if (failure()) return failed("FAIL SMMU SCR0",scr);
     for (unsigned i = 0; i < 2; i++) {

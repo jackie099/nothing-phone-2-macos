@@ -3,7 +3,7 @@
 # image/ as they are against small models of the hardware. No phone. Everything without a name, about a minute.
 #   sleep      the GMU's start with and without the IFPC message, and who may touch the GPU's core while it may be off (PongGpuIfpc.h)
 #   park       the GPU without power and back (PongGpuPark.inc), with each step failing and each register refused; a touch without power ends it
-#   mistakes   breaks PongGpuIfpc.h and the park on purpose, 12 and 18 times; `sleep` and `park` have to notice each
+#   mistakes   breaks PongGpuIfpc.h and the park on purpose, 12 and 21 times; `sleep` and `park` have to notice each
 #   governor   the clock: tables, votes, both rules, faults, limits
 #   clients    who may use the GPU beside WindowServer, and what a hang of one does to the others
 #   restart    the GPU's restart after a hang and the picture of it for kern.pong_gpu_hang

@@ -199,6 +199,13 @@ PongClockStatus PongAdrenoEnableCxClocks(const PongClockOps *io,
 failed:
     state->poisoned=1;return status;
 }
+/* CX_GMU, HUB_AON and HUB_CX_INT: clk_branch2_aon_ops, which has no way to turn a clock off. Without HUB_AON the next read of the GPUCC
+ * itself never ended (on the phone: the watchdog after 32 s). */
+static int stays(unsigned i)
+{
+    return PongCxBranches[i].window==PongClockGpucc && (PongCxBranches[i].offset==0x913c || PongCxBranches[i].offset==0x93e8 ||
+        PongCxBranches[i].offset==0x9148);
+}
 /* clk_bulk_disable_unprepare() and then the GDSC, as in gen7_gmu_power_off(). The GDSC's other bits stay, its RETAIN_FF among them. */
 PongClockStatus PongAdrenoDisableCxClocks(const PongClockOps *io,PongClockState *state,PongClockResult *r)
 {
@@ -210,18 +217,16 @@ PongClockStatus PongAdrenoDisableCxClocks(const PongClockOps *io,PongClockState 
     uint32_t cx;
     if (rd(io,PongClockGpucc,0x953c,&cx)) return PongClockIo;
     if (cx&0x80000000u) {
-        /* A root that lost its source would not take the next start's setting: none may be left on a PLL of the GMU's. One that does not
-         * switch is no reason to leave the power on. */
-        for (unsigned i=0;i<3;i++) {
-            uint32_t cfg;
-            if (rd(io,PongClockGpucc,roots[i].cmd+4,&cfg)) return PongClockIo;
-            if ((cfg&0x10371f)==roots[i].cfg) continue;
-            if (source(io,roots[i].cmd,roots[i].cfg,r)==PongClockIo || update(io,PongClockGpucc,roots[i].cmd,2,0,r))
-                return PongClockIo;
-        }
-        r->phase=2;
         for (unsigned i=PongCxBranchCount;i>PongCxCfg+1;i--)
-            if (update(io,PongCxBranches[i-1].window,PongCxBranches[i-1].offset,1,0,r)) return PongClockIo;
+            if (!stays(i-1) && update(io,PongCxBranches[i-1].window,PongCxBranches[i-1].offset,1,0,r)) return PongClockIo;
+        r->phase=2;
+        /* clk_rcg2_shared_disable(): the clocks that stay on run from the crystal before GPLL0 goes, and the next start finds roots that can
+         * switch. The GMU's may have lost its source with the GMU, and nobody needs it now; without the hub's nothing here would answer. */
+        for (unsigned i=0;i<2;i++) {
+            const PongClockStatus status=source(io,roots[i].cmd,0,r);
+            if (status==PongClockIo || update(io,PongClockGpucc,roots[i].cmd,2,0,r)) return PongClockIo;
+            if (status && i) return status;
+        }
     }
     r->phase=3;
     if (update(io,PongClockGcc,0x62000,(1u<<15)|(1u<<16),0,r) ||
