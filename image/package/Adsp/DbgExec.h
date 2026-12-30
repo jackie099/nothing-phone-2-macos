@@ -80,8 +80,8 @@ static int run(const Plan &p,const Step &s,unsigned *v,unsigned &n){
         break;
     case I2cRead:case I2cWrite:
         if(p.preroll){
-            if(!S::identified || !S::busOK || Audio::aborting())return EBUSY;
-            if(s.kind==I2cWrite)S::powering=true; // cleanup owns mute/reset
+            if(!S::bottom.identified || !S::busOK || Audio::aborting())return EBUSY;
+            if(s.kind==I2cWrite)S::bottom.powering=true; // cleanup owns mute/reset
             rc=xfer(s,*v);
         }else rc=bus(s,*v);
         break;

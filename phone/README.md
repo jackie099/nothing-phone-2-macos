@@ -15,6 +15,8 @@ Installed by hand on the phone's Data volume; an image does not carry them.
 | `sensors/` | `/private/var/root/.pong-sensors/bin/` | Talks to the sensor DSP: turns the desktop with the phone and gives macOS the light sensor. `build.sh /ABSOLUTE/OUT`. Qualcomm's files beside it are private and stay in `../../notes/opus-sensors` |
 | `finger/` | `/private/var/root/.pong-finger/pong-finger`, `/usr/local/bin/pong-finger-screen` | Fingerprint sensor under the display: tool and what the finger sees. `build.sh /ABSOLUTE/OUT`. `../docs/finger.md` |
 | `microphone/` | `/Library/Audio/Plug-Ins/HAL/PongMicrophone.driver` | Core Audio plug-in |
+| `rotate/` | `/usr/local/bin/pong-rotate` | Turns the desktop and tells the speakers which one is on the left |
+| `speaker/` | `/Library/Audio/Plug-Ins/HAL/PongSpeaker.driver` | Core Audio plug-in: left and right, and the moment each frame is due |
 
 In the first minutes after a start root's crontab also runs `pong-panel-up.sh` and `pong-desktop-up.sh` every 2 s, so that the power key works about 40 s after the desktop is there and not
 only at the second full minute. A lock (`/private/var/run/pong-up.lock`) lets one of the two run at a time. The line:

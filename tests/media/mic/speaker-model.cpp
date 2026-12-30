@@ -8,6 +8,7 @@
 #include <deque>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include "QcomGlink.h"
 #include "ShengGpr.h"
@@ -76,6 +77,8 @@ static bool pong_audio_route_lock(){assert(!held);held=true;return true;}
 static void pong_audio_route_unlock(){assert(held);held=false;}
 static unsigned regs[0x100000/4];
 static unsigned cfg[130],latch[130],amp[256],writes,mutes;
+static unsigned ear[256],earWrites,earWakes,earReads; // the second amplifier, at 0x34: kept simple
+static bool talkEar;
 static unsigned addr(unsigned p){return 0xf100000+p*4096;}
 static uintptr_t map(uint64_t pa,unsigned n){
     if(pa==0x15000000){assert(n==0x100000);return pa;}
@@ -115,7 +118,20 @@ static void assertAmpe(){
     amp[0]|=8;unmuted=true;++autoSets;
 }
 static unsigned observedNZ; static bool pcm();
+static unsigned earResponse(){
+    const bool awake=!(ear[0]&1);
+    if(regNo==3)return is("pcm_ear_other")?0x1a73:0xb73;
+    if(!awake)return regNo==0x14?2<<3:ear[regNo];
+    ++earReads;
+    if(is("pcm_ear_stops")&&observedNZ>2)return regNo==0x10?0x60:0xffff;
+    if(regNo==0x10)return 0x56;
+    if(regNo==0x11)return is("pcm_ear_never")?0x40:0x8044;
+    if(regNo==0x13)return 0x810f;
+    if(regNo==0x14)return 9<<3;
+    return ear[regNo];
+}
 static unsigned response(){
+    if(talkEar)return earResponse();
     bool awake=wakes&&!(amp[0]&1);
     bool delay=(is("lag")||is("silent_lag"))&&reads<=2;
     if(!awake){
@@ -210,6 +226,10 @@ static void traceI2c(unsigned pin,bool high){
             ++bitno;
         }else{
             if(!slave){
+                if(!byteNum){
+                    talkEar=(byteIn&~1u)==0x68;
+                    if(talkEar&&is("pcm_ear_gone")){slaveHigh=true;active=false;return;}
+                }
                 bool rd=!byteNum&&byteIn==0x6b;
                 if(rd)assert(regNo<=4||regNo==0x10||regNo==0x11||regNo==0x13||regNo==0x14||
                              regNo==0x20||regNo==0x21||regNo==0x22||regNo==0x23||regNo==0x26);
@@ -232,26 +252,37 @@ static void traceI2c(unsigned pin,bool high){
                 slaveHigh=false;
             }else assert(masterHigh==(byteNum==2));
             if(!byteNum){
-                assert(byteIn==0x6a||byteIn==0x6b);
-                reading=byteIn==0x6b;
+                assert(byteIn==0x6a||byteIn==0x6b||(pcm()&&(byteIn==0x68||byteIn==0x69)));
+                assert(!latch[talkEar?1:89]); // out of reset
+                reading=byteIn&1;
             }else if(!slave){
                 if(byteNum==1)regNo=byteIn;
                 if(byteNum==2)highByte=byteIn;
                 if(byteNum==3){
                     assert(regNo<=4||regNo==0x20||regNo==0x21||regNo==0x22||regNo==0x23||regNo==0x26);
                     assert(regNo!=3);
+                    if(talkEar){
+                        ear[regNo]=highByte*256+byteIn;++earWrites;
+                        if(!regNo){
+                            assert(!(ear[0]&0x12)&&(ear[0]&0x4200)==0x4200);
+                            if(!(ear[0]&1)&&!(ear[0]&8)&&!earWakes){
+                                assert(ear[0x26]==0&&ear[0x23]==1&&ear[2]==0x18&&(ear[1]&7)==4&&irqs>=1&&irqs<24);
+                                ++earWakes;ear[0]|=8;
+                            }
+                        }
+                    }else{
                     amp[regNo]=highByte*256+byteIn;++writes;
                     if(!regNo){
                         assert(!(amp[0]&0x12)&&(amp[0]&0x4200)==0x4200);
                         const bool waking=!(amp[0]&1)&&!wakes;
                         if(!(amp[0]&1)&&!wakes){
-                            assert(irqs>=1&&irqs<lead&&(amp[1]&7)==4&&amp[0]==0x4200);
+                            assert(irqs>=1&&irqs<(pcm()?24:lead)&&(amp[1]&7)==4&&amp[0]==0x4200);
                             ++wakes;wakeAt=ms();
                         }
                         if(unmuted&&!(amp[0]&8))++clears;
                         unmuted=amp[0]&8;
                         if(unmuted){
-                            assert(++engages==1&&irqs>=1&&irqs<lead&&reads>=3);
+                            assert(++engages==1&&irqs>=1&&irqs<(pcm()?24:lead)&&reads>=3);
                             assert(ms()-wakeAt<(lead-1)*40);
                             assert(!silent()&&amp[0]==0x4208&&amp[0x26]==1&&amp[0x20]==0x2003);
                             assert(amp[2]==0x18&&amp[0x23]==1&&(amp[1]&7)==4);
@@ -262,6 +293,7 @@ static void traceI2c(unsigned pin,bool high){
                             if(b0()||is("pcm_glass")||is("pcm_glass_switch"))assertAmpe();
                         }
                         if(is("silent_b0_ignore")&&clears==1&&!unmuted)assertAmpe();
+                    }
                     }
                 }
             }
@@ -294,6 +326,7 @@ static QcomGlink link,peer;
 static bool pump();
 #include "PongPCM.h"
 static PongPCM fifo;
+
 struct Mapped {
     void *getBytesNoCopy(){return &fifo;}
     void release(){}
@@ -315,6 +348,43 @@ static void produce(unsigned n){
     Endpoint::stopAt=fifo.put;
 }
 static bool batteryTick(){++batt;return true;}
+// macOS as the new plug-in shows it: the clock begins when the amplifiers are on, 512 frames are written 1536 ahead of their time,
+// each with the mark. In the sound there is a click every 0.1 s; when it is heard tells whether the schedule is kept.
+static bool hal(){return scenario.rfind("pcm_hal",0)==0;}
+static struct {uint64_t origin;unsigned at,frames,holes;bool begun,over;} writer;
+static std::vector<uint64_t> clicks;
+static uint64_t soundsAt,lastClick;
+static unsigned earMaximum,earOnly,earLoud,bottomLoud;
+static void heardAt(int32_t top,int32_t low,uint64_t when){
+    if(!hal())return;
+    if(std::abs(top)>100000000)++earLoud;
+    if(std::abs(low)>100000000)++bottomLoud;
+    if(std::max(std::abs(top),std::abs(low))>100000000&&when>lastClick+50000){clicks.push_back(when);lastClick=when;}
+}
+static void halWrites(){
+    if(!hal()||!Endpoint::playing||writer.over)return;
+    if(!writer.begun){
+        if(!fifo.engaged)return;
+        writer.begun=true;writer.origin=ticks;fifo.markSeq=0;
+    }
+    if(ticks/1000%97==0&&is("pcm_hal_jitter"))return;
+    while(writer.at<48000*8){
+        uint64_t due=writer.origin+uint64_t(writer.at)*1000/48,early=1536*1000/48,late=0;
+        if(is("pcm_hal_jitter"))late=writer.at*7919u%19000;
+        if(is("pcm_hal_late")&&writer.at>=96256&&writer.at<96256+4096)late=100000; // once: a tenth of a second behind
+        if(ticks+early<due+late)return;
+        if(is("pcm_hal_gap")&&writer.at==96256){writer.at+=9600;continue;}         // macOS leaves out 0.2 s
+        pongSetMark(&fifo,fifo.put,writer.origin+uint64_t(writer.at)*1000/48);
+        for(unsigned i=0;i<512;++i,++writer.at){
+            int32_t v=writer.at%4800<4?INT32_MAX/2:is("pcm_hal_slow")?0:(writer.at%96<48?1:-1)*400000; // never silent
+            fifo.mono[(fifo.put+i)%PongFrames]=v;
+            fifo.side[(fifo.put+i)%PongFrames]=is("pcm_hal_left")||is("pcm_hal_right")?v:0;
+        }
+        fifo.put+=512;
+        assert(fifo.put-fifo.take<=PongFrames);
+    }
+    writer.over=true;Endpoint::stopAt=fifo.put;Endpoint::playing=0;
+}
 static bool pong_pcm_take(){return true;}
 static void pong_pcm_drop(){}
 namespace DbgLink {static void receive(const uint8_t *,unsigned){}}
@@ -381,20 +451,26 @@ static void incoming(void*,QcomGlinkChannel*,const uint8_t *p,uint32_t n){
             assert(!qcom_glink_send(&peer,batteryPeer,&sample,4));
         }
         assert(n==68&&dst==0x6001&&(pcm()||sent<lead+12)&&starts==2);
-        const unsigned physical=pcm()?sent%16:sent<lead?sent%4:4+sent-lead;
-        assert(tok==(pcm()?0x40000000+previousToken+sent:0x40000000+sent)&&le(p+24)==0x90004000+physical*15360&&le(p+28)==1);
-        assert(le(p+32)==123&&le(p+36)==15360);
+        const unsigned slice=pcm()?7680:15360,physical=pcm()?sent%32:sent<lead?sent%4:4+sent-lead;
+        assert(tok==(pcm()?0x40000000+previousToken+sent:0x40000000+sent)&&le(p+24)==0x90004000+physical*slice&&le(p+28)==1);
+        assert(le(p+32)==123&&le(p+36)==slice);
         assert(sent-Audio::done<4);
         if(sent>=4&&sent<lead)assert(Audio::done>sent-4);
         if(pcm()){
-            bool audio=false;
-            for(unsigned i=0;i<1920;i++){
-                unsigned off=physical*15360+i*8;
+            bool audio=false,heardEar=false;
+            soundsAt=std::max(soundsAt,ticks);
+            for(unsigned i=0;i<960;i++){
+                unsigned off=physical*slice+i*8;
                 auto a=(int32_t*)(pages[1+off/16384].data+(off%16384));
-                assert(!a[0] && a[1]>=-Audio::PCM::Cap && a[1]<=Audio::PCM::Cap);
+                for(unsigned c=0;c<2;++c)assert(a[c]>=-Audio::PCM::Cap && a[c]<=Audio::PCM::Cap);
+                assert(!a[0]||(earWakes&&Audio::Speaker::both&&!latch[1]));
                 maximum=std::max(maximum,unsigned(std::abs(a[1])));
-                audio|=a[1]!=0;
+                earMaximum=std::max(earMaximum,unsigned(std::abs(a[0])));
+                audio|=a[1]!=0;heardEar|=a[0]!=0;
+                heardAt(a[0],a[1],soundsAt+i*1000/48);
             }
+            soundsAt+=20000;
+            earOnly+=!audio&&heardEar;
             if(audio){assert(unmuted&&activeReads[0x14]>=2);observedNZ++;}
             if(sent==40&&(is("pcm_missing")||is("pcm_late")||is("pcm_ssr")||is("pcm_dup"))){
                 pong_audio_command(0);
@@ -407,7 +483,8 @@ static void incoming(void*,QcomGlinkChannel*,const uint8_t *p,uint32_t n){
             if(is("pcm_denied")&&sent==40)denied=true;
             if(is("pcm_death")&&sent==40)++Endpoint::epoch;
             if(is("pcm_cancel")&&sent==40)pong_audio_command(0);
-            if((is("pcm_long")||is("pcm_nosws"))&&sent<360)produce(1920);
+            if(hal())Endpoint::playing=!writer.over;
+            else if((is("pcm_long")||is("pcm_nosws"))&&sent<720)produce(960);
             else Endpoint::playing=0;
         }else if(sent>=lead){
             if(!silent())assert(unmuted&&afterEnable>=2);
@@ -422,7 +499,7 @@ static void incoming(void*,QcomGlinkChannel*,const uint8_t *p,uint32_t n){
         if(is("wrong_src"))dst=0x6002;
         if(is("duplicate")&&sent==2)--tok;
         reply(AR_OP_WRITE_DONE,{le(p+24)+(is("refill_addr")&&sent==5?15360:0),is("bad_address")?0u:1u,is("bad_handle")?456u:123u,
-              is("bad_status")?1u:0u,0,0,0,0},playAt+(is("drain")?1:is("late_drain")?2:40)*sent+(is("pcm_late")&&sent==41?230:0));
+              is("bad_status")?1u:0u,0,0,0,0},pcm()?soundsAt/1000+(is("pcm_late")&&sent==41?230:0):playAt+(is("drain")?1:is("late_drain")?2:40)*sent);
         if(is("pcm_dup")&&sent==41)pending.push_back(pending.back());
         return;
     }
@@ -469,6 +546,8 @@ static bool pump(){
         assert(r==0);pending.pop_front();
     }
     if(otherPump)otherPump();
+    halWrites();
+    if(is("pcm_hal_away")&&writer.at>96256&&!injected){++injected;IOSleep(300);}   // the worker is held up
     assert(qcom_glink_poll(&link)>=0);
     irqs=Audio::done;
     return true;
@@ -573,9 +652,29 @@ static void validate(){
     }
 }
 #ifndef MIC_TEST
+static void halCheck(){
+    assert(Audio::state==5&&!Audio::fault&&!fifo.engaged&&fifo.put==fifo.take);
+    // Every click is heard 80 ms after its time on macOS's clock.
+    unsigned n=0,wrong=0,worst=0,lastWrong=0,lastOff=0;
+    for(uint64_t t:clicks){
+        const double f=(double(t)-double(writer.origin)-80000)*48/1000,k=std::round(f/4800)*4800;
+        const unsigned off=unsigned(std::abs(f-k)*1000/48);
+        worst=std::max(worst,off);lastOff=off;
+        if(off>1500){++wrong;lastWrong=n;}
+        ++n;
+    }
+    printf("HAL %u clicks, %u off by more than 1.5 ms (last: %u), worst %u us, at the end %u us, short %u, ear %u bottom %u\n",n,wrong,lastWrong,worst,lastOff,Audio::PCM::under,earLoud,bottomLoud);
+    if(is("pcm_hal")||is("pcm_hal_left")||is("pcm_hal_right")||is("pcm_hal_jitter")||is("pcm_hal_slow"))assert(n==79&&!wrong&&!Audio::PCM::under);
+    if(is("pcm_hal_gap"))assert(n==78&&!wrong);
+    if(is("pcm_hal_late"))assert(n>=78&&wrong&&worst<100000&&lastOff<worst-45000&&Audio::PCM::under&&Audio::PCM::under<8);
+    if(is("pcm_hal_away"))assert(injected&&n>=76&&wrong&&Audio::PCM::under);
+    if(is("pcm_hal_left"))assert(earLoud&&!bottomLoud);
+    else if(is("pcm_hal_right"))assert(!earLoud&&bottomLoud);
+    else assert(earLoud==bottomLoud);
+}
 int main(int argc,char **argv){
     assert(argc==2);
-    scenario=argv[1];s1();amp[0]=0x4201; amp[3]=is("wrong_rev")?0x1b72:0xb73;
+    scenario=argv[1];s1();amp[0]=ear[0]=0x4201; amp[3]=is("wrong_rev")?0x1b72:0xb73;
     if(live())amp[1]=0x8000;
     if(live()||is("manual_trace")||is("b0_trace"))extraUs=3000;
     if(is("manual_long")||is("silent_b0_long")||is("timeout")||is("refill_cancel")||
@@ -621,7 +720,7 @@ int main(int argc,char **argv){
         }
         unsigned runs=is("pcm_repeat")?5u:1u;
         for(unsigned run=0;run<runs;run++){
-            amp[0]=0x4201;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
+            amp[0]=ear[0]=0x4201;earWakes=0;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
             memset(activeReads,0,sizeof(activeReads));
             previousToken+=sent;
             sent=starts=closes=prepared=stops=releases=unmaps=opens=0;
@@ -630,8 +729,11 @@ int main(int argc,char **argv){
                 assert(fifo.put==48000 && !fifo.take && fifo.levelMilli==500 && fifo.callbacks==100);
                 Endpoint::stopAt=fifo.put;Audio::PCM::tail=fifo.take;
                 extraUs=3600;
+            }else if(hal()){
+                fifo.timed=1;++Endpoint::starts;
+                Audio::speakerTurn=is("pcm_hal_left")?270:is("pcm_hal_right")?90:0;
             }else produce(is("pcm_long")?9600:4321);
-            Endpoint::playing=is("pcm_long");
+            Endpoint::playing=is("pcm_long")||hal();
             Audio::dispatch();
             printf("TEST %s run=%u state=%u sent=%u periods=%u peak=%u fault=%u done=%u time=%llu\n",
                 argv[1],run,Audio::state,sent,observedNZ,maximum,Audio::fault,Audio::done,(unsigned long long)ms());
@@ -643,7 +745,7 @@ int main(int argc,char **argv){
             }
             assert(countPages==16 && !unmuted && batt>0);
             char line[768];pong_audio_detail(line,sizeof line);puts(line);
-            assert(Audio::written==sent&&Audio::nonzero==observedNZ&&Audio::peak==maximum);
+            assert(Audio::written==sent&&Audio::nonzero==observedNZ+earOnly&&Audio::peak==std::max(maximum,earMaximum));
             if(is("pcm_missing")||is("pcm_ssr")||is("pcm_broken")||is("pcm_stall")||is("pcm_dup")){
                 assert(!stops&&!closes&&!releases&&!unmaps&&Audio::Dma::liveRoute);
                 assert(!Endpoint::available&&Audio::state==7);
@@ -652,7 +754,7 @@ int main(int argc,char **argv){
                 if(is("pcm_ssr"))assert(Audio::fault==16);
                 if(!is("pcm_broken")&&!is("pcm_stall"))return 0;
             }else{
-                assert(Audio::completed==observedNZ&&sent==Audio::done);
+                assert(Audio::completed==observedNZ+earOnly&&sent==Audio::done);
             }
             if(is("pcm_close_error")||is("pcm_unmap_timeout")||is("pcm_stop_timeout")){
                 assert(!releases&&Audio::Dma::liveRoute&&Audio::state==7&&!Endpoint::available);
@@ -677,7 +779,7 @@ int main(int argc,char **argv){
                 produce(4321);Audio::dispatch();
                 assert(sent==before && Audio::state==6);
                 console=true;previousToken+=sent;
-                amp[0]=0x4201;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
+                amp[0]=ear[0]=0x4201;earWakes=0;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
                 memset(activeReads,0,sizeof(activeReads));
                 sent=starts=closes=prepared=stops=releases=unmaps=opens=0;
                 Audio::dispatch();
@@ -689,7 +791,10 @@ int main(int argc,char **argv){
                 if(is("pcm_cancel"))assert(!Endpoint::available);
                 return 0;
             }
+            if(hal()){halCheck();return 0;}
             assert(Audio::state==5&&!Audio::fault);
+            if(is("pcm_ear_gone")||is("pcm_ear_other")||is("pcm_ear_never")||is("pcm_ear_stops"))assert(!Audio::Speaker::both);
+            else assert(Audio::Speaker::both&&earWakes==1&&(ear[0]&1)&&earMaximum==maximum);
             if(is("pcm_glass_switch"))assert(observedNZ>=24&&maximum>32768&&Audio::PCM::switched);
             else assert(maximum>4000000);
             assert(fifo.put==fifo.take&&observedNZ>1&&sent>=84);

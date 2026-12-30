@@ -40,7 +40,7 @@ must() { "$@" >"$work/must" 2>&1 || { echo "FAILED  $*"; tail -25 "$work/must"; 
 skipped() { echo "SKIPPED $1: $2 is not there"; }
 
 # ---- Sound ----
-sound_flags=(-g -O1 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -DMIC -I"$work/adsp" -I"$here/mic")
+sound_flags=(-g -O1 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -DMIC -DPONG_MODEL -I"$work/adsp" -I"$here/mic")
 sound_objects() {       # the C files, with headers whose cache maintenance (not allowed in a program) is taken out
   [[ -d $work/adsp ]] && return; mkdir "$work/adsp"; cp "$adsp"/*.h "$work/adsp/"
   perl -pi -e 's/__asm__ volatile\("dc c?i?vac,%0"::"r"\((\w+)\):"memory"\);/(void)$1;/; s/__asm__ volatile\("dsb sy":::"memory"\);/(void)0;/' "$work"/adsp/*.h

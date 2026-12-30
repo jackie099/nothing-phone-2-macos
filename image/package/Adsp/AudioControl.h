@@ -15,6 +15,20 @@ static int speaker_test SYSCTL_HANDLER_ARGS {
     drop();
     return rc;
 }
+// The turn of the desktop in degrees, from pong-rotate: at 270 the ear is on the left, at 90 on the right. Upright both play both sides.
+extern unsigned pong_speaker_turn(void);
+extern void pong_speaker_set_turn(unsigned);
+static int speaker_side SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    int v=(int)pong_speaker_turn();
+    int rc=sysctl_handle_int(oidp,&v,0,req);
+    if(rc||!req->newptr)return rc;
+    if(v!=0&&v!=90&&v!=180&&v!=270)return EINVAL;
+    pong_speaker_set_turn((unsigned)v);
+    return 0;
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_speaker_turn,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
+    NULL,0,speaker_side,"I","Turn of the desktop, for left and right");
 static int speaker_report SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp,arg1,arg2)
     if(!root())return EPERM;

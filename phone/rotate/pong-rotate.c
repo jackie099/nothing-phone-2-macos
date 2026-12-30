@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include "corners.h"
 
@@ -161,6 +162,8 @@ int main(int argc, char **argv) {
         }
         printf("after angle=%d bounds=%.0fx%.0f\n",a,s.width,s.height);
     }
+    // Which of the two loudspeakers is on the left. Kernels from before 2026-12-31 have one loudspeaker and no such name.
+    if (a>=0) sysctlbyname("kern.pong_speaker_turn",NULL,NULL,&a,sizeof a);
     if (target>=0 && target!=a) errx(6,"angle did not settle, check status");
     if (!strcmp(op,"corners")) {
         if (!correct(a,s) || s.width*s.height!=540*1206) errx(6,"corners needs the 540x1206 desktop");

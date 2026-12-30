@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Only the pads of I2C13, TFA reset and tertiary MI2S. No QUP DMA,
 // interrupt, GCC vote, PMIC or peripheral firmware changes.
+// Two amplifiers, as the maker's list has them: the bottom loudspeaker at 0x35 takes slot 1 and always plays; the earpiece at 0x34
+// takes slot 0 and joins it in PCM. An earpiece that does not answer or stops is held in reset, and the bottom plays both sides.
 namespace Speaker {
 enum {Ear=1, Data=48, Clock=49, Bottom=89, Sck=121, Sd0=122, Ws=123, Sd1=124};
 constexpr unsigned ids[]={Ear,Data,Clock,Bottom,Sck,Sd0,Ws,Sd1};
 constexpr unsigned OE=1<<9;
 struct Pad {uintptr_t base; unsigned prior,out,plain;};
 static Pad pads[sizeof(ids)/sizeof(*ids)];
-static bool changed,accessError,busOK,identified,powering;
+static bool changed,accessError,busOK;
 static Pad &pad(unsigned p) {
     for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);++i)if(ids[i]==p)return pads[i];
     accessError=true;
@@ -56,6 +58,16 @@ static bool inputs(){
         if(!config(p,pad(p).plain|3)||!wr(p,4,0))return false;
     return true;
 }
+// IODelay sleeps at least 18 us, with two thread switches. The bus needs 1 to 5, at the 100 kHz of its standard mode at most.
+static void pause(unsigned us){
+#ifdef PONG_MODEL
+    IODelay(us);
+#else
+    uint64_t span;
+    nanoseconds_to_absolutetime(us*1000ull,&span);
+    for(const uint64_t from=mach_absolute_time();mach_absolute_time()-from<=span;);
+#endif
+}
 static bool line(unsigned p,bool release) {
     return wr(p,0,pad(p).plain|3|(release?0:OE));
 }
@@ -66,26 +78,26 @@ static bool level(unsigned p,bool &bit) {
 }
 static bool rise(){
     if(!line(Clock,true))return false;
-    for(unsigned i=0;i<50;++i){
+    for(unsigned i=0;i<150;++i){
         bool b;
-        IODelay(3);
+        pause(1);
         if(!level(Clock,b))return false;
-        if(b){IODelay(3);return true;}
+        if(b){pause(4);return true;}
     }
     return false;
 }
 static bool start(){
     bool b;
     if(!line(Data,true))return false;
-    IODelay(5);
+    pause(5);
     if(!rise()||!level(Data,b)||!b||!line(Data,false))return false;
-    IODelay(5);
+    pause(5);
     return line(Clock,false);
 }
 static bool cycle(bool out,bool &in) {
-    IODelay(2);
+    pause(1);
     if(!line(Data,out))return false;
-    IODelay(5);
+    pause(4);
     if(!rise()||!level(Data,in))return false;
     return line(Clock,false);
 }
@@ -112,45 +124,54 @@ static bool receiveByte(unsigned &value,bool last){
 static bool end(bool ok){
     bool b;
     bool stopClock=line(Clock,false)&&line(Data,false);
-    IODelay(5);
+    pause(5);
     stopClock=rise()&&stopClock;
     bool released=line(Data,true);
-    IODelay(6);
+    pause(6);
     // A clean STOP after a NAK permits a new read or a cleanup attempt.
     // Other faults latch the bus off until hardware reset.
     busOK=(ok||nak)&&stopClock&&released&&level(Data,b)&&b&&!accessError;
     return ok&&busOK;
 }
 constexpr unsigned Invalid=0x10000; // outside the 16-bit register range
+constexpr unsigned Pwdn=1, Ampe=8, Dca=16, PowerMask=Pwdn|Ampe|Dca;
+struct Change {
+    unsigned reg,mask,old,next;
+    bool matches(unsigned seen,bool ok) const;
+    bool verify(unsigned &seen) const;
+};
+struct Amp {
+    const char *name;
+    unsigned address,slot,reset;
+    bool identified=false,powering=false;
+    Change power={},source={},sink={};
+    unsigned controlBase=0;
+};
+static Amp bottom={"bottom",0x6a,1,Bottom},ear={"ear",0x68,0,Ear},*amp=&bottom; // amp: the one that is being talked to
+static bool both; // the ear plays too
 static bool readReg(unsigned reg,unsigned &value){
     unsigned hi=0,lo=0;
     value=Invalid;
     nak=false;
-    if(!busOK||!end(start()&&sendByte(0x6a)&&sendByte(reg)&&start()&&sendByte(0x6b)&&
+    if(!busOK||!end(start()&&sendByte(amp->address)&&sendByte(reg)&&start()&&sendByte(amp->address|1)&&
                      receiveByte(hi,false)&&receiveByte(lo,true))){
-        IOLog("pong-audio: TFA read failed reg=%x nak=%u busOK=%u\n",reg,nak,busOK);
+        IOLog("pong-audio: %s TFA read failed reg=%x nak=%u busOK=%u\n",amp->name,reg,nak,busOK);
         return false;
     }
     value=(hi<<8)|lo;return true;
 }
-constexpr unsigned Pwdn=1, Ampe=8, Dca=16, PowerMask=Pwdn|Ampe|Dca;
-struct Change {
-    unsigned reg,mask,old,next;
-    bool matches(unsigned seen,bool ok) const {
-        if(ok && !((seen^next)&mask))return true;
-        IOLog("pong-audio: TFA readback failed reg=%x mask=%x old=%x next=%x seen=%x valid=%u nak=%u busOK=%u\n",
-              reg,mask,old,next,seen,ok,nak,busOK);
-        return false;
-    }
-    bool verify(unsigned &seen) const {
-        bool ok=readReg(reg,seen);
-        return matches(seen,ok);
-    }
-};
-static Change power,source,sink;
-static unsigned controlBase;
+bool Change::matches(unsigned seen,bool ok) const {
+    if(ok && !((seen^next)&mask))return true;
+    IOLog("pong-audio: %s TFA readback failed reg=%x mask=%x old=%x next=%x seen=%x valid=%u nak=%u busOK=%u\n",
+          amp->name,reg,mask,old,next,seen,ok,nak,busOK);
+    return false;
+}
+bool Change::verify(unsigned &seen) const {
+    bool ok=readReg(reg,seen);
+    return matches(seen,ok);
+}
 static bool program(Change &c,unsigned reg,unsigned mask,unsigned value){
-    if(!identified||(value&~mask))return false;
+    if(!amp->identified||(value&~mask))return false;
     // Whitelist the registers whose writable fields are used below.
     if(reg>4&&reg!=0x20&&reg!=0x21&&reg!=0x22&&reg!=0x23&&reg!=0x26)return false;
     if(reg==3)return false;
@@ -161,9 +182,9 @@ static bool program(Change &c,unsigned reg,unsigned mask,unsigned value){
     if(reg==0){
         if(c.next&(Dca|2))return false; // no boost, no soft reset
         // Do not echo damaged non-power fields, even during teardown.
-        if(!powering)controlBase=c.old&~PowerMask;
-        if((c.old&~PowerMask)!=controlBase){
-            IOLog("pong-audio: TFA control drift old=%x base=%x\n",c.old,controlBase);
+        if(!amp->powering)amp->controlBase=c.old&~PowerMask;
+        if((c.old&~PowerMask)!=amp->controlBase){
+            IOLog("pong-audio: TFA control drift old=%x base=%x\n",c.old,amp->controlBase);
             return false;
         }
         unsigned prior=c.old&PowerMask;
@@ -176,9 +197,9 @@ static bool program(Change &c,unsigned reg,unsigned mask,unsigned value){
         }
     }
     // Even a stale PWDN=1 read during teardown must not elide shutdown.
-    bool shutdown=powering&&reg==0&&mask==PowerMask&&value==Pwdn;
+    bool shutdown=amp->powering&&reg==0&&mask==PowerMask&&value==Pwdn;
     if((shutdown||c.next!=c.old)&&
-       !end(start()&&sendByte(0x6a)&&sendByte(reg)&&sendByte(c.next>>8)&&sendByte(c.next))){
+       !end(start()&&sendByte(amp->address)&&sendByte(reg)&&sendByte(c.next>>8)&&sendByte(c.next))){
         IOLog("pong-audio: TFA write failed reg=%x old=%x next=%x nak=%u busOK=%u\n",
               reg,c.old,c.next,nak,busOK);
         return false;
@@ -190,29 +211,50 @@ static bool update(unsigned reg,unsigned mask,unsigned value){
     unsigned seen;
     return program(c,reg,mask,value)&&c.verify(seen);
 }
-static bool setup(bool silent){
-    if(!inputs()||!reset(Bottom,false))return false;
-    IOSleep(10);
-    busOK=true;
+static void fresh(){
+    changed=accessError=busOK=both=false;
+    bottom.identified=bottom.powering=ear.identified=ear.powering=false;
+    amp=&bottom;
+}
+// The bottom plays on by itself. False when the bus or a pad is the reason: then nothing can be trusted.
+static bool alone(const char *why){
+    IOLog("pong-audio: TFA ear %s, the bottom plays both sides\n",why);
+    both=ear.powering=false;
+    amp=&bottom;
+    return reset(Ear,true)&&busOK&&!accessError;
+}
+static bool configure(bool silent){
     unsigned rev=0;
     if(!readReg(3,rev)||rev!=0x0b73){
-        IOLog("pong-audio: TFA35 revision check failed rev=%x\n",rev);return false;
+        IOLog("pong-audio: %s TFA revision check failed rev=%x\n",amp->name,rev);return false;
     }
-    identified=true;
+    amp->identified=true;
     // Only ordinary volatile controls. Keep AMPE=0, PWDN=1, DCA=0.
     // No hidden-register unlock, MTP, overcurrent or boost settings.
-    // INPLEV attenuated. Stereo I2S, no sense transmitters, bottom slot 1.
+    // INPLEV attenuated. Stereo I2S, no sense transmitters, each its slot.
     // Keep TDME for clocks but disconnect both audio sinks before a
     // silent wake, even if B0 subsequently asserts AMPE itself.
     unsigned seen;
     if(!update(0,0x19,1)||!update(4,0x100,0)||!update(2,0x1f,0x18)||
        !update(0x20,1,0)||!update(0x20,0xf01e,0x2002)||
        !update(0x21,0x1f0,0x1f0)||!update(0x22,0x7c,0x7c)||
-       !program(sink,0x23,0x1b,silent?0:1)||!sink.verify(seen)||
-       !update(0x26,15,1)||!update(0x20,1,1)||
+       !program(amp->sink,0x23,0x1b,silent?0:1)||!amp->sink.verify(seen)||
+       !update(0x26,15,amp->slot)||!update(0x20,1,1)||
        !update(1,7,0))return false; // input 0, defer MANSCONF until BCLK
+    return true;
+}
+static bool setup(bool silent){
+    const bool pair=continuous();
+    if(!inputs()||!reset(Bottom,false)||(pair&&!reset(Ear,false)))return false;
+    IOSleep(10);
+    busOK=true;
+    if(!configure(silent))return false;
+    if(pair){
+        amp=&ear;both=configure(silent);amp=&bottom;
+        if(!both&&!alone("does not answer"))return false;
+    }
     for(unsigned p=Sck;p<=Sd1;++p)if(!config(p,pad(p).plain|0xc4))return false;
-    IOLog("pong-audio: TFA35 B0 slot=1 boost=off muted sink=%u\n",!silent);
+    IOLog("pong-audio: TFA B0 boost=off muted sink=%u ear=%u\n",!silent,both);
     return true;
 }
 // B0 I2C v16, tfa9873_tfafieldnames_B0.h. The 9873 has no local
@@ -225,21 +267,21 @@ struct Sample {
     unsigned tdm=Invalid;
     unsigned manager() const {return state==Invalid?Invalid:(state>>3)&15;}
     void log(const char *phase) const {
-        IOLog("pong-audio: TFA %s ctl=%x src=%x s10=%x s11=%x s13=%x s14=%x MANSTATE=%u tdm23=%x\n",
-              phase,ctl,src,a,b,flags,state,manager(),tdm);
+        IOLog("pong-audio: %s TFA %s ctl=%x src=%x s10=%x s11=%x s13=%x s14=%x MANSTATE=%u tdm23=%x\n",
+              amp->name,phase,ctl,src,a,b,flags,state,manager(),tdm);
     }
     bool read(bool waking){
         // AMPE is a request, SWS/AMPS are status. Collect the B0 status
         // words even on a 4200 -> 4208 readback. Never accept boost.
-        if(!readReg(0,ctl))return power.matches(ctl,false);
+        if(!readReg(0,ctl))return amp->power.matches(ctl,false);
         if(!readReg(0x10,a)||!readReg(0x11,b))return false;
         save(clockWord,(a<<16)|b);
         if(!readReg(0x13,flags)||!readReg(0x14,state))return false;
         if((a&Alarm)||b==0xffff||flags==0xffff||state==0xffff||
-           (ctl&~PowerMask)!=controlBase)return false;
+           (ctl&~PowerMask)!=amp->controlBase)return false;
         unsigned p=ctl&PowerMask;
-        if(!(waking && (p==Pwdn || p==Ampe)) && !power.matches(ctl,true))return false;
-        return source.verify(src)&&sink.verify(tdm);
+        if(!(waking && (p==Pwdn || p==Ampe)) && !amp->power.matches(ctl,true))return false;
+        return amp->source.verify(src)&&amp->sink.verify(tdm);
     }
     bool locked() const {
         // NOCLK is sticky and cleared by the read. Demand a fresh clear
@@ -258,13 +300,13 @@ static bool preroll(uint64_t until){
     // Service the same four-deep window while doing I2C. No tone here,
     // even if every check passes on the next sample.
     unsigned last=load(done);
-    while(submitted<Lead && submitted-last<Window)
+    while(submitted<lead() && submitted-last<Window)
         if(!writePeriod(until))return false;
-    return load(done)<Lead && ms()<until;
+    return load(done)<lead() && ms()<until;
 }
-constexpr unsigned EnableMs=(Lead-1)*PeriodMs;
+static unsigned enableMs(){return (lead()-1)*periodMs();}
 static bool settle(bool silent,uint64_t began){
-    uint64_t until=began+EnableMs;
+    uint64_t until=began+enableMs();
     bool waking=true;
     unsigned quiet=0,engaged=0;
     Sample s;
@@ -275,13 +317,13 @@ static bool settle(bool silent,uint64_t began){
         uint64_t start=ms();
         bool valid=s.read(waking);
         uint64_t now=ms();
-        IOLog("pong-audio: TFA sample i=%u ms=%u read_ms=%u ctl=%x s11=%x MANSTATE=%u\n",
-              i,unsigned(now-began),unsigned(now-start),s.ctl,s.b,s.manager());
+        if(!i)IOLog("pong-audio: %s TFA sample i=%u ms=%u read_ms=%u ctl=%x s11=%x MANSTATE=%u\n",
+                    amp->name,i,unsigned(now-began),unsigned(now-start),s.ctl,s.b,s.manager());
         if(now>=until)break;
         if(!valid){
             s.log("sample failed");
             if(!waking||!nak||!busOK||(s.a&Alarm)||(s.b&Switching)||
-               (s.ctl!=Invalid && s.ctl!=controlBase && s.ctl!=(controlBase|Pwdn)))return false;
+               (s.ctl!=Invalid && s.ctl!=amp->controlBase && s.ctl!=(amp->controlBase|Pwdn)))return false;
             quiet=engaged=0;
             continue; // clean read NAK during zero pre-roll only
         }
@@ -312,55 +354,72 @@ static bool settle(bool silent,uint64_t began){
         if(!silent && quiet==2){
             // No early AMPE. Request it only after stable muted clocks.
             s.log("locked");
-            if(!preroll(until)||!program(power,0,PowerMask,Ampe))return false;
+            if(!preroll(until)||!program(amp->power,0,PowerMask,Ampe))return false;
             waking=false;
         }
     }
     s.log("last");
     IOLog("pong-audio: TFA settle stopped silent=%u done=%u ms=%u budget_ms=%u\n",
-          silent,load(done),unsigned(ms()-began),EnableMs);
+          silent,load(done),unsigned(ms()-began),enableMs());
     return false;
 }
-static bool enable(bool silent){
-    // PRM, both graph starts and at least one completed 40 ms zero
-    // period precede this call. Share one budget across both transitions.
-    uint64_t began=ms(),until=began+EnableMs;
-    if(!preroll(until))return false;
-    powering=true;
+static bool wake(uint64_t until){
     // tfa_dev_set_state(INIT_CF), then the Probus OPERATING path.
     // One write per edge. Poll readback, never replay an uncertain write.
     unsigned seen;
-    if(!program(source,1,7,4)||!source.verify(seen)||!sink.verify(seen)||!preroll(until)||
-       !program(power,0,PowerMask,0)||!settle(silent,began))return false;
+    amp->powering=true;
+    return program(amp->source,1,7,4)&&amp->source.verify(seen)&&amp->sink.verify(seen)&&preroll(until)&&
+           program(amp->power,0,PowerMask,0);
+}
+static bool enable(bool silent){
+    // PRM, both graph starts and at least one completed zero period
+    // precede this call. Share one budget across all transitions.
+    uint64_t began=ms(),until=began+enableMs();
+    if(!preroll(until)||!wake(until))return false;
+    if(both){
+        amp=&ear;const bool up=wake(until);amp=&bottom;
+        if(!up&&!alone("does not wake"))return false;
+    }
+    if(!settle(silent,began))return false;
+    if(both){
+        amp=&ear;const bool up=settle(silent,began);amp=&bottom;
+        if(!up&&!alone("does not start"))return false;
+    }
     // From here require the exact selected state, including AMPE.
-    if(!silent)power.next|=Ampe;
-    IOLog("pong-audio: TFA clocks locked\n");
+    if(!silent)bottom.power.next|=Ampe,ear.power.next|=Ampe;
+    IOLog("pong-audio: TFA clocks locked ms=%u ear=%u\n",unsigned(ms()-began),both);
     return true;
 }
 static bool status(bool silent,unsigned &v){
     Sample s;
     bool ok=s.read(false)&&s.locked()&&(silent?s.quiet():s.operating());
-    s.log(ok?"stream":"stream failed");
+    if(!ok||!continuous())s.log(ok?"stream":"stream failed"); // PCM asks every second
     v=s.b;
     return ok;
+}
+static bool statusOfEar(){
+    unsigned v;
+    if(!both)return true;
+    amp=&ear;const bool ok=status(false,v);amp=&bottom;
+    return ok||alone("stopped");
+}
+static bool down(){
+    if(!update(0,0x18,0)||!update(0,0x19,1))return false;
+    for(unsigned i=0;i<20;++i){
+        unsigned v,m;
+        if(!readReg(0x11,v)||!readReg(0x14,m))return false;
+        if(!(v&Switching)&&((m>>3)&15)<4)return true;
+        if(i==19)IOLog("pong-audio: %s TFA mute timeout s11=%x s14=%x\n",amp->name,v,m);
+        IOSleep(2);
+    }
+    return false;
 }
 static bool mute(){
     if(!changed)return true;
     // Hardware reset remains available even with a stuck I2C bus.
     bool graceful=true;
-    if(powering){
-        graceful=update(0,0x18,0)&&update(0,0x19,1);
-        if(graceful){
-            graceful=false;
-            for(unsigned i=0;i<20;++i){
-                unsigned v,m;
-                if(!readReg(0x11,v)||!readReg(0x14,m))break;
-                if(!(v&Switching)&&((m>>3)&15)<4){graceful=true;break;}
-                if(i==19)IOLog("pong-audio: TFA mute timeout s11=%x s14=%x\n",v,m);
-                IOSleep(2);
-            }
-        }
-    }
+    if(both&&ear.powering){amp=&ear;(void)down();amp=&bottom;}
+    if(bottom.powering)graceful=down();
     bool held=reset(Bottom,true);
     bool top=reset(Ear,true);
     IOLog("pong-audio: mute graceful=%u reset=%u\n",graceful,held&&top);

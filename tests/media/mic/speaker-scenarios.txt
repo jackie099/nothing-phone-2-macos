@@ -126,3 +126,15 @@ late_progress
 host_drain
 stale_token
 refill_addr
+pcm_hal
+pcm_hal_left
+pcm_hal_right
+pcm_hal_jitter
+pcm_hal_slow
+pcm_hal_gap
+pcm_hal_late
+pcm_hal_away
+pcm_ear_gone
+pcm_ear_other
+pcm_ear_never
+pcm_ear_stops

@@ -70,7 +70,7 @@ static void setUp(Model &m){
     static bool first=true;
     if(first){
         first=false;
-        scenario="ok";s1();amp[0]=0x4201;amp[3]=0xb73;amp[0x23]=1;
+        scenario="ok";s1();amp[0]=ear[0]=0x4201;amp[3]=0xb73;amp[0x23]=1;
         QcomGlinkFifo x={&ah,&at,a,sizeof a},y={&bh,&bt,b,sizeof b};
         qcom_glink_init(&link,x,y,nullptr,nullptr);
         qcom_glink_init(&peer,y,x,nullptr,nullptr);
@@ -346,7 +346,7 @@ static int play;                                        // 1 asks the worker for
 static void speaker(){
     if(play!=1)return;
     play=2;
-    amp[0]=0x4201;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
+    amp[0]=ear[0]=0x4201;wakes=reads=afterEnable=clears=engages=observedNZ=maximum=irqs=autoSets=0;
     memset(activeReads,0,sizeof(activeReads));
     previousToken+=sent;
     sent=starts=closes=prepared=stops=releases=unmaps=opens=0;

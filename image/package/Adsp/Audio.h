@@ -27,15 +27,36 @@ static uint8_t storage[512*20],tx[512];
 static bool lost,running,cleanup,confirmed,uncertain;
 static unsigned serial,expectedOp,expectedSrc,expectedDst,handle,submitted;
 // Single worker owns submitted and slotPeak. Publish copies for sysctl.
-static unsigned written,nonzero,completed,peak,slotPeak[MappedPeriods],lastDonePeak;
-static unsigned closeStep,recordDrops,loudDone;
-static_assert(Window<MappedPeriods);
+// What macOS plays is cut finer than the test tone: 20 ms, four under way, in the same memory.
+constexpr unsigned SliceFrames=960,SliceBytes=SliceFrames*8,SliceMs=SliceFrames/48,Slices=Bytes/SliceBytes,SliceLead=24;
+constexpr unsigned Loud=4; // slices after which the amplifier has to show that it switches
+static unsigned lead(){return continuous()?SliceLead:Lead;}
+static unsigned periodMs(){return continuous()?SliceMs:PeriodMs;}
+static unsigned written,nonzero,completed,peak,slotPeak[Slices],slotBottom[Slices],lastDonePeak;
+static unsigned closeStep,recordDrops,loudDone,speakerTurn;
+static int64_t began; // microseconds: when the first slice began to sound, had all followed without a hole
+static unsigned firstSlot; // after the last hole
+static_assert(Window<MappedPeriods && Window<Slices && Slices>=MappedPeriods);
 static uint64_t deadline,requestedAt,progress;
 constexpr unsigned Host=0x2001;
 static unsigned WriteToken=0x40000000;
 static uint64_t addressOf(unsigned index){
-    return continuous()?Dsp+(index%MappedPeriods)*Period:pcmAddress(index);
+    return continuous()?Dsp+(index%Slices)*SliceBytes:pcmAddress(index);
 }
+static int64_t us(){
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return int64_t(ns/1000);
+}
+static unsigned least(unsigned a,unsigned b){return a<b?a:b;}
+static int64_t sliceBegins(unsigned slot){return began+int64_t(slot)*SliceMs*1000;}
+static void finished(unsigned slot){
+    // The end of a slice is seen late, never early: the earliest of all counts. 1 us per slice lets it follow a slower clock.
+    const int64_t at=us()-int64_t(slot+1)*SliceMs*1000;
+    began=slot!=firstSlot && began+1<at?began+1:at;
+}
+static void starved(unsigned slot){firstSlot=slot;began=us()-int64_t(slot)*SliceMs*1000;}
+static unsigned patience(){return continuous()?1000:250;} // for a completion, in ms
 static void channelState(void *,QcomGlinkChannel *,int up) {
     if(!up && running)lost=true;
     if(!up)Mic::closed();
@@ -57,12 +78,13 @@ static void receive(void *,QcomGlinkChannel *,const uint8_t *p,uint32_t n){
         // A late but valid completion still returns ownership. Preserve
         // the live stall fault and give shutdown its own drain budget.
         uint64_t now=ms();
-        if(!cleanup && now-progress>250)issue(20);
+        if(!cleanup && now-progress>patience())issue(20);
         progress=now;
-        lastDonePeak=slotPeak[slot%MappedPeriods];
+        lastDonePeak=slotPeak[slot%Slices];
+        finished(slot);
         // The amplifier reports switching only near the 1/512 test tone or
         // above. A quiet sound (1/24000) plays without it.
-        loudDone=lastDonePeak>=Peak/2?loudDone+1:0;
+        loudDone=slotBottom[slot%Slices]>=Peak/2?loudDone+1:0;
         if(lastDonePeak)save(completed,load(completed)+1);
         save(done,slot+1);
         if(!slot)IOLog("pong-audio: first WRITE_DONE\n");
@@ -102,8 +124,8 @@ static bool poll(){
     return cleanup||(!aborting()&&!load(fault));
 }
 static bool playbackOK(){
-    if(ms()-progress>250)return issue(20);
-    if(submitted && (continuous()||submitted<Periods) && load(done)==submitted)return issue(21);
+    if(ms()-progress>patience())return issue(20);
+    if(submitted && !continuous() && submitted<Periods && load(done)==submitted)return issue(21);
     return Dma::healthy();
 }
 static bool send(unsigned n,uint64_t until,bool pcm=false){
@@ -117,13 +139,14 @@ static bool send(unsigned n,uint64_t until,bool pcm=false){
     }
     return false;
 }
-static bool writePeriod(uint64_t until,unsigned blockPeak=0){
-    unsigned n=ar_write(tx,sizeof tx,Host,WriteToken+submitted,addressOf(submitted),handle,Period);
+static bool writePeriod(uint64_t until,unsigned blockPeak=0,unsigned bottomPeak=0){
+    unsigned n=ar_write(tx,sizeof tx,Host,WriteToken+submitted,addressOf(submitted),handle,continuous()?SliceBytes:Period);
     uint64_t limit=ms()+35;
     if(!send(n,limit<until?limit:until,true))return false;
     // send() may pump earlier replies, but cannot receive this one
     // until the worker polls again. Count only accepted GLINK sends.
-    slotPeak[submitted%MappedPeriods]=blockPeak;
+    slotPeak[submitted%Slices]=blockPeak;
+    slotBottom[submitted%Slices]=bottomPeak;
     if(blockPeak){
         if(blockPeak>load(peak))save(peak,blockPeak);
         save(nonzero,load(nonzero)+1);
@@ -324,8 +347,7 @@ static void service(){
     submitted=expectedOp=handle=0;
     lost=cleanup=confirmed=uncertain=false;
     device=stream=clocked=devStart=playStart=installed=false;
-    Speaker::changed=Speaker::accessError=Speaker::busOK=false;
-    Speaker::identified=Speaker::powering=false;
+    Speaker::fresh();firstSlot=0;
     save(written,0);save(nonzero,0);save(completed,0);save(peak,0);
     save(PCM::inputPeak,0);save(PCM::switched,0);save(closeStep,0);
     lastDonePeak=loudDone=0;
