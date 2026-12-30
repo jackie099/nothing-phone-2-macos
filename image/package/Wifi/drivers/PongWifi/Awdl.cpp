@@ -14,7 +14,7 @@ void pong_wifi_kick(void);
 bool pong_awdl_port(uint8_t address[6]);
 void pong_awdl_port_grant(bool on);
 bool pong_awdl_ring(void *ring,uint32_t size,void *state,uint16_t *sequence,uint32_t code,const void *data,size_t length,uint64_t seconds,uint64_t microseconds);
-unsigned pong_awdl;          // the switch; kern_exec.c and Air.h look at it too
+unsigned pong_awdl;          // kern_exec.c and Air.h look at it too
 int pong_awdl_set(unsigned on);
 int pong_awdl_text(char *text,unsigned size);
 void pong_awdl_turn(bool air);
@@ -142,7 +142,12 @@ extern "C" bool pong_awdl_ring(void *ring,uint32_t size,void *state,uint16_t *se
 }
 
 // ---- The worker (Worker.h). air: the radio is up and may be used. ----
-static void look(void){
+static void look(bool soon){
+ static uint64_t next;
+ // With the station at full speed there are thousands of turns a second.
+ const uint64_t t=PongWifiNs();
+ if(soon&&t<next)return;
+ next=t+20000000;
  nw_wifi_awdl_status s;uint32_t n[AwdlNumbers];char c[3];
  nw_wifi_awdl_status_get(&s);nw_wifi_awdl_numbers(n);nw_wifi_awdl_country(c);
  unsigned may=0;
@@ -158,7 +163,7 @@ extern "C" void pong_awdl_turn(bool air){
   if(!load(&resting)){
    __atomic_store_n(&resting,1u,__ATOMIC_RELEASE);
    ++rests;forget();
-   if(active){nw_wifi_awdl_rest();look();}
+   if(active){nw_wifi_awdl_rest();look(false);}
   }
   if(!on){nw_wifi_awdl_end();active=false;}
   return;
@@ -181,7 +186,7 @@ extern "C" void pong_awdl_turn(bool air){
   IOFreeData(item,sizeof *item);
  }
  nw_wifi_awdl_turn();
- look();
+ look(!all);
 }
 extern "C" unsigned pong_awdl_wait(unsigned most){
  if(!load(&pong_awdl)||load(&resting))return most;
@@ -192,11 +197,12 @@ extern "C" unsigned pong_awdl_wait(unsigned most){
 // ---- The switch and what can be seen ----
 extern "C" int pong_awdl_set(unsigned on){
  static bool made;
- if(on>1)return EINVAL;
+ static uint8_t address[6];
+ if(on>3)return EINVAL;
  unsigned none=0;
  if(!__atomic_compare_exchange_n(&starting,&none,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
  int error=0;
- uint8_t address[6];
+ const unsigned was=load(&pong_awdl);
  if(on&&!guard){
   taken=IOMallocType(Wanted);wanted=IOMallocType(Wanted);
   resting=1;
@@ -206,16 +212,19 @@ extern "C" int pong_awdl_set(unsigned on){
  if(on&&!made){
   if(!pong_awdl_port(address))error=ENXIO;
   else {
-   __atomic_store_n(&pong_awdl,1u,__ATOMIC_RELEASE);
+   __atomic_store_n(&pong_awdl,on,__ATOMIC_RELEASE);
    sheng_wifi_awdl_start(address);made=true;
   }
  }
- if(!error&&on!=load(&pong_awdl)){
-  if(!on)sheng_wifi_awdl_radio_power(0);
+ if(!error){
+  if(!on&&was)sheng_wifi_awdl_radio_power(0);
   __atomic_store_n(&pong_awdl,on,__ATOMIC_RELEASE);
-  if(on)sheng_wifi_awdl_radio_power(1);
+  if(on&&!was)sheng_wifi_awdl_radio_power(1);
+  // Without Apple's daemon nobody would switch the radio part on: UniXNU's own channels, and an address that is not the station's.
+  if(on>1)change(Settings,[](Wanted &w){w.on=w.haveMac=true;w.mode=1;memcpy(w.mac,address,6);if(w.mac[0]&2)w.mac[5]^=1;w.mac[0]|=2;});
+  else if(was>1)change(Settings,[](Wanted &w){w.on=false;});
+  pong_awdl_port_grant(on==1);
  }
- if(!error)pong_awdl_port_grant(on);
  __atomic_store_n(&starting,0u,__ATOMIC_RELEASE);
  pong_wifi_kick();
  return error;
@@ -227,11 +236,11 @@ extern "C" int pong_awdl_text(char *text,unsigned size){
  {Hold h;s=status;memcpy(n,numbers,sizeof n);}
  return snprintf(text,size,
   "switch=%u radio=%s device=%u enabled=%u sync=%u master=%u mode=%u peers=%u channel=%u visit=%u\n"
-  "sent: psf=%u mif=%u data=%u to the radio=%u late=%u not allowed=%u errors=%u\n"
+  "sent: psf=%u mif=%u data=%u to the radio=%u late=%u held back=%u not allowed=%u errors=%u\n"
   "received: psf=%u mif=%u data=%u dropped=%u; data ways good=%u reo=%u wbm=%u rxdma=%u, form raw=%u native=%u dix=%u 802.3=%u\n"
   "visits=%u errors=%u yields=%u; turns=%u starts=%u rests=%u; queue dropped=%u settings refused=%u; channels allowed=%u of %u; on channel 6=%u",
   load(&pong_awdl),load(&resting)?"resting":"on",n[AwdlDevice],s.enabled,s.sync_enabled,s.is_master,s.oper_mode,s.peer_count,s.current_freq_mhz,n[AwdlVisitFrequency],
-  s.tx_psf,s.tx_mif,s.tx_data,n[AwdlSent],n[AwdlLate],n[AwdlNotAllowed],n[AwdlSendErrors],
+  s.tx_psf,s.tx_mif,s.tx_data,n[AwdlSent],n[AwdlLate],n[AwdlHeld],n[AwdlNotAllowed],n[AwdlSendErrors],
   s.rx_psf,s.rx_mif,s.rx_data,s.rx_dropped,n[AwdlGood],n[AwdlRefused],n[AwdlLost],n[AwdlUnknown],n[AwdlRaw],n[AwdlNative],n[AwdlDix],n[AwdlEther],
   n[AwdlVisits],n[AwdlVisitErrors],n[AwdlYields],turns,starts,rests,dropped,refusals,
   unsigned(__builtin_popcount(load(&allowed))),unsigned(sizeof Offered/sizeof *Offered),load(&bluetooth));

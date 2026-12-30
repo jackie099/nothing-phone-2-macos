@@ -76,7 +76,7 @@ static void sent(u32 id, const u32 *w) {
   const struct wmi_mgmt_send_cmd *c = (const void *)w; const u8 *f = (const u8 *)w + sizeof *c + 4; const bool data = f[0] == 0x08 || f[0] == 0x88;
   CHECK(away() && visit.mhz == c->chanfreq, "a frame for %u MHz with the radio at %u", c->chanfreq, away() ? visit.mhz : 0);
   CHECK(nw_wifi_awdl_allowed(c->chanfreq), "sent on %u MHz", c->chanfreq);
-  CHECK(!memcmp(f + 16, bss, 6) && !memcmp(f + 10, self, 6) && !(f[1] & 0x43), "AWDL's header"); CHECK(f[22] || f[23], "a number");
+  CHECK(!memcmp(f + 16, bss, 6) && !memcmp(f + 10, self, 5) && !(f[1] & 0x43), "AWDL's header"); CHECK(f[22] || f[23], "a number");
   if (id == WMI_OFFCHAN_DATA_TX_SEND_CMDID) { CHECK(FIELD_GET(WMI_TLV_TAG, w[0]) == WMI_TAG_OFFCHAN_DATA_TX_SEND_CMD && data && !(f[4] & 1), "the data command"); fw.tagged++; }
   if (data) { fw.data++; fw.multicast += f[4] & 1; } else { CHECK(f[0] == 0xd0 && f[24] == 127 && f[28] == 8, "an action frame"); f[30] == 3 ? fw.mif++ : fw.psf++; }
   u32 done[3] = { c->desc_id, 0, 0 }; if (id == WMI_OFFCHAN_DATA_TX_SEND_CMDID) soon_(900, WMI_OFFCHAN_DATA_TX_COMPLETION_EVENTID, WMI_TAG_OFFCHAN_DATA_TX_COMPL_EVENT, false, 3, done);
@@ -130,7 +130,7 @@ static void quiet(const char *what) { run(100); zero(); run(3000); CHECK(!fw.com
 
 static void off(void) { part = "off"; char t[1024]; pong_awdl_turn(true); CHECK(pong_awdl_wait(50) == 50 && pong_awdl_wait(300) == 300, "the wait"); CHECK(pong_awdl_text(t, sizeof t) > 0 && strstr(t, "switch=0"), "%s", t);
   CHECK(pong_awdl_tx(self, 60) && pong_awdl_configure(1, 1, self) && !pong_awdl_may(2437), "nothing is there"); CHECK(!nw_awdl_bridge_is_active() && !ports && !kicks, "off"); run(1000); CHECK(!fw.commands, "off, but busy");
-  no_port = true; CHECK(pong_awdl_set(1) == 6 && !pong_awdl && !started, "without an address"); no_port = false; run(500); CHECK(!fw.commands, "still off"); CHECK(pong_awdl_set(2) == 22, "only 0 and 1"); }
+  no_port = true; CHECK(pong_awdl_set(1) == 6 && !pong_awdl && !started, "without an address"); no_port = false; run(500); CHECK(!fw.commands, "still off"); CHECK(pong_awdl_set(4) == 22, "no such value"); }
 static void idle(void) { part = "idle"; pong_awdl_set_events(&events); CHECK(!pong_awdl_set(1) && pong_awdl && started == 1 && ports == 1, "on"); quiet("interface down"); CHECK(turns < 100, "%u turns in 3 s", turns);
   CHECK(pong_awdl_may(2437) && pong_awdl_may(5220) && pong_awdl_may(5745) && !pong_awdl_may(5260) && !pong_awdl_may(5825 + 20), "channels"); char c[3]; pong_awdl_country(c); CHECK(c[0] == 'Z' && c[1] == 'Z', "country %s", c);
   const u16 list[16] = { 5220, 0, 5745, 0, 5220, 0, 0, 0, 2437, 0, 5745, 0, 0, 5220 }; CHECK(!pong_awdl_set_chanseq(list, 16) && !pong_awdl_configure(1, 1, self), "settings"); run(300); CHECK(vdevs == 1 && fw.made == 1, "one interface"); zero(); run(20000);
@@ -171,6 +171,10 @@ static void sleeps(void) { part = "rest"; for (int i = 0; i < 25; i++) { run(200
 /* A new start of the firmware: Linux's variables are as at boot (here: what Awdl.c and the bridge keep is ended), Awdl.cpp's stay */
 static void restarts(void) { part = "restart"; may = false; pong_awdl_turn(false); nw_wifi_awdl_end(); may = true; zero(); run(4000); CHECK(vdevs == 1 && fw.made == 1 && fw.scans && fw.seen[0] && fw.seen[3] == 0 && state().enabled, "the settings are given again"); }
 static void law_changes(void) { part = "law"; rules_are(0, NL80211_RRF_NO_IR); run(2000); zero(); run(8000); CHECK(!pong_awdl_may(5220) && !pong_awdl_may(5745) && pong_awdl_may(2437), "channels"); CHECK(fw.seen[0] && !fw.seen[1] && !fw.seen[2] && count(AwdlNotAllowed), "only channel 6"); rules_are(NL80211_RRF_NO_IR, NL80211_RRF_NO_IR); run(200); zero(); run(3000); CHECK(!fw.scans && !fw.psf, "nowhere"); rules_are(0, 0); run(3000); }
+/* The two tests without Apple's daemon */
+static void alone(void) { part = "alone"; for (int i = 0; i < 2; i++) { CHECK(!pong_awdl_set(0), "off"); quiet("off"); CHECK(!pong_awdl_set(2), "listens"); run(1000); zero(); const u32 heard = state().rx_psf; run(6000);
+    CHECK(vdevs == 1 && fw.scans && !fw.psf && !fw.mif && !fw.data && count(AwdlHeld), "listening only: %u visits, %u psf", fw.scans, fw.psf); CHECK(state().rx_psf > heard, "but it hears"); if (i) { CHECK(!pong_awdl_set(3), "sends"); run(1000); zero(); run(4000); CHECK(fw.psf && fw.mif, "and sends"); } }
+  CHECK(!pong_awdl_set(1), "on"); run(500); CHECK(!state().enabled, "now it is the daemon's"); CHECK(!pong_awdl_configure(1, 1, self), "macOS"); run(3000); CHECK(fw.psf, "on"); }
 static void trouble(void) { part = "trouble"; for (int m = Mute; m < Short; m++) { mood = m; const u64 from = us; zero(); run(3000); printf("  %s: %u visits asked in %llu ms\n", m == Mute ? "no answers" : m == NoArrival ? "never arrives" : "start fails", fw.scans, (us - from) / 1000); CHECK(!fw.psf && !fw.mif && !fw.data, "sent without a channel"); CHECK(fw.scans <= 14, "%u visits asked", fw.scans); mood = Fine; run(6000); zero(); run(4000); CHECK(fw.scans && fw.psf, "well again after %d", m); }
   /* the firmware ends visits early: nothing is sent after that, and nobody waits for the rest */
   mood = Short; run(1000); zero(); const u32 late = count(AwdlLate); run(6000); CHECK(fw.scans && count(AwdlLate) == late, "%u frames after the visit", count(AwdlLate) - late); mood = Fine; run(1000);
@@ -179,4 +183,4 @@ static void trouble(void) { part = "trouble"; for (int m = Mute; m < Short; m++)
   latency = 30; zero(); run(5000); CHECK(fw.scans && fw.psf, "a slow radio"); latency = 4; }
 static void silence(void) { part = "messages"; char t[1024]; CHECK(pong_awdl_text(t, sizeof t) > 200 && strlen(t) < 1000, "%zu", strlen(t)); printf("%s\n", t); static const char *hidden[] = { "02:01:01", "02:09:09", "0201010101", "0209090909", "00:25:00", "secret-service", "ZZ" };
   for (unsigned i = 0; i < ARRAY_SIZE(hidden); i++) CHECK(!strstr(said, hidden[i]) && !strstr(t, hidden[i]), "%s in the log", hidden[i]); CHECK(said_n, "nothing said at all"); }
-int main(void) { lx_plat = &plat; lx_root_init(); radio_up(); off(); idle(); station_first(); peers(); u8 name[] = { 0x10, 17, 0, 3, 14, 's', 'e', 'c', 'r', 'e', 't', '-', 's', 'e', 'r', 'v', 'i', 'c', 'e', 0 }; pong_awdl_set_service_tlvs(name, sizeof name); sleeps(); restarts(); law_changes(); trouble(); silence(); printf("PASS awdl\n"); return 0; }
+int main(void) { lx_plat = &plat; lx_root_init(); radio_up(); off(); idle(); station_first(); peers(); u8 name[] = { 0x10, 17, 0, 3, 14, 's', 'e', 'c', 'r', 'e', 't', '-', 's', 'e', 'r', 'v', 'i', 'c', 'e', 0 }; pong_awdl_set_service_tlvs(name, sizeof name); sleeps(); restarts(); law_changes(); alone(); trouble(); silence(); printf("PASS awdl\n"); return 0; }

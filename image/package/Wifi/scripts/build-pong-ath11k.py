@@ -443,7 +443,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     defined=symbols('--defined-only','--extern-only')
     undefined=symbols('-u')-defined
     (out / 'undefined-symbols.txt').write_text('\n'.join(undefined) + '\n')
-    allowed = {'_PongWifiPollMs','_PongWifiVectors','_PongWifiNs','_nw_hmac_sha1','_nw_prf','_nw_pbkdf2_sha1','_nw_aes_unwrap','_PongWifiRandom','_bzero','_memcmp','_memcpy','_memmove','_memset','_snprintf','_strchr','_strcmp','_strlen','_strncmp','_strncpy','_strtoul','_vsnprintf'}
+    allowed = {'_PongWifiPollMs','_PongWifiVectors','_PongWifiNs','_pong_awdl','_nw_hmac_sha1','_nw_prf','_nw_pbkdf2_sha1','_nw_aes_unwrap','_PongWifiRandom','_bzero','_memcmp','_memcpy','_memmove','_memset','_snprintf','_strchr','_strcmp','_strlen','_strncmp','_strncpy','_strtoul','_vsnprintf'}
     if set(undefined) - allowed: raise RuntimeError('unimplemented ath11k imports: ' + repr(set(undefined) - allowed))
     # Export only the documented board/station boundary. Linux shims have the
     # same C names as XNU helpers, so namespace every other defined symbol.

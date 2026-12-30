@@ -337,7 +337,7 @@
  			n += l + (n[l] == ',');
  		}
 +		extern unsigned pong_awdl;
-+		if (denied && os_atomic_load(&pong_awdl, relaxed) && strcmp(path, "/usr/libexec/wifip2pd") == 0) {
++		if (denied && os_atomic_load(&pong_awdl, relaxed) == 1 && strcmp(path, "/usr/libexec/wifip2pd") == 0) {
 +			denied = false;
 +		}
  		if (denied && native_awdl_enable &&

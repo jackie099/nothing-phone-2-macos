@@ -216,7 +216,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   // 1 is TKIP: without it macOS refuses a mixed WPA/WPA2 network by itself (-3903). 13, WPA, stays off: no network that has only that.
   const unsigned bits[]={1,2,3,9,10,14,17,19,22,46};
   for(unsigned bit:bits)caps[bit/8]|=uint8_t(1u<<(bit%8));
-  if(counter(&pong_awdl))caps[4]|=1;       // 32: there is an awdl0
+  if(counter(&pong_awdl)==1)caps[4]|=1;       // 32: there is an awdl0
   return bytes(caps,sizeof caps);
  }
  case Country:return bytes("XX",3); // firmware regulatory policy is authoritative
@@ -278,7 +278,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
 }
 // Apple's daemon wants to make its interface itself, by its role (6: AWDL). It is there already.
 bool awdlAnswers(int type,int32_t value,uint32_t n,const uint8_t *data){
- if(!counter(&pong_awdl))return false;
+ if(counter(&pong_awdl)!=1)return false;
  return type==NoMore||type==Gateway||(type==More&&(n<16?uint32_t(value):word(data+12))==6);
 }
 } // namespace Air

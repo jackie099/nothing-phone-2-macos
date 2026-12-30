@@ -116,7 +116,7 @@ sysctl_pong_awdl SYSCTL_HANDLER_ARGS
     return error || !req->newptr ? error : pong_awdl_set((unsigned)value);
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_awdl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_pong_awdl, "I", "AirDrop's radio link awdl0: 0 off 1 on");
+    NULL, 0, sysctl_pong_awdl, "I", "AirDrop's radio link awdl0: 0 off, 1 on, without Apple's daemon: 2 listens, 3 sends too");
 static int
 sysctl_pong_awdl_status SYSCTL_HANDLER_ARGS
 {

@@ -160,6 +160,7 @@ int pong_awdl_send(const struct cfg80211_mgmt_tx_params *what, u64 *cookie)
 
 	if (!second || !ar) return -ENODEV;
 	if (!nw_wifi_awdl_allowed(what->chan->center_freq)) { numbers[AwdlNotAllowed]++; return -EINVAL; }
+	if (READ_ONCE(pong_awdl) == 2) { numbers[AwdlHeld]++; return -EPERM; }
 	/* The firmware sends on the channel of the visit. When that is over the frame would wait, or go out somewhere else. */
 	if (!ar->scan.is_roc || ar->scan.state != ATH11K_SCAN_RUNNING || ar->scan.roc_freq != what->chan->center_freq) { numbers[AwdlLate]++; return -EAGAIN; }
 	skb = alloc_skb(what->len + 64, GFP_KERNEL);
