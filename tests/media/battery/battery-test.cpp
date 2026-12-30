@@ -116,6 +116,30 @@ int main() {
     SAY(at.cable() == p.cable, "online %d (%d), %d uV (%d): %d", p.is, p.online, p.volt, p.asked, at.cable());
   }
 
+  // Nothing from the cable for a while: it always ends.
+  {
+    const auto set = [](Pause &p, bool answer, uint32_t refusal) {
+      Query q; Sample before = sample; uint8_t reply[24];
+      const bool pause = !p.paused;
+      q.supply(!pause); q.pending = true;
+      SAY(q.words[0] == 32778 && q.words[1] == 1 && q.words[2] == 0x33 && !q.words[3] && q.words[4] == 15 && q.words[5] == !pause, "%x %u", q.words[2], q.words[5]);
+      const uint32_t w[] = {32778, 1, 0x33, 15, q.words[5], refusal};
+      for (int i = 0; i < 6; ++i) put(reply + 4 * i, w[i]);
+      if (answer) q.receive(sample, reply, 24);
+      SAY(!memcmp(&before, &sample, sizeof sample), "the switch is no reading");
+      p.done(pause, q.answered && q.agreed);
+    };
+    Pause p{};
+    SAY(!p.due(0), "by itself"); p.until = 5000; SAY(p.due(0) && !p.due(5000), "asked");
+    set(p, true, 0); SAY(p.paused && !p.due(4999) && p.due(5000) && !p.refused, "paused");
+    set(p, false, 0); SAY(p.paused && p.due(6000) && p.refused == 1, "no answer: until it works");
+    set(p, true, 3); SAY(p.paused && p.due(7000), "refused: until it works");
+    set(p, true, 0); SAY(!p.paused && !p.due(8000), "on again");
+    p.until = 9000; set(p, true, 1); SAY(!p.paused && !p.due(8000), "one try only");
+    p.until = 9000; set(p, true, 0); p.until = 0; SAY(p.due(8000), "ended early");
+    Round r{}; r.number = 1; SAY(!r.asks(Charge), "charge"); r.measuring = true; SAY(r.asks(Charge) && !r.asks(ChargeFull), "measuring");
+  }
+
   // macOS hears at once what a person sees, the rest once a minute.
   Report report{};
   SAY(report.due(sample, 1000), "the first one");

@@ -17,6 +17,7 @@ extern unsigned pong_gpu_state(void), pong_touch_state(void);
 extern int pong_adsp_launch(const uint8_t *, bool);
 extern void pong_adsp_cancel(void);
 extern int pong_adsp_summary(char *, unsigned);
+extern void pong_battery_pause(unsigned);
 
 enum { Off, Upload, Checking, Armed, Starting, Live, Stopped, Failed };
 static unsigned state, busy, received, manual;
@@ -146,6 +147,18 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_adsp,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,control,"I","Pong ADSP 1 arm RAM upload 2 verify and survey 3 start 0 stop polling");
 SYSCTL_PROC(_kern,OID_AUTO,pong_battery,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
     NULL,0,battery,"A","Pong ADSP battery status");
+// For measuring: kern.pong_battery then shows "paused=1" and the charge that is left. Time asleep does not count, a restart ends it too.
+static int battery_pause SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    int seconds=0,rc=sysctl_handle_int(oidp,&seconds,0,req);
+    if (rc || !req->newptr) return rc;
+    if (seconds<0 || seconds>3600) return EINVAL;
+    pong_battery_pause((unsigned)seconds);
+    return 0;
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_battery_pause,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_MASKED,
+    NULL,0,battery_pause,"I","For so many seconds nothing is taken from the cable, 0 ends that");
 
 // Optional local provisioning, checked once on the first ready desktop.
 // With the opt-in it still waits for an active USB console.

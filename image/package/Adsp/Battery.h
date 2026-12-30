@@ -77,7 +77,7 @@ struct Sample {
 struct Round {
     unsigned number;
     int cable;
-    bool often,seldom;
+    bool often,seldom,measuring;
     void begin(Sample &s) {s.valid&=~((1u<<Count)-1);}
     void known(Sample &s) {
         const int now=s.value[Usb]==1;
@@ -90,7 +90,7 @@ struct Round {
     }
     bool asks(unsigned f) const {
         if (f<Count) return true;
-        if (f>=Charge) return seldom;
+        if (f>=Charge) return seldom || (f==Charge && measuring);
         return often && (f==TimeToEmpty ? !cable : cable);
     }
 };
@@ -106,18 +106,36 @@ struct Report {
         return true;
     }
 };
+// To measure what the phone uses although its cable stays in: for a while nothing is taken from the cable. The one thing that is ever set, Nothing's
+// own switch (usb_charger_en in its qti_battery_charger.c, USB_CHARGE_ENABLE).
+struct Pause {
+    uint64_t until;     // ms, 0 never
+    bool paused;        // the firmware agreed
+    unsigned refused;
+    bool due(uint64_t now) const {return (now<until)!=paused;}
+    void done(bool pause,bool agreed) {
+        if (agreed) paused=pause;
+        else if (pause) until=0;    // no second try; taking it back is tried until it works
+        if (!agreed) ++refused;
+    }
+};
 // SM8350 wire protocol used by SM8475. One request outstanding.
 // No notification subscription and no externally supplied owner/opcode/property.
 struct Query {
     uint32_t words[6];
-    unsigned field;
-    bool pending, answered;
+    unsigned field;         // All: the switch, see Pause
+    bool pending, answered, agreed;
+    void supply(bool on) {
+        field=All;
+        words[0]=32778; words[1]=1; words[2]=0x33; words[3]=0; words[4]=15; words[5]=on;
+        pending=answered=agreed=false;
+    }
     void prepare(unsigned f) {
         const unsigned properties[All]={0,2,4,7,9,0,12,1,3,19,20,7,4,5,14,17,16,15,1,5};
         field=f;
         words[0]=32778; words[1]=1; words[2]=f==Usb || f==UsbVoltage || f==UsbCurrent || (f>=UsbType && f<=UsbLimit) ? 0x32 : 0x30;
         words[3]=0; words[4]=properties[f]; words[5]=0;
-        pending=answered=false;
+        pending=answered=agreed=false;
     }
     static uint32_t get(const uint8_t *p) {
         return p[0]|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24;
@@ -126,6 +144,7 @@ struct Query {
         if (!pending || answered || n!=24 || get(p)!=words[0] || get(p+4)!=1 ||
             get(p+8)!=words[2] || get(p+12)!=words[4]) return;
         answered=true;
+        if (field==All) {agreed=get(p+20)==0;return;}
         s.valid&=~(1u<<field);
         if (get(p+20)==0) {
             s.value[field]=(int32_t)get(p+16);
