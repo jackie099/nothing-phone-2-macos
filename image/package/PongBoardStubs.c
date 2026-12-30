@@ -15,14 +15,12 @@
 #define PONG_STUB __attribute__((used, visibility("default")))
 
 /*
- * PSCI idle and platform sleep hooks. XNU calls them only from the reference port's board patches
- * (sheng-psci-idle.patch, sheng-platform-sleep.patch), which this board does not carry; ArmCpu stores
- * into them only with the boot arguments armcpu-psci-idle=N or platform-sleep=1 (ArmCpu.cpp start()), which this
- * board must not pass while no XNU code calls the hooks. They stay NULL. Types as in sheng-psci-idle.patch.
+ * PSCI idle hooks. XNU calls them only from the reference port's sheng-psci-idle.patch, which this board does not carry; ArmCpu stores
+ * into them only with the boot argument armcpu-psci-idle=N (ArmCpu.cpp start()), which this board must not pass while no XNU code calls
+ * the hooks. They stay NULL. Types as in that patch. The sleep hook is real: osfmk/arm64/cpu.c (pong-root.patch), Sleep/PongSleep.cpp.
  */
 PONG_STUB int (*arm64_platform_idle_enter_hook)(void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = 0;
 PONG_STUB void (*arm64_platform_idle_resume_hook)(void *cpu_id) = 0;
-PONG_STUB void (*arm64_platform_sleep_hook)(int boot_cpu) = 0;
 
 /* Process-exit trace (kern_exit.c, macOS series). The reference port prints it from its boot UI probe. */
 PONG_STUB void native_exit_trace(int pid, const char *name, int status)
@@ -34,9 +32,8 @@ PONG_STUB void native_exit_trace(int pid, const char *name, int status)
 
 /* Owner root audit results: defined in bsd_init.c (CONFIG_XNU_OWNER_ROOT_AUDIT=y in the root variant). */
 
-/* GPU and sleep state that ArmCpu's idle policy reads (ArmCpu.cpp). No GPU work, awake. native_legacy_panel_off is
+/* GPU state that ArmCpu's idle policy reads (ArmCpu.cpp): no GPU work. native_legacy_panel_off is
  * defined by NativeLegacyDisplay.cpp (build-pong-display.py, CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y). */
-PONG_STUB volatile unsigned int sheng_system_sleeping = 0;
 PONG_STUB volatile unsigned int native_external_display_active = 0; /* the USB port gives no picture */
 PONG_STUB _Bool sheng_sched_has_active_gpu_render(void)
 {

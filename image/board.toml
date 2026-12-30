@@ -183,9 +183,10 @@ kernel_args = [
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=1",
   "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4", "vsync=60", "pong-gpu-ws=1", "pong-wifi=1",
-  # I/O Kit calls checkForWork() of every event source (XNU patch of Chengdong-Yu/UniXNU-pong): without it power management never ran. System sleep
-  # has no way back here: "pmset -a disablesleep 1" stays set on the phone.
+  # I/O Kit calls checkForWork() of every event source (XNU patch of Chengdong-Yu/UniXNU-pong): without it power management never ran.
   "pong-active=1",
+  # System sleep is possible (package/Sleep); "pmset -a disablesleep 1" on the phone still forbids it.
+  "platform-sleep=1",
   "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException",
 ]
 

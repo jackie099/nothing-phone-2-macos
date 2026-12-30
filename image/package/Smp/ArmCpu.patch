@@ -181,7 +181,21 @@
        armcpu_core_sgi[slot] = armcpu_core_sgi[slot] + 1;
        wokenBy (core, 1);
        ipiTaken (core, fromIdle);
-@@ -1861,7 +1885,41 @@
+@@ -1578,6 +1602,13 @@
+   __atomic_store_n (&gSleepPsciState, value, __ATOMIC_RELEASE);
+   armcpu_sleep_deep[ArmcpuDeepState] = value;
+   return 0;
++}
++
++// pong: the alarm of the platform sleep at run time (Sleep/PongSleepControl.c), as platform-sleep-wake-after sets it at boot.
++extern "C" uint32_t armcpu_sleep_alarm (int set, uint32_t seconds)
++{
++  if (set) { gSleepWakeAfterS = seconds; }
++  return gSleepWakeAfterS;
+ }
+ 
+ static void cleanToMemory (const void *start, size_t length);
+@@ -1861,8 +1892,66 @@
    uintptr_t address = reinterpret_cast<uintptr_t> (start) & ~(line - 1), end = reinterpret_cast<uintptr_t> (start) + length;
    for (; address < end; address += line) { __asm__ volatile ("dc civac, %0" :: "r" (address) : "memory"); }
    __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
@@ -219,11 +233,36 @@
 +  __atomic_store_n(&b.count, attempt, __ATOMIC_RELEASE);
 +  callLine(id, attempt);
  }
-+}
  
++// The same start again, after CPU_OFF. As the first time, the new core reads with its caches off: everything it needs goes to memory first.
++// Its own switch-off may still be under way when a sleep ended at once: ALREADY_ON or ON_PENDING (-4, -5) is asked again for up to 100 ms.
++static int32_t again(unsigned id, uint64_t entry)
++{
++  Boot &b = boots[id];
++  cleanToMemory (LowResetVectorBase, 0x10000);
++  cleanToMemory (ResetHandlerData, 0x1000);
++  cleanToMemory (const_boot_args, 0x1000);
++  Trace *v = vectorLine(b);
++  *v = {};
++  v->mask = b.fix;
++  cleanToMemory (v, sizeof(*v));
++  (void)pong_smp_clean(id, b.fix);
++  int32_t rc = 0;
++  for (unsigned tries = 0; tries < 1000; ++tries) {
++    rc = static_cast<int32_t>(psciCall(b.hvc, 0xc4000003ULL, b.target, entry, 0));
++    if (rc != -4 && rc != -5) break;
++    IODelay(100);
++  }
++  armcpu_smp_psci_rc[id] = rc;
++  if (rc) printf("ArmCpu: core %u does not start again: %d\n", id, rc);
++  return rc;
++}
++}
++
  kern_return_t ArmCpu::startCPU (vm_offset_t, vm_offset_t)
  {
-@@ -1886,17 +1944,21 @@
+   if (!secondary) { return KERN_NOT_SUPPORTED; }
+@@ -1886,17 +1975,18 @@
    // PSCI 0.2 CPU_ON (SMC64 function id); the entry point is the kernel's physical reset vector page, whose reset
    // code selects this core's cpu_data entry by MPIDR affinity. The context id is unused by that code.
    uint64_t entry = static_cast<uint64_t> (ml_static_vtop (reinterpret_cast<vm_offset_t> (LowResetVectorBase)));
@@ -238,11 +277,8 @@
 -            logicalId, static_cast<unsigned long long> (affinity & 0xff00ffffffULL), static_cast<long long> (result));
 +  PongSmp::Boot &b = PongSmp::boots[logicalId];
 +  if (__atomic_load_n (&b.count, __ATOMIC_ACQUIRE)) {
-+    // Preserve the original non-first-start path (platform sleep is disabled).
-+    cleanToMemory (LowResetVectorBase, 0x10000);
-+    cleanToMemory (ResetHandlerData, 0x1000);
-+    cleanToMemory (const_boot_args, 0x1000);
-+    return psciCall (hvc, 0xc4000003ULL, b.target, entry, 0) == 0 ? KERN_SUCCESS : KERN_FAILURE;
++    // Back from system sleep, where the core went off by itself.
++    return PongSmp::again (logicalId, entry) == 0 ? KERN_SUCCESS : KERN_FAILURE;
    }
 -  return result == 0 ? KERN_SUCCESS : KERN_FAILURE;
 +  b.hvc = hvc;

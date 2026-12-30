@@ -145,6 +145,12 @@ for unit in sorted([*lights.glob('*.c'),*lights.glob('*.cpp')]):
     assert unit.stem not in {o.stem for o in objects}
     objects.append(compile_file(unit,('-I',str(lights),'-I',str(src.parent/'Usb/Host'))))
     print('pong-lights compiled',unit.name,flush=True)
+# System sleep: the power key as wake source.
+sleep=src.parent/'Sleep'
+for unit in sorted([*sleep.glob('*.c'),*sleep.glob('*.cpp')]):
+    assert unit.stem not in {o.stem for o in objects}
+    objects.append(compile_file(unit,('-I',str(sleep))))
+    print('pong-sleep compiled',unit.name,flush=True)
 # VideoToolbox's door (Iris/PongVideoToolbox.cpp): its classes are registered when kern.pong_vt is set to 1 for the first time.
 init='__GLOBAL__sub_I_PongVideoToolbox.cpp'
 door=out/'PongVideoToolbox.o'

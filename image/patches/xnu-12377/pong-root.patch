@@ -37,10 +37,31 @@
 # whether an event source has work of its own is asked by comparing two member functions. Without Apple's compiler both are the same jump
 # through the vtable, so every source but interrupts counts as passive and its checkForWork() is never called: the queues of I/O Kit's
 # power management (hence CurrentPowerState 0 everywhere), of Wi-Fi, Bluetooth, HID and Skywalk. Off until the phone has shown it: with
-# power management alive macOS can also put the whole system to sleep, and this kernel has no way back from that.
+# power management alive macOS can also put the whole system to sleep: see the end of this file.
 --- a/iokit/Kernel/IOServicePM.cpp
 +++ b/iokit/Kernel/IOServicePM.cpp
-@@ -1336,9 +1336,14 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+@@ -506,13 +506,20 @@ IOService::PMinit( void )
+ 			(thread_call_func_t) &IOService::pmDriverCallout, this);
+ 		assert(fDriverCallEntry);
+ 
+ 		// Check for powerChangeDone override.
++#if !__has_builtin(__builtin_load_member_function_pointer)
++		// pong: this compiler casts a virtual function to a thunk, the same one for every class: nobody ever seemed to override it, and
++		// the root domain, whose override stops the cores, never slept. IOService's own is empty, so calling it always is right.
++		extern bool pong_active_sources(void);
++		fPCDFunctionOverride = pong_active_sources();
++#else
+ 		if (OSMemberFunctionCast(void (*)(void),
+ 		    getResourceService(), &IOService::powerChangeDone) !=
+ 		    OSMemberFunctionCast(void (*)(void),
+ 		    this, &IOService::powerChangeDone)) {
+ 			fPCDFunctionOverride = true;
+ 		}
++#endif
+ 
+ #if PM_VARS_SUPPORT
+ 		IOPMprot * prot = new IOPMprot;
+@@ -1336,9 +1343,14 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
  		// it does nothing. One ramification of not always registering
  		// is the one fewer retain count held.
  
@@ -146,3 +167,164 @@
  					error = ENOENT;
  					goto out_drop;
  				}
+# System sleep: UniXNU-sheng's sheng-platform-sleep.patch (the CPU driver's hook at the end of ml_arm_sleep) and the function it needs from
+# their zzzz-sheng-ipados27-bringup.patch. Wake sources: package/Sleep/PongSleep.cpp.
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -99,6 +99,14 @@
+ #else
+ extern void __attribute__((noreturn)) arm64_prepare_for_sleep(boolean_t deep_sleep);
+ #endif
++
++/*
++ * sheng: the platform sleep hook. The CPU driver of a board without Apple's sleep hardware (ArmCpu, boot-arg
++ * platform-sleep=1) installs it; ml_arm_sleep then calls it instead of arm64_prepare_for_sleep, whose non-Apple version is a WFI
++ * loop with no way back. A core other than the boot core does not return (PSCI CPU_OFF); the boot core returns once a wake source
++ * fires and resumes through arm_init_cpu's wake path, as the virtual platform's test_sleep_in_vm does.
++ */
++void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
+ extern void arm64_force_wfi_clock_gate(void);
+ #if defined(APPLETYPHOON)
+ // <rdar://problem/15827409>
+@@ -1121,6 +1129,10 @@
+ #if CONFIG_CPU_COUNTERS
+ 		mt_sleep();
+ #endif /* CONFIG_CPU_COUNTERS */
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(TRUE);
++			arm_init_cpu(cpu_data_ptr, 0);
++		}
+ 		/* ARM64-specific preparation */
+ #if APPLEVIRTUALPLATFORM
+ 		extern bool test_sleep_in_vm;
+@@ -1163,6 +1175,9 @@
+ 			*(volatile uint32_t *)(cpu_data_ptr->coresight_base[CORESIGHT_ED] + ARM_DEBUG_OFFSET_DBGPRCR) = 0;
+ 		}
+ 
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(FALSE);
++		}
+ 		/* ARM64-specific preparation */
+ #if APPLEVIRTUALPLATFORM
+ 		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));
+--- a/osfmk/arm/cpu_common.c
++++ b/osfmk/arm/cpu_common.c
+@@ -407,6 +407,19 @@
+ cpu_immediate_xcall(int cpu_number, broadcastFunc func, void *param)
+ {
+ 	return cpu_xcall_internal(SIGPxcallImm, cpu_number, func, param);
++}
++
++/* sheng (UniXNU): a running core whose SIGPdisabled is still set lost the self-IPI that should have cleared it. ml_cpu_down owns the flag
++ * while it takes a core down; cpu_init sets cpu_running. pong only uses this after platform sleep. */
++static bool
++sheng_sigp_recover(cpu_data_t *target_proc)
++{
++	if ((os_atomic_load(&target_proc->cpu_flags, relaxed) & (InitState | StartedState)) != (InitState | StartedState) ||
++	    !os_atomic_load(&target_proc->cpu_running, relaxed)) {
++		return false;
++	}
++	os_atomic_andnot(&target_proc->cpu_signal, SIGPdisabled, acq_rel);
++	return true;
+ }
+ 
+ static kern_return_t
+@@ -913,6 +926,26 @@
+ 	assert(ml_get_interrupts_enabled());
+ 	cpu_data_t *cpu_data_ptr = getCpuDatap();
+ 
++#if defined(__arm64__)
++	/*
++	 * sheng: with platform sleep (the CPU driver's arm64_platform_sleep_hook installed) the boot core resumes with no other core running,
++	 * so a lost self-IPI would never be made up by another core's signal. After 100 ms the
++	 * flag is cleared here.
++	 */
++	extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++	if (arm64_platform_sleep_hook != NULL) {
++		uint64_t deadline;
++		nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &deadline);
++		deadline += mach_absolute_time();
++		while (os_atomic_load(&cpu_data_ptr->cpu_signal, acquire) == SIGPdisabled) {
++			if (mach_absolute_time() > deadline) {
++				(void)sheng_sigp_recover(cpu_data_ptr);
++				break;
++			}
++		}
++		return;
++	}
++#endif /* defined(__arm64__) */
+ 	hw_wait_while_equals32(__DEVOLATILE(uint32_t*, &cpu_data_ptr->cpu_signal), SIGPdisabled);
+ }
+ 
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -565,6 +565,9 @@
+ 
+ static uint32_t         gNoIdleFlag = 0;
+ static uint32_t         gSleepDisabledFlag = 0;
++#if defined(__arm64__)
++extern "C" void (*arm64_platform_sleep_hook)(boolean_t boot_cpu); // osfmk/arm64/cpu.c (sheng board patch)
++#endif
+ static uint32_t         gSwdPanic = 1;
+ static uint32_t         gSwdSleepTimeout = 0;
+ static uint32_t         gSwdWakeTimeout = 0;
+@@ -8507,6 +8510,16 @@
+ 				}
+ 			}
+ 
++#if defined(__arm64__)
++			/* sheng: platform-sleep=1 with the CPU driver's sleep hook installed lifts sleep-disabled. */
++			if (gSleepDisabledFlag && arm64_platform_sleep_hook != NULL) {
++				uint32_t platformSleep = 0;
++				if (PE_parse_boot_argn("platform-sleep", &platformSleep, sizeof(platformSleep)) && platformSleep == 1) {
++					gSleepDisabledFlag = 0;
++					IOLog("PMRD: sleep enabled by platform-sleep\n");
++				}
++			}
++#endif
+ 			if (lowBatteryCondition || thermalEmergencyState) {
+ 				if (lowBatteryCondition) {
+ 					privateSleepSystem(kIOPMSleepReasonLowPower);
+--- a/osfmk/kern/clock.c
++++ b/osfmk/kern/clock.c
+@@ -259,6 +259,22 @@
+ 	uint64_t monotonic_time_usec;
+ 	uint64_t mach_time;
+ };
++
++/*
++ * pong: no power controller has a clock for us, but the generic timer's counter runs on in platform sleep. Only mach_absolute_time stops
++ * there: at wake cpu_timebase_init moves its offset to the counter back by the time slept. The counter itself is the monotonic clock.
++ */
++static bool
++monotonic_clock_counter(struct latched_time *now)
++{
++	clock_sec_t  secs;
++	clock_usec_t microsecs;
++
++	now->mach_time = mach_absolute_time();
++	absolutetime_to_microtime(now->mach_time - ml_get_abstime_offset(), &secs, &microsecs);
++	now->monotonic_time_usec = (uint64_t)secs * USEC_PER_SEC + microsecs;
++	return true;
++}
+ 
+ extern int
+ kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+@@ -1059,7 +1075,7 @@
+ 	 * the sleep time.
+ 	 */
+ 	size = sizeof(monotonic_time);
+-	if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++	if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0 && !monotonic_clock_counter(&monotonic_time)) {
+ 		has_monotonic_clock = 0;
+ 		os_log(OS_LOG_DEFAULT, "%s system does not have monotonic clock\n", __func__);
+ 	} else {
+@@ -1281,7 +1297,7 @@
+ 		 * Get monotonic time with corresponding sys time
+ 		 */
+ 		size = sizeof(monotonic_time);
+-		if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++		if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0 && !monotonic_clock_counter(&monotonic_time)) {
+ 			panic("%s: could not call kern.monotonicclock_usecs", __func__);
+ 		}
+ 		wake_abs = monotonic_time.mach_time;
