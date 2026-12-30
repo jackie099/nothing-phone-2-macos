@@ -132,10 +132,16 @@ void pong_awdl_remove(void)
 }
 int pong_awdl_listen(struct ieee80211_channel *channel, unsigned ms, u64 *cookie)
 {
-	const int error = second ? nw_wifi_ops()->remain_on_channel(nw_wifi_hw(), second, channel, ms, IEEE80211_ROC_TYPE_NORMAL) : -ENODEV;
+	static u64 again;
+	int error;
 
+	if (!second) return -ENODEV;
+	if (lx_now_ms() < again) return -EBUSY;
+	error = nw_wifi_ops()->remain_on_channel(nw_wifi_hw(), second, channel, ms, IEEE80211_ROC_TYPE_NORMAL);
 	numbers[error ? AwdlVisitErrors : AwdlVisits]++;
-	if (!error) *cookie = ++cookies;
+	/* A radio that refuses would be asked again in every turn, and one that is silent holds up the worker for 300 ms each time. */
+	if (error) again = lx_now_ms() + 500;
+	else *cookie = ++cookies;
 	return error;
 }
 int pong_awdl_leave(void)

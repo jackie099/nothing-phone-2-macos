@@ -5,6 +5,7 @@ from pathlib import Path
 out, src = sys.argv[1:]
 rekey = Path(__file__).resolve().parent / 'rekey_test.c'
 s = runpy.run_path(out + '/wifi/scripts/pong_wifi_station.py')['adapt'](open(src).read())
+s = runpy.run_path(out + '/wifi/scripts/pong_wifi_awdl.py')['station'](s)
 a = s.index('static void make_nonce(u8 *out) {'); b = s.index('static void derive_ptk(void)', a)
 open(out + '/nw_sta_pong.c', 'w').write(s[:a] + 'extern void PongWifiRandom(void *, size_t);\nstatic void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n' + s[b:])
 base = open(rekey).read(); base = base[:base.index('static void off(void) {')]

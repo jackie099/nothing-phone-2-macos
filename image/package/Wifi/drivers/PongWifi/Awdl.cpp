@@ -165,7 +165,7 @@ extern "C" void pong_awdl_turn(bool air){
  }
  active=true;++turns;
  const bool all=nw_wifi_awdl_begin();
- if(all){++starts;nw_wifi_awdl_set_events(events);}
+ if(all){++starts;forget();nw_wifi_awdl_set_events(events);}      // what waited through a restart is too old
  __atomic_store_n(&resting,0u,__ATOMIC_RELEASE);
  unsigned news=0;
  {Hold h;news=all?Settings|Channels|Services:wanted->news;if(news){*taken=*wanted;wanted->news=0;}}

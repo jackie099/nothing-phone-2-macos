@@ -278,14 +278,14 @@ void worker(void *automatic,wait_result_t) {
  for(;;){
   if(!irqSeen&&__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED)){irqSeen=true;log(6,"MSI delivered");}
   poll();
-  if(counter(&asleep)&&canRestart()){if(ready)pong_awdl_turn(false);finish(false,true);}
+  if(counter(&asleep)&&canRestart())finish(false,true);
   if(__atomic_exchange_n(&stats,0u,__ATOMIC_ACQ_REL))summary();
   serviceRequests();
   if(ready)restTick();
   bool more=pong_wifi_drain();
   int busy=nw_wifi_step();
   if(busy<0||nw_wifi_firmware_error())finish(true);
-  if(ready)pong_awdl_turn(!counter(&nw_wifi_rest)&&!counter(&asleep)&&__atomic_load_n(&Air::view.on,__ATOMIC_RELAXED));
+  if(ready)pong_awdl_turn(!counter(&nw_wifi_rest)&&__atomic_load_n(&Air::view.on,__ATOMIC_RELAXED));      // off before a system sleep too
   if(!ready){
    if(nw_wifi_stats.last_err&&!complete)finish(true);
    nw_wifi_status st={};nw_wifi_status_get(&st);

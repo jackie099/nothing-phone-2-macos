@@ -126,7 +126,9 @@ unsigned nw_wifi_channels(uint16_t *c,unsigned){c[0]=5765;return 1;}
 void nw_wifi_current(struct nw_bss_info *b){nw_wifi_bss_get(0,b);}
 // 0 goes on, 1 stops outside, 2 stops deep inside a wait with a lock held
 static int stopNow;
+extern unsigned pong_awdl;static bool awdlUp;
 int nw_wifi_step(void){
+ CHECK(!awdlUp||!nw_wifi_rest,"the radio rests with AWDL on it");
  CHECK(running,"step");if(canWrite())CHECK(lifeOfArena==lives,"memory of its own life");
  if(firmwareError)return firmwareError;
  if(nw_wifi_break||stopNow==1){stopNow=0;nw_wifi_break=0;firmwareError=-5;nw_wifi_stats.last_err=-5;return -5;}
@@ -141,6 +143,10 @@ int pong_wifi_link(bool on){carrier=on;return 0;}
 void read_random(void *p,size_t n){memset(p,4,n);}
 extern unsigned pong_wifi_restart,pong_wifi_rest;unsigned pong_wifi_restart=3,pong_wifi_rest=0;unsigned nw_wifi_resting(void){return 0;}bool pong_panel_dark(void){return touch!=208;}
 unsigned pong_air_counts[7];
+// kern.pong_awdl: only when the second interface comes and goes
+unsigned pong_awdl=0;static unsigned awdlTurns;
+void pong_awdl_turn(bool air){CHECK(running&&(!air||(!nw_wifi_rest&&!firmwareError)),"AWDL without a radio");awdlTurns++;awdlUp=pong_awdl&&air;}
+unsigned pong_awdl_wait(unsigned most){return awdlUp?0:most;}
 unsigned pong_wifi_state(void);
 }
 // ---- airportd: hears the events
@@ -229,13 +235,18 @@ static void systemSleeps(){up();bluetooth();IOSleep(20000);CHECK(!pong_wifi_rest
  IOSleep(100);stopNow=1;IOSleep(400);CHECK(phase==Restarting&&restarts==1,"a fault");CHECK(pong_wifi_sleep(true),"it has no power already");IOSleep(60000);CHECK(phase==Restarting,"no start in a sleep");on("fault");
  IOSleep(5000);down("start",1500);(void)pong_wifi_sleep(false);IOSleep(700);CHECK(phase&&phase<5,"in the middle of a start");down("start",5000);on("start");
  stuck[80]=true;CHECK(!pong_wifi_sleep(true)&&phase==11&&!pong_wifi_rests(),"a chip that keeps its power is no rest, state %u",phase);(void)pong_wifi_sleep(false);}
+static void awdl(){up();IOSleep(1000);CHECK(!awdlUp,"off");pong_awdl=1;IOSleep(400);CHECK(awdlUp,"on");
+ for(int n=0;n<3;n++){pong_wifi_rest=2;touch=100;IOSleep(1000);CHECK(!awdlUp&&nw_wifi_rest,"dark: the radio rests, without AWDL");touch=208;IOSleep(1000);CHECK(awdlUp&&!nw_wifi_rest,"bright");}
+ pong_wifi_rest=0;CHECK(!power(0),"off by the owner");IOSleep(500);CHECK(!awdlUp,"off with Wi-Fi");CHECK(!power(1),"on");IOSleep(500);CHECK(awdlUp,"on with Wi-Fi");
+ IOSleep(20000);CHECK(pong_wifi_sleep(true)&&!awdlUp,"it went before the power");const unsigned was=awdlTurns;IOSleep(60000);CHECK(awdlTurns==was,"nobody asks a chip without power");(void)pong_wifi_sleep(false);CHECK(until(6,8000),"state %u",phase);IOSleep(20000);CHECK(awdlUp,"back after the sleep");
+ stopIt(1);awdlUp=false;CHECK(until(6,60000),"state %u",phase);IOSleep(20000);CHECK(awdlUp,"back after a fault");pong_awdl=0;IOSleep(500);CHECK(!awdlUp,"off");}
 static void askedBefore(){up();IOSleep(30000);CHECK(!associate(),"another join");CHECK(until(12,5000)||true,"");const unsigned failed=heard.failed;stopIt(1);CHECK(heard.failed==failed+1,"it gets its answer");CHECK(until(15,60000),"state %u",phase);
  IOSleep(30000);const unsigned scans=heard.scanDone;CHECK(!scan(),"scan");IOSleep(200);stopIt(1);CHECK(heard.scanDone==scans+1,"a scan under way is answered");}
 static void profile(){native=false;thread_t t;(void)t;CHECK(!requestWifi(1,true),"start");CHECK(until(15,90000)&&connects==1,"by the profile");stopIt(1);CHECK(until(15,120000)&&connects==2&&starts==2,"again by the profile, state %u",phase);}
 static void noneLeft(){up();noThread=1;stopIt(1);CHECK(phase==11&&associate()==ENXIO,"no thread: state %u",phase);}
 int main(int,char **argv){
  setvbuf(stdout,nullptr,_IOLBF,0);th[0].c=PTHREAD_COND_INITIALIZER;pthread_mutex_lock(&big);level[95]=level[96]=true;
- static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
+ static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"awdl",awdl},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
  if(!argv[1]){for(auto &a:all)puts(a.name);return 0;}
  for(auto &a:all)if(!strcmp(a.name,argv[1])){a.f();printf("PASS %s %d checks, %llu s\n",a.name,checks,(unsigned long long)(ms/1000));fflush(stdout);_exit(0);}
  return 2;}

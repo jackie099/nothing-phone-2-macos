@@ -137,8 +137,9 @@ static int ath11k_scan_stop(struct ath11k *ar)\n{'''))
 \tbuf_len = frame->len < WMI_MGMT_SEND_DOWNLD_LEN'''),
          ('FIELD_PREP(WMI_TLV_TAG, WMI_TAG_MGMT_TX_SEND_CMD)', 'FIELD_PREP(WMI_TLV_TAG, data ? WMI_TAG_OFFCHAN_DATA_TX_SEND_CMD : WMI_TAG_MGMT_TX_SEND_CMD)'),
          ('ath11k_wmi_cmd_send(wmi, skb, WMI_MGMT_TX_SEND_CMDID)', 'ath11k_wmi_cmd_send(wmi, skb, data ? WMI_OFFCHAN_DATA_TX_SEND_CMDID : WMI_MGMT_TX_SEND_CMDID)'),
-         ('\tieee80211_tx_status_irqsafe(ar->hw, msdu);\n',
-          '\tif (skb_cb->vif && skb_cb->' + p2p + ')\n\t\tnw_awdl_mgmt_tx_compl_hook(tx_compl_param->status, msdu->data, msdu->len);\n\n\tieee80211_tx_status_irqsafe(ar->hw, msdu);\n'),
+         # Before the status is cleared: it lies over ath11k's own notes on the frame.
+         ('\tmemset(&info->status, 0, sizeof(info->status));\n\tinfo->status.rates[0].idx = -1;\n\n\tif ((!(info->flags & IEEE80211_TX_CTL_NO_ACK)) &&\n\t    !tx_compl_param->status)',
+          '\tif (skb_cb->vif && skb_cb->' + p2p + ')\n\t\tnw_awdl_mgmt_tx_compl_hook(tx_compl_param->status, msdu->data, msdu->len);\n\tmemset(&info->status, 0, sizeof(info->status));\n\tinfo->status.rates[0].idx = -1;\n\n\tif ((!(info->flags & IEEE80211_TX_CTL_NO_ACK)) &&\n\t    !tx_compl_param->status)'),
          ('\tieee80211_rx_ni(ar->hw, skb);\n\nexit:',
           '\tif (nw_awdl_mgmt_rx_hook(skb->data, skb->len, status->freq, (s8)status->signal, PongWifiNs() / 1000)) {\n\t\tdev_kfree_skb(skb);\n\t\tgoto exit;\n\t}\n\n\tieee80211_rx_ni(ar->hw, skb);\n\nexit:'),
          ('\tcase ATH11K_SCAN_STARTING:\n\t\tcomplete(&ar->scan.started);\n' + ended,
