@@ -284,7 +284,11 @@ lights_one() {          # the driver's own code, with the registers simulated
     clang++ -std=c++20 -g -O1 -Wall -Wextra -Werror -Wno-format -Wno-unused-parameter -fsanitize=address,undefined -I"$d" -I"$package/Lights" -I"$package/Usb/Host" "$here/lights/lights_test.cpp" "$d/bus.o" -o "$d/lights" &&
     limit 60 "$d/lights"
 }
-lights() { check "lights on the back" lights_one; done_with_these; }
+motor_one() {
+  local d=$work/motor; mkdir -p "$d"; grep -v '^#include <\|^#pragma unused\|^extern ' "$package/Lights/PongMotor.c" >"$d/motor.inc"
+  clang -std=gnu17 -g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -I"$d" -I"$package/Usb/Host" "$here/motor/motor_test.c" "$package/Usb/Host/GeniI2c.c" -o "$d/motor" && limit 60 "$d/motor"
+}
+lights() { check "lights on the back" lights_one; check "vibration motor" motor_one; done_with_these; }
 # PongQuiet.c with the clock of the GPU (scale() in PongGpuFreq.inc, without the registers) and the panel's worker (the whole of Panel.h).
 quiet_build() {         # directory, change for perl
   local d=$work/$1; mkdir "$d"; cp "$gpu"/*.h "$adsp"/{DbgJob,PongQuiet}.h "$package"/Panel/{Panel,PowerKey,VolumeKey}.h "$d/"; : >"$d/Dsi.h"; : >"$d/Pmic.h"
