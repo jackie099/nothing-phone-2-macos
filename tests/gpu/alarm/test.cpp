@@ -27,12 +27,13 @@ struct Gpu {
     NativeAdrenoIrq irq;
 } dev, *gpu = &dev;
 struct Awake { bool right = true; };
-static void *rescue_call;
+static void *rescue_call, *switch_call = &switch_call;
 static unsigned wakes, passes;
 static bool pong_gx_irq_enter() { return true; }
 static void pong_gx_irq_leave() {}
 static void armcpu_spi_mask(int, bool) {}
-static bool thread_call_enter(void *) { return true; }
+static unsigned switches;
+static bool thread_call_enter(void *call) { switches += call == switch_call; return true; }
 static void thread_wakeup(event_t);
 extern "C" bool pong_gpu_irq_failed() { return gpu->irq_fatal; }
 extern "C" void native_adreno_gpu_interrupt(uint32_t) {}
@@ -112,6 +113,8 @@ int main() {
     assert(restarts == 4 && !failures && regs[0x38] == full && strstr(lines, "alarm without a hang") && passes <= 14);
     // A fence that comes with the alarm is still delivered, and an alarm that is already masked does not come twice
     const uint32_t fences = dev.fence_irqs; raise(Fence | Hang); assert(dev.fence_irqs == fences + 1 && !pong_gpu_irq_failed()); run(700);
+    // The CP changed rings: a thread hears of it, once for each time
+    assert(!switches); raise(1u << 8); assert(switches == 1 && !pong_gpu_irq_failed()); raise(Fence); assert(switches == 1);
     // A real error together with the alarm, or alone, stops the GPU as before
     raise(Hang | 1u << 24); assert(pong_gpu_irq_failed() && !regs[0x38]);
     dev.irq_fatal = 0; assert(!dev.irq.programMask(nullptr)); raise(1u << 9, 1); assert(pong_gpu_irq_failed() && !regs[0x38]);

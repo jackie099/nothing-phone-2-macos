@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include "AdrenoPM4.h"
 #include "NativeAdrenoCpInit.h"
+#include "NativeAdrenoPreempt.h"
 #include "PongAdrenoCpProfile.h"
 static uint64_t ticks;
 static uint64_t now(void*) {return ticks;}
@@ -16,7 +17,8 @@ static void IOSleep(unsigned n){ticks+=1000*n;}
 static bool noAck,badScratch,noLock,badPower,failMask,noStay,locked;
 static unsigned resets,held;
 static uint32_t regs[0x25000],ringData[8192],fenceData[1024],scratch[1024],ram[70000];
-static uint8_t sqe[4096];
+static uint32_t ringData1[8192],fenceData1[1024];
+static uint8_t sqe[4096],record[2][4096],smmu[2][4096];
 static const uint8_t PongAdrenoSqeFirmware[]={7,6,5,4,3,2,1,0};
 static const size_t PongAdrenoSqeFirmwareBytes=8;
 static uint32_t rd(uint32_t r){assert(r<0x25000);return regs[r];}
@@ -38,15 +40,15 @@ struct NativeAdrenoVm{
  int describe(uint64_t,uint64_t *b,size_t *sz,unsigned *perm){*b=base;*sz=sizeof ram;*perm=3;return 0;}
  int headWords(uint64_t,uint64_t va,uint32_t *out,uint32_t n){memcpy(out,&ram[(va-base)/4],n*4);return 0;}
 }vm;
-struct Submit {NativeAdrenoVm *pongActiveVm(){return &vm;}} sub;
+struct Submit {unsigned loaded=0;NativeAdrenoVm *pongActiveVm(){return &vm;}unsigned loadedRing(){return loaded;}} sub;
 struct Device {
     NativeAdrenoRing ring;
     bool started=true,irq_attached=true,poisoned=false;
     uint32_t irq_gate=0;
     struct { NativeAdrenoRingIo registers; } ops;
     struct {int programMask(void*){return failMask;}} irq;
-    volatile uint8_t *gpu_cpu[5]={sqe,(uint8_t*)ringData,(uint8_t*)fenceData,nullptr,(uint8_t*)scratch};
-    struct {uint64_t iova,bytes;} gpu_buffers[5]={{0x10000,4096},{0x20000,sizeof ringData},{0x30000,4096},{0x40000,4096},{0x50000,4096}};
+    volatile uint8_t *gpu_cpu[11]={sqe,(uint8_t*)ringData,(uint8_t*)fenceData,nullptr,(uint8_t*)scratch,record[0],record[1],smmu[0],smmu[1],(uint8_t*)ringData1,(uint8_t*)fenceData1};
+    struct {uint64_t iova,bytes;} gpu_buffers[11]={{0x10000,4096},{0x20000,sizeof ringData},{0x30000,4096},{0x40000,4096},{0x50000,4096},{0x60000,4096},{0x70000,4096},{0x80000,4096},{0x90000,4096},{0xa0000,sizeof ringData1},{0xb0000,4096}};
     Submit *submit=&sub;
 } dev,*gpu=&dev;
 extern "C" const char *pong_gx_stay(){if(noStay)return "GX does not stay up";++held;return nullptr;}
@@ -67,6 +69,76 @@ static int run(){
  int rc=pongRestart(nullptr,&dev.ring,5);
  assert(!locked && !held);
  return rc;
+}
+// The packets of a ring from word `at`: opcode and first payload word of each, until the end.
+struct Packet {unsigned op;uint32_t first;};
+static unsigned packets(const uint32_t *ring,uint32_t at,uint32_t end,Packet *out) {
+ unsigned n=0;
+ while(at!=end) {
+  const uint32_t h=ring[at],count=h>>28==7?h&0x3fff:h&0x7f;
+  assert(h>>28==7 || h>>28==4);
+  out[n++]={h>>28==7?(h>>16)&127:0x100,count?ring[(at+1)&8191]:0};
+  at=(at+1+count)&8191;
+ }
+ return n;
+}
+// Two rings on the model: what a job of the second one looks like, how the CP gets there and back, and that a restart leaves nothing behind.
+static void twoRings(const NativeAdrenoRingIo &io,const NativeAdrenoRingCache &cache) {
+ static NativeAdrenoRing second;
+ assert(!second.attachSecondary(&io,&cache,ringData1,sizeof ringData1,0xa0000,fenceData1,sizeof fenceData1,0xb0000));
+ assert(!dev.ring.setPreempt(0x60000,0x80000,0x30008) && !second.setPreempt(0x70000,0x90000,0xb0008));
+ assert(!second.writePreemptRecord(record[1]) && NativeAdrenoPreempt::recordWptr(record[1])==0);
+ uint32_t ib[4]={0,0x1234,0,16},issued=0,from=second.writePointer();
+ assert(!AdrenoPM4Type7(0x3f,3,ib));
+ Packet p[64];
+ // As before: nothing says that the CP may leave the job halfway
+ second.setCurrent(false);
+ assert(!second.submitFramed(ib,4,100,&issued) && issued==100 && second.restorePending());
+ unsigned n=packets(ringData1,from,second.writePointer(),p);
+ for(unsigned i=0;i<n;++i)assert(p[i].op!=0x65 || (p[i].first!=0xd && p[i].first!=0xe));
+ assert(p[n-1].op==0x6b);
+ // With the marks: they stand right around the job, inside the ones for IFPC, and the yield is still the last word
+ second.setInterruptible(true);
+ from=second.writePointer();
+ assert(!second.submitFramed(ib,4,101,&issued) && issued==101);
+ n=packets(ringData1,from,second.writePointer(),p);
+ unsigned at=0;
+ while(p[at].op!=0x3f)++at;
+ assert(p[at-1].op==0x65 && p[at-1].first==0xd && p[at+1].op==0x65 && p[at+1].first==0xe && p[n-1].op==0x6b && p[n-2].op==0x65 && p[n-2].first==0x100);
+ unsigned marks=0;
+ for(unsigned i=0;i<n;++i)marks+=p[i].op==0x65;
+ assert(marks==4);
+ // The switch, saving all or not
+ NativeAdrenoPreempt sw;
+ NativeAdrenoPreemptIo pio{};
+ pio.write32=io.write32;pio.read32=io.read32;pio.barrier=io.barrier;pio.gmu_write32=io.write32;
+ static int owners;
+ pio.oob_acquire=[](void*){++owners;return true;};
+ pio.oob_release=[](void*){assert(owners);--owners;};
+ NativeAdrenoPreemptRings pages{{0x60000,0x70000},{0x80000,0x90000},{record[0],record[1]},{smmu[0],smmu[1]}};
+ assert(!sw.attach(&pio,pages,0,now,nullptr) && !owners && regs[0x8e50]==1);
+ assert(sw.trigger(1,true) && regs[0x8a0]==0x341 && regs[0x8a1]==0x90000 && regs[0x8a3]==0x70000 && regs[0x1f8c4]==1 && owners==1);
+ assert(!sw.complete() && sw.inFlight());
+ regs[0x8a0]&=~1u;
+ assert(sw.complete() && sw.loaded()==1 && sw.releaseKeepalive() && !regs[0x1f8c4] && owners==1);    // GX stays up while the second ring runs
+ sw.saveAll(true);
+ assert(sw.trigger(0,true) && regs[0x8a0]==0x141 && regs[0x8a3]==0x60000);
+ assert(sw.rearm(0x341) && regs[0x8a0]==0x141);
+ regs[0x8a0]&=~1u;
+ assert(sw.complete() && !sw.loaded() && sw.releaseKeepalive() && !owners);
+ // The CP left its read pointer in the record. A restart empties the ring, so the record has to begin anew with it
+ assert(NativeAdrenoPreempt::recordWord(record[1],20)==0);
+ record[1][20]=0x55;
+ assert(!second.restartSecondary(101) && !second.writePreemptRecord(record[1]));
+ assert(NativeAdrenoPreempt::recordWord(record[1],20)==0 && NativeAdrenoPreempt::recordWptr(record[1])==0 && !second.writePointer() && second.lastSubmitted()==101 && fenceData1[1]==101);
+ // The picture of a hang is of the ring that the CP runs
+ ringData[7]=1;ringData1[7]=2;sub.loaded=1;
+ pongSnapshot(1,2,3,4,base+1,0,100,0,10);
+ assert(hang.ringVa==0xa0000 && hang.data[7]==2);pong_hang_done();
+ sub.loaded=0;
+ pongSnapshot(1,2,3,4,base+1,0,100,0,10);
+ assert(hang.ringVa==0x20000 && hang.data[7]==1);pong_hang_done();
+ puts("PASS two rings: marks around a job, both ways of saving, GX held, the record after a restart, the right ring in the picture");
 }
 int main(){
  auto io=NativeAdrenoRingIo{nullptr,[](void*,uint32_t r,uint32_t v){return int(!wr(r,v));},
@@ -101,4 +173,5 @@ int main(){
  assert(!pong_hang_read(&p,&size)&&hang.words1==4&&hang.words2==2);
  assert(p==&hang && size==hang.bytes && size==80+4*(8192+4+2));pong_hang_done();
  puts("PASS restart: real PM4, ring and ME init, reset exclusion, power, IRQ drain, GX halt, scratch, mask, next fence, bounded snapshot and lease");
+ twoRings(io,cache);
 }
