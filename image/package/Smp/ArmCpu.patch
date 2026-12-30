@@ -71,16 +71,16 @@
  // Parks a core that cannot join for good, in WFI with its virtual timer and Group 1 interrupts off, so that it waits blocked:
  // Gunyah traps WFI and blocks the vCPU but runs WFE in the guest, and a vCPU left in WFE kept its physical core until the host's
  // watchdog rebooted the phone.
-@@ -494,6 +530,9 @@
+@@ -493,6 +529,9 @@
+ volatile uint64_t armcpu_spi_storm_count = 0;
  volatile uint32_t armcpu_spi_storm_id = 0;
  }
- 
++
 +static int64_t psciCall (bool, uint64_t, uint64_t, uint64_t, uint64_t);
 +#include "PongSmp.h"
-+
+ 
  IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
  {
-   OSData *type = OSDynamicCast (OSData, provider->getProperty ("device_type"));
 @@ -645,7 +684,10 @@
    value |= 1;
    __asm__ volatile ("msr icc_sre_el1, %0\n\tisb" :: "r" (value) : "memory");
@@ -156,12 +156,10 @@
    // Kernels that leave the start to the driver block here until the new core reaches the scheduler; a core that never arrives only
    // stalls this helper thread. Kernels that start a core when it registers return at once.
    processor_start (self->machProcessor);
-@@ -974,22 +1018,31 @@
-     return;
-   }
+@@ -976,20 +1020,29 @@
    thread_deallocate (thread);
-+}
-+
+ }
+ 
 +// A secondary that fails any of these checks parks before processor_up.
 +// First boot calls this with IRQs masked from arm_init_cpu.
 +void ArmCpu::prepareSecondary (void)
@@ -175,8 +173,8 @@
 +  if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
 +  armcpu_smp_step[logicalId] = 6;
 +  enableGic ();
- }
- 
++}
++
  void ArmCpu::initCPU (bool boot)
  {
 +  if (boot) { PongSmp::capture(logicalId); }
@@ -252,12 +250,10 @@
        armcpu_core_sgi[slot] = armcpu_core_sgi[slot] + 1;
        wokenBy (core, 1);
        ipiTaken (core, fromIdle);
-@@ -1578,10 +1638,72 @@
-   __atomic_store_n (&gSleepPsciState, value, __ATOMIC_RELEASE);
-   armcpu_sleep_deep[ArmcpuDeepState] = value;
+@@ -1580,8 +1640,61 @@
    return 0;
-+}
-+
+ }
+ 
 +// pong: how long the next platform sleep lasts at most (Sleep/PongSleep.cpp), as platform-sleep-wake-after sets it at boot.
 +extern "C" uint32_t armcpu_sleep_alarm (int set, uint32_t seconds)
 +{
@@ -279,8 +275,8 @@
 +    armcpu_psci[3] = static_cast<int32_t> (psciCall (hvc, 0x8400000aULL, 0x8400000fULL, 0, 0));
 +    armcpu_psci[0] = 2;
 +  }
- }
- 
++}
++
 +extern "C" int armcpu_psci_osi_control (int set, int value)
 +{
 +  if (!gSleepEnabled && !gPsciIdleInstalled) { return -1; }
@@ -300,15 +296,6 @@
 +  return rc == 0 ? 0 : static_cast<int> (rc);
 +}
 +
-+extern "C" int armcpu_sleep_wake_after_control (int set, uint32_t seconds)
-+{
-+  if (!gSleepEnabled) { return -1; }
-+  if (!set) { return static_cast<int> (__atomic_load_n (&gSleepWakeAfterS, __ATOMIC_ACQUIRE)); }
-+  if (seconds > 3600U) { return -2; }
-+  __atomic_store_n (&gSleepWakeAfterS, seconds, __ATOMIC_RELEASE);
-+  return 0;
-+}
-+
  static void cleanToMemory (const void *start, size_t length);
  
 +// pong: after a deep wait the boot core starts like any other: with its caches off, through the vectors of pong-smp4.patch, which find their
@@ -325,7 +312,7 @@
  static void sleepCoreOff (void)
  {
    uint64_t value = 2;   // timer masked
-@@ -1697,18 +1819,71 @@
+@@ -1697,18 +1810,71 @@
    enum armcpu_wake_reason reason = ArmcpuWakeNone;
    for (;;) {
      if (deepState != 0) {
@@ -397,7 +384,7 @@
        __atomic_store_n (&gSleepDeepPending, 0U, __ATOMIC_RELEASE);
        armcpu_sleep_deep[ArmcpuDeepInline] = armcpu_sleep_deep[ArmcpuDeepInline] + 1;
        armcpu_sleep_deep[ArmcpuDeepLastRc] = static_cast<uint32_t> (rc);
-@@ -1735,6 +1910,13 @@
+@@ -1735,6 +1901,13 @@
        if (event == ArmcpuTimerTick) {
          board->tick ();
          st.ticks = st.ticks + 1;
@@ -411,7 +398,7 @@
        }
        sleepArmTimer (event == ArmcpuTimerWake ? ARMCPU_SLEEP_NEVER : armcpu_sleep_next (wakeAt, tickAt));   // the line drops
        sleepAcknowledge ();
-@@ -1791,6 +1973,24 @@
+@@ -1791,6 +1964,24 @@
    armcpu_sleep_deep[ArmcpuDeepPowerdowns] = armcpu_sleep_deep[ArmcpuDeepPowerdowns] + 1;
    sleepArmTimer (ARMCPU_SLEEP_NEVER);
    const unsigned words = gSleepDeep->words < ARMCPU_SLEEP_SPI_WORDS ? gSleepDeep->words : ARMCPU_SLEEP_SPI_WORDS;
@@ -436,7 +423,7 @@
    uint32_t pending[ARMCPU_SLEEP_SPI_WORDS] = {};
    for (unsigned w = 1; w < words; w++) { pending[w] = read32 (gDist, 0x200 + 4 * w); }   // ISPENDR
    const uint32_t source = armcpu_sleep_pending_source (pending, gSleepDeep->keep);
-@@ -1863,40 +2063,88 @@
+@@ -1863,40 +2054,88 @@
    __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
  }
  

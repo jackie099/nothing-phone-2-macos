@@ -279,7 +279,6 @@ int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nu
     return int32_t(x0);
 }
 void feed() {dog(DogFood);}
-// Before a deep sleep. Not 0: this one stays an ordinary sleep.
 // First of all the requests of the sleep, then the disk: without it nothing else would come back.
 void back() {
     pong_sleep_votes_drop();
@@ -298,6 +297,7 @@ uint32_t whoIsBusy() {
     }
     return busy | (dsps & 1 ? PongBusyAudio : 0) | (dsps & 2 ? PongBusySensors : 0);
 }
+// Before a deep sleep. Not 0: this one stays an ordinary sleep.
 int suspendTick() {
     if (!pong_sleep_deep_allowed(status.alarm, status.dogRests, canRing) || (status.alarm && !setRing(status.alarm))) {
         count(status.refused);
