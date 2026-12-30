@@ -377,6 +377,8 @@ def test_light():
         check(given() == '100000000' and 'bright=screen-off' in status() and d.streams.get('ambient_light'), 'nothing while the screen wakes')
         d.put('kern.pong_panel_state', '2'); check(d.until(lambda: given() == '5000'), 'the latest one when it is lit')
         d.put('kern.pong_sensors_mode', '36'); check(d.until(lambda: d.streams.get('accel')), 'rotation too')
+        d.put('kern.pong_rotation_lock', '1'); check(d.until(lambda: not d.streams.get('accel')), 'the rotation lock')
+        d.put('kern.pong_rotation_lock', '0'); check(d.until(lambda: d.streams.get('accel')), 'rotation again')
         for name, off, on in (('kern.pong_panel_state', '3', '2'), ('kern.pong_panel_dark', '1', '0')):
             d.put(name, off); check(d.until(lambda: not d.streams, 1), 'all sensors rest with a dark screen: '+name); d.run(1.2)
             check(not d.streams and given() != '123500' and 'mode=36' in status(), 'and stay so')
