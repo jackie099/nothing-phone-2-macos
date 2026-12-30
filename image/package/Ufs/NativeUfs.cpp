@@ -263,6 +263,7 @@ namespace {
 #include "PongWriteIO.inc"
 #include "PerfIO.inc"
 #include "PongQuery.inc"
+#include "PongRest.inc"
 
 // Table pages of header-only policies are cached (VerifiedTableCache.h) unless native-vroot-cache=0, which keeps every
 // window's whole table wired. native-vroot-cache=N sizes the cache shared by all windows in MiB (default 8, 2048 table pages,

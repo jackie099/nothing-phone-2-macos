@@ -34,25 +34,30 @@ template<class Read> static void sampleClocks(Read gcc) {
     survey.hz[i] = rcgHz(cmd | gcc(reg[i]),survey.cfg[i],gcc(branch[i]));
   }
 }
-// Local DME_GET only. UIC completion is W1C. Never clear an error or
-// start another command on an uncertain completion.
+// One command to the host's own side of the link: 1 reads an attribute, 2 sets it. 0 is a clean success, 1 to 255 the link's refusal, -1 an
+// uncertain end. UIC completion is W1C. Never clear an error or start another command on an uncertain completion.
+static int localDme(unsigned command, unsigned mib, uint32_t &value) {
+  if (read32(gHost.hc,0x58) || read32(gHost.hc,0x78) ||
+      !hostWaitRegister(0x30,8,8) || (read32(gHost.hc,0x20)&kUfsFatalStatus)) return -1;
+  hostWrite(0x20,0x400);
+  if (read32(gHost.hc,0x20)&(0x400|kUfsFatalStatus)) return -1;
+  hostWrite(0x94,uint32_t(mib)<<16);
+  hostWrite(0x98,0);
+  hostWrite(0x9c,command==2 ? value : 0);
+  hostWrite(0x90,command);
+  if (!hostWaitRegister(0x20,0x400|kUfsFatalStatus,0x400)) return -1;
+  const unsigned rc=read32(gHost.hc,0x98)&255;
+  value=read32(gHost.hc,0x9c);
+  hostWrite(0x20,0x400);
+  return int(rc);
+}
 static bool sampleLink() {
   const uint16_t mib[] = {0x1561,0x1581,0x1560,0x1580,0x1568,0x1583,0x156a,0x1571};
   for (unsigned i=0; i<8; ++i) {
-    if (read32(gHost.hc,0x58) || read32(gHost.hc,0x78) ||
-        !hostWaitRegister(0x30,8,8) || (read32(gHost.hc,0x20)&kUfsFatalStatus)) return false;
-    hostWrite(0x20,0x400);
-    if (read32(gHost.hc,0x20)&(0x400|kUfsFatalStatus)) return false;
-    hostWrite(0x94,uint32_t(mib[i])<<16);
-    hostWrite(0x98,0);
-    hostWrite(0x9c,0);
-    hostWrite(0x90,1);
-    if (!hostWaitRegister(0x20,0x400|kUfsFatalStatus,0x400)) return false;
-    const unsigned rc=read32(gHost.hc,0x98)&255;
-    survey.mib[i]=read32(gHost.hc,0x9c);
-    hostWrite(0x20,0x400);
+    const int rc=localDme(1,mib[i],survey.mib[i]);
+    if (rc<0) return false;
     if (!rc) survey.valid|=1U<<i;
-    else survey.error=(unsigned(mib[i])<<8)|rc;
+    else survey.error=(unsigned(mib[i])<<8)|unsigned(rc);
   }
   return !(read32(gHost.hc,0x20)&kUfsFatalStatus);
 }

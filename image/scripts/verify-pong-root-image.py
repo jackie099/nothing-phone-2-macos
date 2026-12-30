@@ -1021,9 +1021,9 @@ check(all([arg for arg in line if arg.startswith('pong-inject')]==[] for line in
       'devscreen: exact boot gate, root-only HID writes, touchfix and DPU readback')
 slpi = touch.parent/'Slpi'
 check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
-          ('Slpi.cpp','82cd52ff20891e16646b72f1a2c4d03e20c4908b6aab74dd7c4b47a8ff9625bd'),
-          ('SlpiControl.c','c6ddc1dff5de1b38b5bc26693ca99449b74b4aa7a507eda9f12501860bbffd95'),
-          ('SlpiLink.h','1bbad72767527ce347a46dc83833b58e3a4fc312916363c57d8dff77748c2d01'),
+          ('Slpi.cpp','cdf17e7ebd2579708d9b92f4750f5a1f0450c30083b4832e2c4499a36607cfcd'),
+          ('SlpiControl.c','7f6c765b85dcc6aeb89eb247eb7760fa2800a1dda72e715c31f345c896dccc38'),
+          ('SlpiLink.h','f7b676c9f023b19d33c3b7a4cf59137fd09957238419ee4f5919420a11091b37'),
           ('SlpiPin.h','40e9dc0b9576ff8aab57b03349fa98ee552008f10eb38314af008bc273c88594'),
           ('SlpiRing.h','9895e4f3f6f1814e754b2aa3c8c8ce2b214bcbff1629dc39e9fe08581e847fdf'),
           ('SlpiRoute.h','c37a040d90d85881c41a46f833c601b028a9ddc557d601ad91fe15970c7a0588'),

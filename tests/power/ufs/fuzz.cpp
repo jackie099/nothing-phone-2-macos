@@ -3,6 +3,7 @@
 //   fuzz gate            every edge of the partition gate
 //   fuzz query           every form of a query request, and each fault at each place of a reading or a switch, in short
 //   fuzz query I N       part I of N of the same faults with every state of the flags and more kinds of chip (ALL=1 ./run.sh)
+//   fuzz rest            the switch that lets the link sleep, and each way its preparation can fail
 //   fuzz run N SEED      N random requests with random faults, everything compared with a reference disk
 //   fuzz turn            who gets the flash next (PongTurn.h) and which commands (PongSlots.h)
 //   fuzz threads SECS    several clients at once (build with -fsanitize=thread)
@@ -379,6 +380,9 @@ static void finish(size_t k) {
 }
 static bool noInterrupt; static std::atomic<uint64_t> interruptsSeen, missed;
 static void (*handler)(void *);
+// ---- the host's own side of the link: one attribute, and the timer after which the link sleeps
+enum LinkFault { LinkGood,LinkRefusesRead,LinkRefusesSet,LinkSilent,LinkSilentSet,LinkForgets,LinkZero,LinkHuge,LinkBreaks,LinkFaults };
+static LinkFault linkFault; static uint32_t restTimer, uic[4], wakeTime, uicSent, restWrites; static bool timerDead;
 static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*f)(void *),void *,uint32_t *,uint64_t *) {
   REQUIRE(line==297 && !edge);
   if (noInterrupt) return kIOReturnError;
@@ -414,6 +418,10 @@ static uint32_t read32(uintptr_t base,unsigned reg) {
   case 0x54: return listHigh;
   case 0x60: return 1;
   case 0x78: return 0;
+  case 0x18: return restTimer;
+  case 0x98: return uic[2];
+  case 0x9c: return uic[3];
+  case 0x2700: case 0x270c: return 7;
   }
   REQUIRE(!"known register");
   return 0;
@@ -510,13 +518,30 @@ static void ring(uint32_t bits) {
 static void hostWrite(unsigned reg,uint32_t v) {
   REQUIRE(allowedHere());
   std::lock_guard<std::recursive_mutex> l(wire);
-  if (reg==0x20) { REQUIRE(v==1); status&=~v; return; }
+  if (reg==0x20) { REQUIRE(v==1 || (v==0x400 && gHost.slots.solo.holder==current_thread())); status&=~v; return; }
+  if (reg==0x18) {
+    REQUIRE(gHost.slots.solo.holder==current_thread() && !doorbell && pending.empty() && fast>0 && (!v || (v>>10==3 && v&1023 && (v&1023)<=1000)));
+    ++restWrites; if (!timerDead) restTimer=v;
+    return;
+  }
+  if (reg==0x94 || reg==0x98 || reg==0x9c) { uic[(reg-0x90)/4]=v; return; }
+  if (reg==0x90) {
+    REQUIRE(gHost.slots.solo.holder==current_thread() && !doorbell && pending.empty() && fast>0 && !restTimer && !(status&0x400) && !uic[2]);
+    REQUIRE(uic[1]==0x15a70000U && (v==1 ? !uic[3] : v==2 && uic[3]==wakeTime+1)); // the one attribute, one step up
+    ++uicSent;
+    if (linkFault==LinkBreaks) { status|=4; return; }
+    if (linkFault==LinkSilent || (linkFault==LinkSilentSet && v==2)) return;
+    status|=0x400;
+    if ((linkFault==LinkRefusesRead && v==1) || (linkFault==LinkRefusesSet && v==2)) { uic[2]=1+pick(255); return; }
+    if (v==1) uic[3]=wakeTime; else if (linkFault!=LinkForgets) wakeTime=uic[3];
+    return;
+  }
   if (reg==0x24) { REQUIRE(v==1 && handler && gHost.slots.solo.holder==current_thread()); enabled=v; return; }
   REQUIRE(reg==0x58);
   ring(v);
 }
 static IOReturn recordTransport(IOReturn r,uint32_t) { return r; }
-static bool hostWaitRegister(unsigned,uint32_t,uint32_t) { return true; }
+static bool hostWaitRegister(unsigned reg,uint32_t mask,uint32_t value) { return reg!=0x20 || (read32(1,reg)&mask)==value; }
 
 struct IOMemoryDescriptor {
   std::vector<uint8_t> bytes; int direction=kIODirectionOut; int64_t limit=-1;
@@ -546,6 +571,7 @@ namespace {
 #include "PongWriteIO.inc"
 #include "PerfIO.inc"
 #include "PongQuery.inc"
+#include "PongRest.inc"
 #include "PongDisk.h"
 
 static PongDisk disk;
@@ -1181,6 +1207,40 @@ static void testInterrupts() {
          (unsigned long long)interruptsSeen,(unsigned long long)missed,(unsigned long long)waitTime.late);
 }
 
+static void testRest() {
+  auto fresh=[&](LinkFault f,uint32_t time,uint32_t timer) {
+    medium.reset(); model.reset(); boot();
+    linkFault=f; wakeTime=time; restTimer=timer; uicSent=restWrites=0; timerDead=false; restMs=-1; wakeTuned=wakeTried=false;
+  };
+  auto works=[] { for (unsigned k=0;k<60;++k) diskWorks(); };
+  fresh(LinkGood,3,0);
+  gRootDiagnostic.cap&=~kAutoHibern8;
+  REQUIRE(pong_ufs_rest_set(5)==ENOTSUP && !uicSent && !restWrites);
+  gRootDiagnostic.cap|=kAutoHibern8;
+  REQUIRE(pong_ufs_rest_set(-1)==EINVAL && pong_ufs_rest_set(1001)==EINVAL && pong_ufs_rest()==-1 && !restWrites);
+  REQUIRE(!pong_ufs_rest_set(5) && restTimer==0xc05 && wakeTime==4 && uicSent==3 && pong_ufs_rest()==5);
+  works();
+  REQUIRE(!pong_ufs_rest_set(150) && restTimer==0xc96 && !pong_ufs_rest_set(1000) && restTimer==0xfe8 && wakeTime==4 && uicSent==3); // never twice
+  works();
+  REQUIRE(!pong_ufs_rest_set(0) && !restTimer && !pong_ufs_rest() && !pong_ufs_rest_set(5) && uicSent==3);
+  char text[256]; REQUIRE(pong_ufs_rest_format(text,sizeof text)>0 && !strcmp(text,"after_ms=5 word=c05 slept=7 woke=7 tuned=1 is=0 fault=0"));
+  fresh(LinkGood,3,0); REQUIRE(!pong_ufs_rest_set(0) && !uicSent && wakeTime==3); // off needs no preparation
+  fresh(LinkGood,3,0xc96); REQUIRE(pong_ufs_rest_set(5)==EIO && !uicSent && restTimer==0xc96); works(); // the link may be asleep: no command to it
+  for (unsigned f=LinkRefusesRead;f<LinkFaults;++f) {
+    fresh(LinkFault(f),f==LinkZero ? 0 : f==LinkHuge ? 100 : 3,0);
+    REQUIRE(pong_ufs_rest_set(5)==EIO && !restTimer && !restWrites && pong_ufs_rest()==-1);
+    const uint32_t sent=uicSent;
+    REQUIRE(sent<=3 && pong_ufs_rest_set(5)==EIO && uicSent==sent && !restWrites); // and never tried again
+    if (f!=LinkBreaks) works(); // the disk goes on
+  }
+  fresh(LinkGood,3,0); timerDead=true;
+  REQUIRE(pong_ufs_rest_set(5)==EIO && pong_ufs_rest()==-1); works();
+  fresh(LinkGood,3,0); gHost.poisoned=true;
+  REQUIRE(pong_ufs_rest_set(5)==EIO && !uicSent && !restWrites);
+  fresh(LinkGood,3,0);
+  printf("PASS rest: the switch, and %u ways its preparation fails\n",unsigned(LinkFaults)-1);
+}
+
 static void testThreads(unsigned seconds,bool switching) {
   medium.reset(); model.reset(); boot(); goodChip();
   REQUIRE(!pong_ufs_write_select(8));
@@ -1339,6 +1399,7 @@ int main(int argc,char **argv) {
   const std::string what=argc>1 ? argv[1] : "";
   if (what=="turn") { testTurn(); testSlots(); return 0; }
   if (what=="gate") { testGate(); medium.reset(); model.reset(); testDescriptors(); testBounds(); testStray(); testCompare(); testInterrupts(); }
+  else if (what=="rest") testRest();
   else if (what=="query" && argc==2) testQuery();
   else if (what=="query" && argc==4) { rng.seed(atoi(argv[2])); medium.reset(); model.reset(); testQueryFaults(unsigned(atoi(argv[2])),unsigned(atoi(argv[3]))); }
   else if (what=="run" && argc==4) testRandom(strtoull(argv[2],nullptr,10),strtoull(argv[3],nullptr,10));

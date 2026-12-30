@@ -353,6 +353,15 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_slpi,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,control,"I","Pong SLPI 1 arm upload 2 verify and survey 3 start 0 stop polling");
 SYSCTL_PROC(_kern,OID_AUTO,pong_slpi_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
     NULL,0,status,"A","Pong SLPI link status");
+static int sleeps SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    char text[640];
+    int rc=slpi_sleep_stats(text,sizeof text);
+    return rc ? rc : SYSCTL_OUT(req,text,strlen(text)+1);
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_dsp_sleep,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
+    NULL,0,sleeps,"A","Pong how long the audio, sensor and compute DSP have slept");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,mode_control,"I","Pong sensors 1 list 2 accel 4 rotate 8 light 16 proximity 32 brightness");
 SYSCTL_PROC(_kern,OID_AUTO,pong_lux,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
