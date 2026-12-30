@@ -150,6 +150,9 @@ extern "C" int armcpu_sleep_register(const armcpu_sleep_board *b) {if (!sleepPos
 static int (*before)(void); static void (*after)(void);
 extern "C" int armcpu_sleep_register_deep(int (*s)(void), void (*r)(void)) {if (!sleepPossible) return 46; before = s; after = r; return 0;}
 static uint32_t deepState;
+static unsigned votesWritten, votesDropped;
+extern "C" int pong_sleep_votes_write(void) {++votesWritten; return 7;}
+extern "C" void pong_sleep_votes_drop(void) {++votesDropped;}
 extern "C" int armcpu_sleep_psci_control(int set, uint32_t state) {if (set) deepState = state; return set ? 0 : int(deepState);}
 extern "C" int armcpu_psci_osi_control(int, int) {return 0;}
 volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2]; volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
@@ -222,6 +225,17 @@ static void deep() {
     hound.deaf = true; sleep(5000); CHECK(before() && hound.runs && now().refused == refused + 1); after(); wake(); hound.deaf = false;
     chip.refuse = true; sleep(20); CHECK(before() && hound.runs && now().refused == refused + 2); wake(); chip.refuse = false;
     CHECK(!pong_sleep_ring(0) && pong_sleep_dog(1, 1) == 1 && !chip.line());
+    // The votes go only with the state in which the controller applies them, and always come back.
+    CHECK(!votesWritten);
+    pong_sleep_deep(1, 0x4100c344);
+    const unsigned dropped = votesDropped;
+    sleep(20); CHECK(!before() && votesWritten == 1 && now().votes == 7 && votesDropped == dropped); after(); CHECK(votesDropped == dropped + 1); wake();
+    hound.deaf = true; pong_sleep_dog(1, 0); sleep(20); CHECK(before() && votesWritten == 2 && votesDropped == dropped + 2); after(); wake(); hound.deaf = false;
+    // The processor's own timer came first: for macOS that is the clock too.
+    pong_sleep_dog(1, 1); sleep(20); CHECK(!before()); given->prepare(); after();
+    const unsigned told = power.claimed;
+    wake(); CHECK(power.claimed == told + 1 && power.why == "rtc" && said.back().find("woke by clock after") != std::string::npos);
+    pong_sleep_deep(1, 0);
 }
 
 int main() {

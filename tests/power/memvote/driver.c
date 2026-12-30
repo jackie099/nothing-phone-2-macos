@@ -14,10 +14,12 @@ unsigned pong_touch_state(void) {return touch;}
 uint32_t pong_cpufreq_khz(unsigned d) {return governor[d];}
 static unsigned cool=6;                              // PongHeat.c has its own test in ../cpu
 unsigned pong_heat_cap(unsigned g,const uint32_t *clock,unsigned top) {assert(g==PongHeatMem && top==6 && !clock[0] && clock[4]==2092 && clock[6]==3196);return cool;}
-bool pong_adsp_take_tcs(void) {assert(!lease);return busy_lease?false:(lease=true);}
+static bool alone;                                  // The last core: it may take the lease, not wait for it
+bool pong_adsp_try_tcs(void) {assert(!lease);return busy_lease?false:(lease=true);}
+bool pong_adsp_take_tcs(void) {assert(!alone);return pong_adsp_try_tcs();}
 void pong_adsp_drop_tcs(void) {assert(lease);lease=false;}
 void IODelay(unsigned us) {clock_now+=us*19;}
-void IOSleep(unsigned ms) {clock_now+=ms*19200ull;}
+void IOSleep(unsigned ms) {assert(!alone);clock_now+=ms*19200ull;}
 static double load[CpuCount]; static uint64_t idles[CpuCount];
 uint64_t pong_cpu_idle_mach(int c) {return idles[c];}
 static PongPowerTables tables; static bool tables_up=true;
@@ -89,7 +91,7 @@ int pong_gpu_ld32(uintptr_t a,uint32_t *v) {
 }
 int pong_gpu_st32(uintptr_t a,uint32_t v) {
     const uint32_t at=(uint32_t)a-0x17a20000;
-    assert(a>>32==Rw && at<0x4000 && allowed(at,true) && lease && gpu==5 && touch==208);
+    assert(a>>32==Rw && at<0x4000 && allowed(at,true) && lease && ((gpu==5 && touch==208) || alone));
     stores++;step_op();
     assert(!flight);                                    // Never while a request is on its way
     if(refuse_store && !--refuse_store)return 1;
@@ -105,8 +107,7 @@ int pong_gpu_st32(uintptr_t a,uint32_t v) {
             which(c[1]);
             assert(c[0]==0x108 || c[0]==(c[2]>>30&1?0x10108u:0x10008u));
             assert(c[0]==0x108 || !(c[2]>>31 || (c[2]>>28&1)));
-            if(c[0]==0x108)assert(t[7]==1);
-            else if(which(c[1])==1)assert((c[2]&0x3fff)<=pong_mem_units(&mv.bcm[1],13085937,4) || (c[2]&0x3fff)==(vote[1]&0x3fff));
+            if(c[0]!=0x108 && which(c[1])==1)assert((c[2]&0x3fff)<=pong_mem_units(&mv.bcm[1],13085937,4) || (c[2]&0x3fff)==(vote[1]&0x3fff));
             if(c[0]&0x100)acks|=1u<<n;
         }
         assert(t[4]==acks);
@@ -434,4 +435,20 @@ static void disk(void) {
     const int bad=2;root=0;assert(call(sysctl_pong_memvote_floor,0,&low)==EPERM);root=1;assert(call(sysctl_pong_memvote_floor,0,&bad)==EINVAL);
     puts("PASS the disk");
 }
-int main(void) {levels();by_load();base();faults();ends();disk();return 0;}
+/* The question what is voted (PongSleepVotes.c), by a thread and by the last core before a deep sleep. */
+static void held(void) {
+    const uint32_t left[3]={0x20000005,0x20000123,0x20000008},ask3[7]={0x5000c,0x50010,0x50014,0x50010,0x50014,0x5000c,0x50014}; uint32_t now[7];
+    boot(left);alone=true;
+    assert(pong_memvote_held(ask3,now,7,true)==EBUSY && !stores);    // the block is not mapped here: the first question is a thread's
+    alone=false;assert(!pong_memvote_held(ask3,now,7,false) && sent==3);same();
+    memset(now,0,sizeof now);alone=true;touch=0;gpu=0;               // those drivers may be asleep already
+    assert(!pong_memvote_held(ask3,now,7,true) && !lease && !mv.alone && sent==6);same();
+    for(unsigned i=0;i<7;i++)assert(now[i]==left[which(ask3[i])]);
+    assert(vote[0]==left[0] && vote[1]==left[1] && vote[2]==left[2]);
+    busy_lease=true;stores=0;assert(pong_memvote_held(ask3,now,7,true)==EBUSY && !stores);busy_lease=false;
+    mood=Silent;assert(pong_memvote_held(ask3,now,7,true)==EIO && mv.lost && !lease);
+    stores=0;assert(pong_memvote_held(ask3,now,7,true)==EBUSY && !stores);
+    alone=false;gpu=5;touch=208;
+    puts("PASS what is voted");
+}
+int main(void) {levels();by_load();base();faults();ends();disk();held();return 0;}

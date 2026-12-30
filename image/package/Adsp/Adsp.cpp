@@ -40,9 +40,10 @@ static bool denied;
 static unsigned tcsHeld;
 // GPU and touch have completed their votes at states 5 and 208. Everyone
 // else who votes through DRV2 (Wi-Fi, sensors, camera) takes this bounded lease.
+extern "C" bool pong_adsp_try_tcs(void) {return !__atomic_exchange_n(&tcsHeld,1,__ATOMIC_ACQUIRE);}
 extern "C" bool pong_adsp_take_tcs(void) {
     for (unsigned i=0;i<250;i++) {
-        if (!__atomic_exchange_n(&tcsHeld,1,__ATOMIC_ACQUIRE)) return true;
+        if (pong_adsp_try_tcs()) return true;
         IOSleep(1);
     }
     return false;

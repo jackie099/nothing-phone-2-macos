@@ -45,6 +45,8 @@ int armcpu_sleep_psci_control(int set, uint32_t state);
 int armcpu_psci_osi_control(int set, int value);
 extern volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2];
 extern volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
+int pong_sleep_votes_write(void);
+void pong_sleep_votes_drop(void);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
@@ -274,15 +276,19 @@ int suspendTick() {
         count(status.refused);
         return -1;
     }
+    if (armcpu_sleep_psci_control(0, 0) == 0x4100c344) status.votes = pong_sleep_votes_write();   // nobody else applies them
     feed();
     if (!status.dogRests) return 0;
     uint64_t runs = 1;
     dog(DogControl, DogOff);
     dogStopped = !dog(DogStatus, 0, 0, &runs) && !(runs & 1);
-    if (!dogStopped) count(status.refused);
-    return dogStopped ? 0 : -1;
+    if (dogStopped) return 0;
+    count(status.refused);
+    pong_sleep_votes_drop();
+    return -1;
 }
 void resumeTick() {
+    pong_sleep_votes_drop();
     if (dogStopped) {
         dogStopped = false;
         status.dogBack = dog(DogTime, 30000, 32000);   // as at the start, pong-ramlog.patch
@@ -345,7 +351,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
     if (will) {
         // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
         if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
-        else if (source == PongWakeClock || reason == PongArmWakeTimer) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
+        else if (pong_sleep_by_clock(reason, source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
         // macOS plans these anew before each sleep.
         alarms[PongAlarmRelative] = alarms[PongAlarmMaintenance] = alarms[PongAlarmService] = 0;
         return kIOReturnSuccess;

@@ -64,7 +64,7 @@ int main(void);
 uint64_t pong_gpu_touch_at; uint32_t pong_edge_frames;
 bool pong_panel_dark(void) {return false;} unsigned pong_gpu_state(void) {return 5;} unsigned pong_touch_state(void) {return 208;}
 uint32_t pong_cpufreq_khz(unsigned d) {(void)d;return 0;} unsigned pong_heat_cap(unsigned g,const uint32_t *c,unsigned top) {(void)g;(void)c;return top;}
-bool pong_adsp_take_tcs(void) {return true;} void pong_adsp_drop_tcs(void) {} void IODelay(unsigned us) {(void)us;} void IOSleep(unsigned ms) {(void)ms;}
+bool pong_adsp_take_tcs(void) {return true;} bool pong_adsp_try_tcs(void) {return true;} void pong_adsp_drop_tcs(void) {} void IODelay(unsigned us) {(void)us;} void IOSleep(unsigned ms) {(void)ms;}
 uint64_t pong_cpu_idle_mach(int c) {(void)c;return mach_absolute_time();}
 const PongPowerTables *pong_gpu_power_table(void) {return NULL;}
 vm_offset_t ml_io_map(vm_offset_t p,vm_size_t n) {(void)n;return p;} vm_offset_t ml_io_map_with_prot(vm_offset_t p,vm_size_t n,vm_prot_t q) {(void)n;(void)q;return p;}

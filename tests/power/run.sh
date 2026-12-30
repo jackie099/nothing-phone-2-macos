@@ -57,7 +57,8 @@ sdk() {
       -Wno-unused-parameter -Wno-deprecated-declarations -Wno-inconsistent-missing-override -Wno-macro-redefined -I "$k" "$f" 2>&1
   done | grep -E "KeyStore.*(error|warning)" && return 1 || echo "no complaint"
 }
-wake() { check "system sleep, wake sources" waking; check "shutdown and restart" ending
+wake() { check "system sleep, wake sources" waking; check "votes of a deep sleep" host address,undefined sleep/votes.c -I "$image/package/Sleep"
+  check "shutdown and restart" ending
   check "an empty battery" bash "$here/phone/battery-empty.sh" "$here/../../phone/pong-battery-empty.sh"; }
 ending() {
   mkdir "$work/end"

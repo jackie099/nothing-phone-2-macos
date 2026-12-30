@@ -44,8 +44,8 @@ static int sleep_status SYSCTL_HANDLER_ARGS
         "not off %u; key: channel %u pdc %x interrupts %u of others %u looks %u blind %u\n",s.state,s.sleeps,s.wakes,pong_sleep_woke_by(s.reason,s.source),s.ms,s.alarm,s.phase,s.entries,
         s.spurious,s.intid,s.masked,s.ticks,s.unarmed,s.failures,s.channel,s.pdc,s.interrupts,s.foreign,s.looks,s.blind);
     n+=scnprintf(text+n,sizeof text-(size_t)n,"deep: state %x tries %u powered down %u came straight back %u errors %u last answer %x ordinary instead %u+%u source %u gic %x restored %u; "
-        "psci %x suspend %x set mode %x; mode %d answer %d calls %d; clock chip %d rings %u; watchdog %s, started again %d\n",s.deep[0],s.deep[1],s.deep[2],s.deep[3],s.deep[4],s.deep[5],
-        s.deep[6],s.refused,s.deep[7],s.gic[0],s.gic[1],s.psci[0],s.psci[1],s.psci[2],s.osi[0],s.osi[1],s.osi[2],s.canRing,s.rings,s.dogRests?"rests":"runs",s.dogBack);
+        "psci %x suspend %x set mode %x; mode %d answer %d calls %d; clock chip %d rings %u; watchdog %s, started again %d; votes %d\n",s.deep[0],s.deep[1],s.deep[2],s.deep[3],s.deep[4],s.deep[5],
+        s.deep[6],s.refused,s.deep[7],s.gic[0],s.gic[1],s.psci[0],s.psci[1],s.psci[2],s.osi[0],s.osi[1],s.osi[2],s.canRing,s.rings,s.dogRests?"rests":"runs",s.dogBack,s.votes);
     return SYSCTL_OUT(req,text,(size_t)n+1);
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_MASKED,NULL,0,sleep_status,"A","System sleep: what happened so far (read only)");

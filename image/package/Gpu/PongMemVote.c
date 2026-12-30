@@ -36,6 +36,7 @@ extern void IOSleep(unsigned milliseconds);
 extern int pong_gpu_ld32(uintptr_t,uint32_t *);         // Nonzero: the bus refused it, and the kernel goes on
 extern int pong_gpu_st32(uintptr_t,uint32_t);
 extern bool pong_adsp_take_tcs(void);                   // Adsp.cpp: the one lease for the voting slots
+extern bool pong_adsp_try_tcs(void);
 extern void pong_adsp_drop_tcs(void);
 extern unsigned pong_gpu_state(void),pong_touch_state(void);
 extern const PongPowerTables *pong_gpu_power_table(void);
@@ -63,6 +64,7 @@ static struct {
     bool ready,sent,asked,lost,refused;                 // cmd-db known; a vote went out; base is the hardware's answer; the slot
                                                         // below is not back; the bus refused a load or store since the last reset
     bool unsure;                                        // A request left and nobody knows whether it arrived: word is a guess
+    bool alone;                                         // The last core of a deep sleep asks: it must not block
     struct { unsigned slot; bool fired; uint32_t irq,wait,answers,saved[PongMemBcms][3]; } tcs; // The last request, what to put back
     uint64_t latched,seen,again;                        // Requests proven by the interrupt bit, by the words, sent a second time
     int mode;
@@ -125,6 +127,7 @@ static bool rsc_wait(bool seen) {
             }
         }
         if(n<250)IODelay(2);
+        else if(mv.alone)IODelay(1000);
         else IOSleep(1);
     }
     return false;
@@ -148,7 +151,8 @@ static bool rsc_restore(void) {
 }
 static const char not_taken[]="trigger not taken";
 
-/* One request in one slot, up to three commands: every staged word read back, the slot left as found. Returns why not. */
+/* One request in one slot, up to three commands: every staged word read back, the slot left as found. Returns why not.
+ * With answer: no votes, but the question what we have voted there. */
 static const char *rsc_run(const uint32_t address[],const uint32_t data[],unsigned count,uint32_t *answer) {
     mv.refused=mv.tcs.fired=false;
     const uint32_t pending=rsc_load(PongRscPending);
@@ -204,7 +208,7 @@ static const char *rsc_run(const uint32_t address[],const uint32_t data[],unsign
             mv.lost=true;                               // It may still arrive: nobody touches this slot before it rests
             return "no answer, slot kept, 0 tries to get it back";
         }
-        if(over && answer)*answer=rsc_load(pong_tcs_command(slot,0,PongTcsAnswer));
+        for(unsigned n=0;over && answer && n<count;n++)answer[n]=rsc_load(pong_tcs_command(slot,n,PongTcsAnswer));
     }
     // Put the slot back, also when nothing left
     const bool failed=mv.refused;
@@ -315,6 +319,24 @@ static const char *memvote_look(void) {
     if(!why)memvote_words();
     mv.ready=!why;
     return why;
+}
+/* What this processor asks of the power controller now, for any of its resources (PongSleepVotes.c). alone: by the last core before a deep sleep,
+ * with interrupts masked. A thread that has lost its core in the middle of a request holds the lease, and then there is no answer. 0 done. */
+int pong_memvote_held(const uint32_t *address,uint32_t *value,unsigned count,bool alone);
+int pong_memvote_held(const uint32_t *address,uint32_t *value,unsigned count,bool alone) {
+    const char *why=NULL;
+    if(alone && (mv.lost || !mv.ready || !mv.write || !pong_adsp_try_tcs()))return EBUSY;
+    if(!alone) {lck_mtx_lock(&memvote_lock);why=memvote_look();}
+    mv.alone=alone;
+    for(unsigned i=0;i<count && !why;i+=PongMemBcms) {
+        const unsigned n=count-i<PongMemBcms?count-i:PongMemBcms;
+        for(unsigned tries=0;!tries || (tries<3 && why==not_taken);tries++)
+            why=alone?rsc_run(address+i,NULL,n,value+i):rsc_leased(address+i,NULL,n,value+i);
+    }
+    mv.alone=false;
+    if(alone)pong_adsp_drop_tcs();
+    else lck_mtx_unlock(&memvote_lock);
+    return why?EIO:0;
 }
 /* The sum of all requests, if it is not in force already. Trouble turns the service off. With the high floor never less than the
  * firmware did. This UFS link loses frames in burst reads when DRAM is slow (Linux patch 0154), and one error stops Data until

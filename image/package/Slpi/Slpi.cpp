@@ -430,14 +430,14 @@ extern "C" int slpi_summary(char *out,unsigned size) {
 }
 // How often and how long each processor has slept, kept by the power controller in shared memory (Linux: qcom_stats.c). Reads only.
 extern "C" int slpi_sleep_stats(char *out,unsigned size) {
-    static const struct {const char *name;uint16_t host,item;} who[]={{"adsp",2,606},{"adsp-island",2,613},{"slpi",3,608},{"slpi-island",3,613},{"cdsp",5,607},{"modem",1,605}};
+    static const struct {const char *name;uint16_t host,item;} who[]={{"adsp",2,606},{"adsp-island",2,613},{"slpi",3,608},{"slpi-island",3,613},{"cdsp",5,607},{"modem",1,605},{"processor",QCOM_SMEM_HOST_GLOBAL,631}};
     if (!smem.base) return ENXIO;
     uint64_t now=mach_absolute_time();
     unsigned at=(unsigned)snprintf(out,size,"now=%llums",now/19200);
     for (auto &w:who) {
         QcomSmemPartition p;
         unsigned off=0,n=0,v[8];
-        if (at>=size || qcom_smem_partition(&smem,QCOM_SMEM_HOST_APPS,w.host,&p) || qcom_smem_find(&smem,&p,w.item,&off,&n) ||
+        if (at>=size || qcom_smem_partition(&smem,w.host==QCOM_SMEM_HOST_GLOBAL?w.host:QCOM_SMEM_HOST_APPS,w.host,&p) || qcom_smem_find(&smem,&p,w.item,&off,&n) ||
             n<sizeof v || (off&3) || off>=smemBytes || n>smemBytes-off) continue;
         for (unsigned i=0;i<8;i++) v[i]=slpiRead((volatile uint32_t *)(smem.base+off)+i);
         uint64_t in=v[2]|(uint64_t)v[3]<<32,back=v[4]|(uint64_t)v[5]<<32,sum=v[6]|(uint64_t)v[7]<<32;

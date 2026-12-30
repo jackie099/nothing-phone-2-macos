@@ -25,6 +25,7 @@ struct pong_sleep_status {
     uint64_t ms;
     bool canRing, dogRests;   // the power chip's clock; the watchdog in a deep sleep
     uint32_t rings, refused;   // awake; deep sleeps that became ordinary ones
+    int votes;                 // given up in the last deep sleep, negative: why not (PongSleepVotes.c)
     int dogBack;               // the hypervisor's answer when the watchdog was started again
     uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
     int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE
@@ -44,11 +45,16 @@ static inline int pong_sleep_deep_state(uint32_t state)   // the power states of
 // A short press may be over before anybody looks: the arbiter keeps it latched.
 static inline int pong_sleep_key_wakes(uint8_t level, uint32_t latched) {return ((level | latched) & PONG_SLEEP_KEY_BIT) != 0;}
 
+// Powerdown: a deep sleep ended and nothing of ours waits, so it was the processor's own timer.
+static inline int pong_sleep_by_clock(uint32_t reason, int source)
+{
+    return source == PongWakeClock || (!source && (reason == PongArmWakeTimer || reason == PongArmWakePowerdown));
+}
 static inline const char *pong_sleep_woke_by(uint32_t reason, int source)
 {
     if (source) return source == PongWakeKey ? "power key" : source == PongWakeClock ? "clock chip" : "power key, seen";
-    if (reason == PongArmWakeTimer) return "clock";
-    return reason == PongArmWakeStorm ? "storm" : reason == PongArmWakePowerdown ? "powerdown" : "nothing";
+    if (reason == PongArmWakeTimer || reason == PongArmWakePowerdown) return "clock";
+    return reason == PongArmWakeStorm ? "storm" : "nothing";
 }
 
 // The line serves every PMIC block of ours. Is it one that keeps firing with nothing of ours behind it?
