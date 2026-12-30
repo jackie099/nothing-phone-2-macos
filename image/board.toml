@@ -282,6 +282,24 @@ text_fixups = [
   # the next cursor update is "never" (infinity). Only the driver of a hardware cursor ever writes that field. Without one it keeps
   # the constructor's 0, and the two timers run 120 times a second forever. 0 counts as "never" too: fmov x8,d8; tst x8,#mantissa.
   "dyld_shared_cache_arm64e.03,5d978c8,0001679e0021601ec0000054fd7b43a9,0801669e1fcd40f2c0000054fd7b43a9",
+  # A second display that mirrors the phone's (AirPlay, "optimise for the built-in display"), and AirPlay of one window. From OPPO-Pad-Mini-macOS-Release #447.
+  # QuartzCore .03, VirtualDisplay::clone_update: Apple's scaler, which this chip lacks, ended the window server and the session with it. Now
+  # IOMFBDisplay::copy_surface(), i.e. the GPU, then MetalContext::finish(), within an autorelease pool.
+  "dyld_shared_cache_arm64e.03,5b20454,20020054e10300aaf00240f9f10317aa,60030054fa0300aa31a28794f90300aa",
+  "dyld_shared_cache_arm64e.03,5b20464,71e8e1f2301ac1da088e4bf800102e1e,e00316aae10317aae2031aaa03008152",
+  "dyld_shared_cache_arm64e.03,5b20474,e00317aa0200905203008052040080d2,04008052050080d2060080d2070080d2",
+  "dyld_shared_cache_arm64e.03,5b20484,050080d2060080d23054f9f210093fd7,00102e1e26090b9480000036c0ae40f9",
+  "dyld_shared_cache_arm64e.03,5b20494,6001003768bb2ed0082541f91f0500b1,000040f919ba0594e00319aa1ca28794",
+  "dyld_shared_cache_arm64e.03,5b204a4,41040054,07000014",
+  # QuartzCore .03, MetalContext::get_surface: a picture that is read first may be drawn to later (texture usage 0x11 -> 0x15).
+  "dyld_shared_cache_arm64e.03,5ca8a34,22028052,a2028052",
+  # SkyLight .01, CompositorMetal::CopyIOSurfaceToIOSurface: the way without the scaler never let go of its two textures, 64 MB a frame. The branch with the
+  # scaler, never taken here, releases them.
+  "dyld_shared_cache_arm64e.01,24e9040,9cb5f997e003003457b6f997a00300b4,20000014e00315aaa2165e95e00314aa",
+  "dyld_shared_cache_arm64e.01,24e9050,55b6f997f60300aae00315aa415c5e95,a0165e957a000014e00315aa9d165e95",
+  "dyld_shared_cache_arm64e.01,24e9060,0800639ee00315aa7a465e950000639e,e00314aa9b165e95600a40f98e000014",
+  "dyld_shared_cache_arm64e.01,24e917c,550900b4340900b4,f5f6ffb4d4f6ffb4",
+  "dyld_shared_cache_arm64e.01,24e91e4,16000014,98ffff17",
   # From UniXNU-sheng, for apps outside the read-only system. 090aa71: AppPredictionClient, +[ATXAppDisplayIdentifiers supportsAppWithRecord:],
   # resolves the links in an app's path instead of only tidying it: Safari and /Applications are in the Apps view.
   # appstoreagent, MacLaunchServicesCatalog: looks for installed App Store apps on /System/Volumes/Data.
