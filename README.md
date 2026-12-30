@@ -1,30 +1,88 @@
-# macOS on the Nothing Phone (2): the source
+# macOS on the Nothing Phone (2)
 
-Everything the phone's macOS image and graphics driver are built from, in one place and under version control. This repository is local and is never pushed:
-`image/` contains code that is private to our port. Notes and experiments stay in `../notes`; nothing from there is built into an image any more.
+The sources of our port of macOS 27.3 to the Nothing Phone (2) (codename `pong`, Snapdragon 8+ Gen 1, SM8475). It is a board for
+[UniXNU](https://github.com/UniXNU/UniXNU): Apple's open XNU kernel, built for other chips, with drivers for the hardware in between. macOS itself
+comes unchanged from Apple's restore image and is not here.
+
+The phone starts to the normal macOS desktop on its own screen, with touch, a graphics driver for Metal, Wi-Fi, sound, cameras and system sleep.
+
+> [!CAUTION]
+> This is an experiment, without any warranty. It writes to the phone's storage and controls its clocks, voltages, charging and radio directly. A mistake
+> can cost all data on the phone, and hardware values are measured on **one** phone. Read "Before you try anything" first.
+
+There is another port for the same phone, [Chengdong-Yu/UniXNU-pong](https://github.com/Chengdong-Yu/UniXNU-pong). It has mobile data and USB devices, which
+ours has not, and several parts here come from it.
+
+## What works
+
+State of 31 December 2026, on one phone with 12 GB of memory.
+
+| Part | State |
+|---|---|
+| Start, 8 cores, all CPU clocks | works; started from a computer into memory (`fastboot boot`), nothing is flashed |
+| Storage (UFS) | works: read-only system, permanent user data on a partition of its own |
+| Screen, 1080x2412 | works: up to about 115 pictures a second, slower while nothing moves, all directions, automatic brightness, True Tone, Night Shift |
+| Graphics (Adreno 730) | works: Metal through [NativeMetal](https://github.com/UniXNU/NativeMetal), windows, Safari, WebGL, games of macOS. A single very long job still holds up the desktop |
+| Touch | works, with gestures; on-screen keyboard from the OPPO project |
+| Wi-Fi | works: 2.4 and 5 GHz, WPA2 (also mixed with WPA), joined from System Settings, about 300 Mbit/s. Not there: WPA3 and networks with a user name (802.1X). Open networks not tried |
+| Bluetooth | works: finding and pairing. Bluetooth sound not tried |
+| Loudspeakers, microphones, vibration motor | work |
+| Cameras: ultrawide, main, front | work for apps, 30 pictures a second, one at a time |
+| Video decoder | works: H.264, HEVC and VP9 up to 4K |
+| Battery | works: level, health, charge limit from System Settings |
+| Sleep | works: the power key turns the screen off and on, a touch does not. Deep sleep of the whole system works with the clock's alarm; waking it with the power key is not tried |
+| Rotation, light sensor, torch, lights on the back | work. Distance sensor, gyroscope and compass are not used |
+| USB | works as a device: console and network to a computer. As a host, for sticks and keyboards: starts, not reliable |
+| AirDrop | not yet: its radio link listens beside the normal Wi-Fi, no transfer so far; off |
+| Fingerprint sensor | takes pictures; not connected to Touch ID |
+| Mobile network, GPS, NFC, video encoder | nothing |
+| Secure Enclave | none. Keys are kept by software and are **not** protected when the phone is lost |
+
+Not tried: shutting down from the menu, a USB stick, printers, Time Machine to a real disk, AirPlay to a real receiver.
+
+## What is where
 
 | Path | What |
 |---|---|
-| `image/` | The whole board as it is on the build host. A path here is the path there; `image/xnu/PATH` replaces a kernel source of Apple's XNU |
-| `image/package/Ufs/` | The storage driver. Only goes into an image through the complete chain of `build.py` |
-| `build.py` | Full image: `./build.py > log/NAME.log` (about 6 minutes, ends with `CHAIN: OK`) |
-| `build/` | Its scripts for the build host, and `base.sha256`: the board that the build host starts from (track base45d) |
-| `build/45d3308/` | How that starting point was made from UniXNU 45d3308, and our changes to UniXNU's own scripts (`docs/upstream-kernel.md`) |
-| `check.py` | Is a clean-up only a clean-up? Compares all compiled files with the last full image |
-| `driver/` | The Metal driver (NativeMetal V2), a repository of its own because it follows the public project. Branch `next` is ours: what the phone runs |
-| `mesa/pong.patch` | Our changes to Mesa 85fda3b, whose shader compiler is in the driver |
-| `build-driver.sh` | Builds `driver/` for the phone (80 s) |
-| `driver.path` | The built driver that goes into the next image |
-| `phone/` | Scripts and plug-ins that are installed on the phone itself |
-| `tests/` | Host tests: `tests/run.sh` (about 8 minutes on a quiet Mac). No phone needed |
-| `docs/` | How the larger parts work: [layers](docs/layers.md) and [scaling](docs/scaling.md) of the desktop, [system sleep](docs/sleep.md), and what comes from UniXNU ([kernel](docs/upstream-kernel.md), [parts](docs/upstream-parts.md)) |
+| `image/` | The board: drivers (`package/`), changes to UniXNU's patches (`patches/`), changed files of Apple's kernel (`xnu/`), the checks of a finished image (`scripts/`) |
+| `phone/` | What is installed in macOS on the phone: camera extension, sound plug-ins, sensors, rotation, menu-bar app, start scripts |
+| `tests/` | Tests that run on a Mac without a phone, most of them for one driver against a model of the hardware. A few need the phone's firmware or Linux' sources and say so |
+| `mesa/pong.patch` | Our changes to Mesa's shader compiler, for the Metal driver |
+| `docs/` | How the larger parts work, and what comes from which project |
+| `build.py`, `build/` | Our way to a finished image, see below |
 
-## Rules
-- Only code that ran on the phone goes to `main`. A tag `works-DATE` marks a state whose image was booted and checked.
-- New work: a git worktree or branch here, not another copy of the tree. For a quick image: `tools/pong-loop desk45d package/X=port/image/package/X --no-boot`.
-- A change that should not change behaviour has to pass `check.py --lines` (`0 not`, nothing marked NOT). Anything else needs the phone before it gets a tag.
-- A whole kernel file in `image/xnu` undoes what a newer UniXNU changes in it. `build/xnu.sha256` has the file that each was made from, and the build refuses
-  another one. For a small change take a part in a patch instead (`pong-root.patch`).
-- A kernel source that is in `image/xnu` is edited only there: the parts of `pong-reset.patch` for these files are not used, and have to stay as they are.
-  The build also refuses any change to `patches/xnu-12377/series`.
-- Switches (`kern.pong_*`) are used by the scripts in `phone/`, which are installed on the phone by hand: do not rename them.
+The Metal driver is a [fork of NativeMetal](https://github.com/jackie099/NativeMetal/tree/pong) in a repository of its own.
+
+## Can I build it?
+
+**Not from this repository alone.** It is here to be read, compared and taken from. `build.py` drives our own build host, and these are missing on purpose
+or because they are not ours to give:
+
+- macOS: from Apple, for you to get. Whether and where you may run it is between you and Apple's licence.
+- Firmware for the graphics chip, Wi-Fi, Bluetooth, sensors, sound, video and the fingerprint sensor: it is on every phone; take it from your own.
+- The register tables of the cameras: `phone/camera/make_tables.py` makes them from your phone's files.
+- Keys for signing the system volume, and the phone's own numbers: `docs/your-own-phone.md` has the places.
+- Our build host's scripts around UniXNU, and the shaders compiled in advance.
+
+Comments sometimes name files in `notes/` or `tools/`. Those are our working notes and helpers, which are not published (yet).
+
+## Before you try anything
+
+- Only for the Nothing Phone (2), model with SM8475. Not for the Phone (1), (2a) or other phones with this chip.
+- The bootloader has to be unlocked, which wipes the phone. Save everything first, also the `persist` partition: it has the calibration of the fingerprint sensor.
+- Start images only with `fastboot boot`. Never flash one, and never to `userdata`, `boot` or `super`.
+- macOS needs a partition of its own. **The kernel writes to fixed block numbers and does not look at partition names.** They are different on every phone.
+  Nothing that touches the storage builds until you have put yours in and said so; do not take out the marker, capacity and signature checks that then protect the rest.
+- Never use UniXNU's own `userdata` command or its flashing hint with this board: `userdata` is where Android keeps your data.
+- The debugging arguments `pong-usb`, `pong-run`, `pong-dbg` and `pong-inject` give anybody with a cable full control of the phone. They are off here.
+- Never read the registers of GPIO 28 to 31 or of the block at 0x17d90000: the phone resets at once.
+- The scripts in `phone/` belong on the phone. On a real Mac they do harm.
+
+## Licence
+
+BSD-2-Clause-Patent, unless a file says otherwise: some are GPL-2.0-only, MIT, BSD-2-Clause, or Apple's under the Apple Public Source License 2.0.
+[`NOTICE.md`](NOTICE.md) has the origins, [`LICENSES/`](LICENSES) the texts. **Sources only:** a finished image joins GPL code with Apple's closed drivers. Nobody may
+hand that out, so please do not ask for one and do not publish one.
+
+Thanks to the people of UniXNU, UniXNU-sheng, UniXNU-pong, the OPPO Pad Mini and OnePlus Pad 2 Pro ports, and to Linux, postmarketOS and Mesa.
+Not connected with Apple, Nothing or Qualcomm.
