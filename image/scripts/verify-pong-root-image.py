@@ -1022,7 +1022,7 @@ check(all([arg for arg in line if arg.startswith('pong-inject')]==[] for line in
 slpi = touch.parent/'Slpi'
 check(all(sha((slpi/name).read_bytes()) == digest for name, digest in (
           ('Slpi.cpp','1d0c2b9ae9d6db479ffa6a14f8cc219e9b6e4dcc5616c6bf34d02a8de65e1971'),
-          ('SlpiControl.c','c548e59441d03711208a02cfc3bc02d60f9e8a553883b444d8c404a1a58724f7'),
+          ('SlpiControl.c','edcd4cd77f1298e37164cc7f3933a262a3a9023db32c6bf7e848fe06209721f3'),
           ('SlpiLink.h','61ccf2a9beed89855369dd79aa3b7f4a1b8b62f03389518dc640c052c1bdbc27'),
           ('SlpiPin.h','40e9dc0b9576ff8aab57b03349fa98ee552008f10eb38314af008bc273c88594'),
           ('SlpiRing.h','9895e4f3f6f1814e754b2aa3c8c8ce2b214bcbff1629dc39e9fe08581e847fdf'),
