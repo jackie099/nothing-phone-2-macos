@@ -30,6 +30,8 @@ if sysctl -n kern.pong_memvote_stats 2>/dev/null | grep -q "proven by"; then sys
 else sysctl -w kern.pong_memvote_level=5 >/dev/null 2>&1; sysctl -w kern.pong_memvote=2 >/dev/null 2>&1; fi
 # The graphics chip sleeps between jobs (notes/gpusleep): 60 mW less at rest, same speed; tested with ten minutes dark and nine times off and on.
 sysctl -w kern.pong_gpu_ifpc=1 >/dev/null 2>&1
+# The link to the flash sleeps after 5 ms without a request, as on stock: 0.4 W less at rest. The next request takes 0.74 instead of 0.30 ms, program starts are as fast (notes/ufsrest).
+[ -e /private/var/tmp/pong-ufs-rest.pause ] || sysctl -w kern.pong_ufs_rest=5 >/dev/null 2>&1
 # With macOS's own power management on, it must not put the whole system to sleep: there is no way back from that yet.
 sysctl -n kern.bootargs | grep -q "pong-active=1" && pmset -a disablesleep 1 >/dev/null 2>&1
 # There is no Update volume here, so macOS never puts its restore log away and reads all of it twice at each start (10 s of processor time at 1.8 MB)
