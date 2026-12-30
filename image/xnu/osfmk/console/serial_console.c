@@ -723,10 +723,19 @@ pong_usb_dump_done(unsigned mode)
 	__atomic_store_n(&pong_usb_reset_pending, mode, __ATOMIC_RELEASE);
 }
 
+/* A desktop image: its watchdog is armed for a year. */
+static bool
+pong_wdt_desktop(void)
+{
+	return pong_freq != 0 && pong_wdt_span >= 86400 * pong_freq;
+}
+
+/* Every driver asks this before it goes on. In an image for tests: has somebody given a command over USB within two minutes? If not,
+ * a hang has to end by itself. A desktop image is used without a cable, and nothing may stop because it is out. */
 bool
 pong_usb_active(void)
 {
-	return pong_cnt() < __atomic_load_n(&pong_usb_until, __ATOMIC_ACQUIRE);
+	return pong_wdt_desktop() || pong_cnt() < __atomic_load_n(&pong_usb_until, __ATOMIC_ACQUIRE);
 }
 
 void
@@ -994,8 +1003,8 @@ pong_tick(__unused timer_call_param_t p0, __unused timer_call_param_t p1)
 	}
 	/* Do not consume the pending probe reset during a live session. */
 	extern bool pong_take_reset_request(void);
-	/* pong-health always asks for a reset after its probes. A desktop image arms pong-wdt for a year: stay up there. */
-	if (!pong_panic_reset_ran && !held && pong_wdt_span < 86400 * pong_freq && pong_take_reset_request()) {
+	/* pong-health always asks for a reset after its probes. A desktop image is always held: it stays up. */
+	if (!pong_panic_reset_ran && !held && pong_take_reset_request()) {
 		pong_warm_reset("pong-health probe complete");
 		return; /* PSCI returned: pong_warm_reset has stopped pets. */
 	}

@@ -131,6 +131,18 @@ void pong_usbirq_close(void)
     lck_mtx_unlock(&usb_lock);
 }
 
+void pong_usbirq_again(void)
+{
+    lck_mtx_lock(&usb_lock);
+    if (dev.reg && dev.attached && LOOK(dev.stopped)==Halted) {
+        dev.run=dev.hollow=0;
+        PUT(dev.masked,1);
+        PUT(dev.stopped,0);
+        armcpu_spi_mask(Line,false);
+    }
+    lck_mtx_unlock(&usb_lock);
+}
+
 static bool usable(void) {return LOOK(dev.opened) && LOOK(allowed) && !LOOK(dev.stopped);}
 bool pong_usbirq_sleeps(void) {return usable() && pong_bell_trusted(&usb);}
 unsigned pong_usbirq_seen(void) {return pong_bell_seen(&usb);}

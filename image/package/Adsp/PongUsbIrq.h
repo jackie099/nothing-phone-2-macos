@@ -11,6 +11,7 @@ extern "C" {
 // The USB worker. Each round: seen(), look at everything, rest().
 void pong_usbirq_open(volatile uint32_t *size_register,uint32_t bytes); // the event buffer's size register, bit 31 masks its interrupt
 void pong_usbirq_close(void);                           // before the controller stops
+void pong_usbirq_again(void);                           // it runs again, bit 31 of the size register is set
 unsigned pong_usbirq_seen(void);
 bool pong_usbirq_sleeps(void);                          // the interrupt has proven itself: no polling needed
 void pong_usbirq_event(void);                           // an event is there, and has not been taken yet

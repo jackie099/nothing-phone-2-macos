@@ -144,3 +144,69 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,N
 SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host_quirks,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,role_quirks,"I",
     "Pong USB host: controller settings from the next switch to host on");
 SYSCTL_PROC(_kern,OID_AUTO,pong_usb_host_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,role_status,"A","Pong USB connector and role");
+
+// The port at rest without a cable (Usb/PongUsbRest.h).
+//   kern.pong_usb_rest         1 by itself as long as no cable is there (default), 0 never. 1000*HOW+SECONDS: a test with a cable, console and
+//                              internet are away for so long; HOW 1 the controller stops, 2 its clocks go off too. Root.
+//   kern.pong_usb_rest_status  what it does now, how often it has rested, and how long in all
+static uint64_t rest_until;                             // absolute time
+static unsigned rest_how,rest_automatic=1,cable_number,rest_depth,rest_count;
+static uint64_t rest_ms;
+static int cable_there=-1;
+void pong_usb_cable(int there)
+{
+    __atomic_store_n(&cable_there,there,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&cable_number,1u,__ATOMIC_RELEASE);
+}
+int pong_usb_cable_seen(unsigned *number)
+{
+    *number=__atomic_load_n(&cable_number,__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&cable_there,__ATOMIC_RELAXED);
+}
+unsigned pong_usb_rest_asked(bool *automatic)
+{
+    const uint64_t end=__atomic_load_n(&rest_until,__ATOMIC_ACQUIRE);
+    *automatic=__atomic_load_n(&rest_automatic,__ATOMIC_RELAXED)!=0;
+    return end && mach_absolute_time()<end ? __atomic_load_n(&rest_how,__ATOMIC_RELAXED) : 0;
+}
+void pong_usb_rest_report(unsigned depth,unsigned count,uint64_t ms)
+{
+    __atomic_store_n(&rest_depth,depth,__ATOMIC_RELAXED);
+    __atomic_store_n(&rest_count,count,__ATOMIC_RELAXED);
+    __atomic_store_n(&rest_ms,ms,__ATOMIC_RELAXED);
+}
+static int rest_control SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    int value=(int)__atomic_load_n(&rest_automatic,__ATOMIC_RELAXED);
+    const int error=sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    if (value==0 || value==1) {
+        __atomic_store_n(&rest_until,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&rest_automatic,(unsigned)value,__ATOMIC_RELAXED);
+        return 0;
+    }
+    const int how=value/1000,time=value%1000;
+    if (value<0 || how<1 || how>2 || !time) return EINVAL;
+    uint64_t span=0;
+    nanoseconds_to_absolutetime((uint64_t)time*NSEC_PER_SEC,&span);
+    __atomic_store_n(&rest_how,(unsigned)how,__ATOMIC_RELAXED);
+    __atomic_store_n(&rest_until,mach_absolute_time()+span,__ATOMIC_RELEASE);
+    return 0;
+}
+static int rest_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    static const char *const names[]={"works","stopped","stopped, no clock"},*const cables[]={"unknown","none","there"};
+    unsigned number;
+    const int cable=pong_usb_cable_seen(&number);
+    const unsigned depth=__atomic_load_n(&rest_depth,__ATOMIC_RELAXED);
+    char text[120];
+    snprintf(text,sizeof text,"port %s, cable %s, rests %u, %llu s in all",names[depth<=2 ? depth : 2],cables[cable<0 ? 0 : cable+1],
+        __atomic_load_n(&rest_count,__ATOMIC_RELAXED),__atomic_load_n(&rest_ms,__ATOMIC_RELAXED)/1000);
+    return SYSCTL_OUT(req,text,strlen(text)+1);
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_usb_rest,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,rest_control,"I",
+    "Pong USB port without a cable: 1 rests, 0 runs on. 1000 * how + seconds: a test");
+SYSCTL_PROC(_kern,OID_AUTO,pong_usb_rest_status,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,rest_status,"A","Pong USB port at rest");

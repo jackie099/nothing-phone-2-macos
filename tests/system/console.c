@@ -251,6 +251,13 @@ static void watchdog(void)
 	pong_usb_contact(false); call_count = 0; pong_tick(NULL, NULL);
 	assert(asked(pet) == 0 && asked(0xc4000012) == 1 && asked(0x84000009) == 1 && !pong_wdt_on);
 	assert(calls[1].x[0] == 0xc4000012 && calls[2].x[0] == 0x84000009);                     /* the warm way first */
+	pong_usb_contact(true); assert(pong_usb_active()); clock_now += 119 * FREQ; assert(pong_usb_active());
+	clock_now += 2 * FREQ; assert(!pong_usb_active());                                      /* an image for tests: two minutes */
+	const uint64_t span = pong_wdt_span; pong_wdt_span = 31536000ull * FREQ; pong_wdt_on = true; call_count = 0;
+	assert(pong_usb_active());                                                              /* a desktop: the cable may be out */
+	for (int i = 0; i < 300; i++) { clock_now += FREQ; pong_tick(NULL, NULL); }
+	assert(pong_usb_active() && asked(pet) == 300 && asked(0x84000009) == 0 && asked(0xc4000012) == 0 && pong_wdt_on);
+	pong_wdt_span = span; pong_wdt_on = false; assert(!pong_usb_active());
 	arguments[5].name = "pong-panic-reset"; arguments[5].value = 2; call_count = 0;
 	/* The clock of this test moves by one tick per look, so give the wait a small second. */
 	pong_freq = 1000; pong_panic_reset(); pong_panic_reset(); assert(asked(0x84000009) == 1);

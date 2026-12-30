@@ -20,6 +20,7 @@
 #include "Endpoint.h"
 #include "PongMicLink.h"
 #include "PongIpcc.h"
+#include "PongUsbRole.h"
 extern "C" bool pong_pcm_take(void);
 extern "C" void pong_pcm_drop(void);
 #include "DbgPlan.h"
@@ -388,6 +389,7 @@ static bool batteryTick(){
     if(field<All)return true;
     field=0;
     if (!sample.complete() || !smp() || stop() || (batteryReport.due(sample,ms()) && !publishBattery(sample))) return false;
+    pong_usb_cable(sample.cable());
     char line[220],temp[20]="unavailable",input[48]="";
     if (sample.temp()) snprintf(temp,sizeof temp,"%d",sample.value[Temperature]);
     if (sample.input()) snprintf(input,sizeof input," usb_mV=%d usb_mA=%d",sample.value[UsbVoltage]/1000,sample.value[UsbCurrent]/1000);
@@ -448,6 +450,7 @@ static void worker(void *,wait_result_t) {
             stopped?"stopped":"failed",phase?phase:"start",started,denied,slave,
             link.rx_messages,link.tx_messages,link.unknown_opens,query.field,sample.valid);
         IOLog("pong-adsp: %s\n",end);
+        pong_usb_cable(-1);
         staleBattery();
         report(end);
         pong_adsp_state(stopped?6:7);

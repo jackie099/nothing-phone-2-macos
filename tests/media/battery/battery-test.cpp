@@ -106,6 +106,16 @@ int main() {
     SAY(at.low() == l.low && at.empty() == l.empty, "%d, cable %d", l.capacity, l.cable);
   }
 
+  // Is a cable plugged in? The USB port rests only when there is none for certain (Usb/PongUsbRest.h).
+  const struct {bool online, asked; int32_t is, volt; int cable;} plugs[] = {{true, true, 1, 0, 1}, {true, false, 1, 0, 1}, {true, true, 0, 4840000, 1},
+      {true, true, 0, 2000000, 1}, {true, true, 0, 1999999, 0}, {true, true, 0, 0, 0}, {true, false, 0, 0, -1}, {true, true, 0, -5, -1}, {false, true, 0, 0, -1}, {false, true, 1, 5000000, -1}};
+  for (const auto &p : plugs) {
+    Sample at = sample;
+    at.valid = (at.valid & ~(1u << Usb | 1u << UsbVoltage)) | unsigned(p.online) << Usb | unsigned(p.asked) << UsbVoltage;
+    at.value[Usb] = p.is; at.value[UsbVoltage] = p.volt;
+    SAY(at.cable() == p.cable, "online %d (%d), %d uV (%d): %d", p.is, p.online, p.volt, p.asked, at.cable());
+  }
+
   // macOS hears at once what a person sees, the rest once a minute.
   Report report{};
   SAY(report.due(sample, 1000), "the first one");

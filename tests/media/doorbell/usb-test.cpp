@@ -201,6 +201,29 @@ static void warmReset() {PongTouch::beforeReset();}
 static bool hostArmed;
 static void armHost() {}
 static bool hostRole(uint64_t) {return hostArmed;}
+extern "C" bool pong_usb_active(void) {return true;}
+// Only what a rest does to the interrupt: closed while the port stands still, then opened again. usb-host/rest-test.cpp has the rest of it.
+namespace Rest {
+static bool wanted;
+static unsigned rests;
+static bool round()
+{
+    static uint64_t next,until;
+    const uint64_t now=us();
+    if (!wanted) return false;
+    if (until) {
+        if (now<until) return true;
+        until=0;next=now+300000;rests++;
+        pong_usbirq_again();
+        return false;
+    }
+    if (!next) next=now+1000000;
+    if (now<next) return false;
+    pong_usbirq_close();
+    until=now+60000;
+    return true;
+}
+}
 #include "usb-worker.inc"
 }
 
@@ -290,6 +313,7 @@ int main(int argc,char **argv)
     else if (what=="stuck") fault.stuck=true;
     else if (what=="hollow") fault.hollow=true;
     else if (what=="off") host_bootarg=0;
+    else if (what=="rest") PongUsb::Rest::wanted=true;
     else if (what!="good" && !exact && what!="toggle" && what!="halt") die("no such scenario");
     using namespace PongUsb;
     dwc.sent=hostTakes;dwc.netOut=hostSends;
@@ -386,6 +410,9 @@ int main(int argc,char **argv)
         unsigned(dwc.delivered),unsigned(dwc.dropped),text);
     fflush(stdout);
     if (worstLine/1000>limit || worstOut/1000>limit || worstIn/1000>limit || unsafeLine/1000>limit) die("too late");
+    if (what=="rest" && Rest::rests<5) die("only %u rests",Rest::rests);
+    // Here the traffic goes on during a rest, so what waits at its end was not announced. On the phone nothing waits.
+    if (what=="rest" && (!sleeps || !strstr(text,"off=no"))) die("the interrupt is not back after a rest");
     if (what=="good"||exact) {
         if (!sleeps || host_late() || !strstr(text,"off=no")) die("a good interrupt was not trusted");
     }

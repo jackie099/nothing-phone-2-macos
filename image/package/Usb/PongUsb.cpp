@@ -52,6 +52,7 @@ static void beforeReset();
 extern "C" void pong_usb_probe(void);
 extern "C" void pong_usb_dump_done(unsigned mode);
 extern "C" void pong_run_session(unsigned event);
+extern "C" bool pong_usb_active(void);       // true as long as somebody watches, and in a desktop image always
 extern "C" void pong_power_install(void);   // Sleep/PongPower.c
 extern "C" bool pong_run_offer(uint32_t id, uint32_t seconds, const char *line);
 // Same XNU globals used by IOKernelAllocateWithPhysicalRestrict (IOLib.cpp).
@@ -1353,6 +1354,7 @@ static bool lateReplay(unsigned through, bool live = false) {
 // Until then the worker only polls: the start of the system is what this console is for.
 constexpr uint64_t kInterruptAfterMs = 20000;
 constexpr unsigned kPollMs = 2, kSleepMs = 50; // Our own deadlines are 100 ms and longer.
+#include "PongUsbRest.h"
 static void pollDevice() {
   IOLog("PongUSB: CDC console up: waiting for the host (VID ffff PID 0128, 'Pong XNU console')\n");
   uint64_t checkAt = 0;
@@ -1367,6 +1369,14 @@ static void pollDevice() {
         checkAt = now + 100;
       }
       IOSleep(5);
+      continue;
+    }
+    if (Rest::round()) {
+      if (now >= checkAt) {
+        PongTouch::checkDeadline(now);
+        checkAt = now + 100;
+      }
+      IOSleep(250);
       continue;
     }
     if (failed) break;
@@ -1394,7 +1404,7 @@ static void pollDevice() {
     if (failed) break;
     // Drain pending completions before deciding. RUN_STOP and even a bus
     // reset alone are insufficient evidence of enumeration.
-    if (!everConfigured && nowMs() - dumpStart >= kAttachDeadline * 1000ull) {
+    if (!everConfigured && !pong_usb_active() && nowMs() - dumpStart >= kAttachDeadline * 1000ull) {
       status();
       fail("no SET_CONFIGURATION by +255 s");
       break;
@@ -1488,7 +1498,7 @@ static void worker(void *, wait_result_t) {
   sealed = true;
   unsigned through = mode == 1 ? 300 : everConfigured ? 540 : kAttachDeadline;
   while (!lateReplay(through)) IOSleep(1000);
-  if (mode == 1 || (mode == 2 && !everConfigured)) {
+  if (mode == 1 || (mode == 2 && !everConfigured && !pong_usb_active())) {
     IOLog("PongUSB: mode %u requesting warm reset after +%u s replay\n", mode, through);
     pong_usb_dump_done(mode);
   }

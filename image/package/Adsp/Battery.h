@@ -61,6 +61,12 @@ struct Sample {
         }
     }
     bool input() const {return ((valid>>UsbVoltage)&3)==3 && value[UsbVoltage]>=0 && value[UsbVoltage]<=25000000 && value[UsbCurrent]>=-10000000 && value[UsbCurrent]<=10000000;}
+    // 1 a cable is plugged in, 0 none, -1 nobody can say. For the first minutes the firmware may call a computer's cable offline although there
+    // are 4.8 V on it, so "none" needs the voltage too.
+    int cable() const {
+        if (!has(Usb) || value[Usb]) return has(Usb) ? 1 : -1;
+        return !has(UsbVoltage) || value[UsbVoltage]<0 ? -1 : value[UsbVoltage]>=2000000;
+    }
     const char *state() const {
         const char *names[]={"unknown","charging","discharging","not-charging","full"};
         return names[(unsigned)value[Status]<=4 ? value[Status] : 0];
