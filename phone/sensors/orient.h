@@ -13,7 +13,7 @@ struct orient {
     uint64_t since;                    // of the candidate
     bool upside_down, swapped;         // allow 180; exchange 90 and 270
 };
-enum {ORIENT_HOLD_MS = 600};
+enum {ORIENT_HOLD_MS = 600, ORIENT_LIFTED_MS = 150};
 // The nearest quarter turn, or -1 when the reading does not name one.
 static inline int orient_read(const struct orient *o, float x, float y, float z)
 {
@@ -29,13 +29,14 @@ static inline int orient_read(const struct orient *o, float x, float y, float z)
     if (quarter == 180 && !o->upside_down) return -1;
     return o->swapped && quarter % 180 ? 360 - quarter : quarter;
 }
-// Feed every sample. True once per change: turn the desktop to *angle.
-static inline bool orient_feed(struct orient *o, float x, float y, float z, uint64_t now, int *angle)
+// Feed every sample. True once per change: turn the desktop to *angle. Not while a finger is on the screen: turning in the middle of a drag
+// leaves what is dragged behind on the desktop (OPPO #441). If the phone is turned back before the finger lifts, nothing happens at all.
+static inline bool orient_feed(struct orient *o, float x, float y, float z, uint64_t now, bool touched, int *angle)
 {
     const int seen = orient_read(o, x, y, z);
     if (seen < 0 || seen == o->angle) {o->candidate = -1; return false;}
     if (seen != o->candidate) {o->candidate = seen; o->since = now; return false;}
-    if (now - o->since < ORIENT_HOLD_MS) return false;
+    if (now - o->since < ORIENT_HOLD_MS || touched) return false;
     o->candidate = -1;
     o->angle = *angle = seen;
     return true;

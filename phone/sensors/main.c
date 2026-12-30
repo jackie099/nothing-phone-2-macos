@@ -180,7 +180,8 @@ static void on_accel(void)
     int angle;
     // One change at a time, and a helper that keeps failing is left alone.
     if (turning.pid || turning.failures >= 3) return;
-    if (orient_feed(&orient, v[0], v[1], v[2], now, &angle)) turn(angle);
+    const int lifted = orient.candidate < 0 ? -1 : get_number("kern.pong_touch_lifted");   // ms, 0 while touched; -1: an older kernel
+    if (orient_feed(&orient, v[0], v[1], v[2], now, lifted >= 0 && lifted < ORIENT_LIFTED_MS, &angle)) turn(angle);
 }
 
 // --- the light, for the automatic brightness of macOS ---

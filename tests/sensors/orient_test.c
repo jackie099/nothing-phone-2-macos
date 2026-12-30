@@ -3,7 +3,8 @@
 #include <stdio.h>
 static struct orient o;
 static uint64_t t;
-static int hold(float x, float y, float z, int ms) {int last = -9, a; for (int i = 0; i < ms; i += 100) {t += 100; if (orient_feed(&o, x, y, z, t, &a)) last = a;} return last;}
+static bool touched;
+static int hold(float x, float y, float z, int ms) {int last = -9, a; for (int i = 0; i < ms; i += 100) {t += 100; if (orient_feed(&o, x, y, z, t, touched, &a)) last = a;} return last;}
 static void at(float degrees, float *x, float *y) {*x = -9.8f * sinf(degrees / 57.29578f); *y = 9.8f * cosf(degrees / 57.29578f);}
 int main(void) {
     float x, y;
@@ -32,5 +33,8 @@ int main(void) {
     assert(orient_read(&o, 0, 20, 0) == -1 && orient_read(&o, 0, 3, 0) == -1 && orient_read(&o, 0, 0, 0) == -1 && orient_read(&o, NAN, 9.8f, 0) == -1);
     // A shaking hand: alternating readings never add up to a change.
     o.angle = 0; for (int i = 0; i < 100; i++) assert(hold(-9.8f, 0, 0, 300) == -9 && hold(0, 9.8f, 0, 200) == -9);
+    // Nothing turns under a finger. Once it is gone the turn comes at once, unless the phone is back as it was.
+    o.angle = 0; touched = true; assert(hold(-9.8f, 0, 0, 5000) == -9); touched = false; assert(hold(-9.8f, 0, 0, 100) == 90);
+    touched = true; assert(hold(0, 9.8f, 0, 5000) == -9 && hold(-9.8f, 0, 0, 200) == -9); touched = false; assert(hold(-9.8f, 0, 0, 5000) == -9);
     puts("PASS orientation");
 }

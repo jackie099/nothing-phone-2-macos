@@ -246,8 +246,21 @@ extern "C" bool pong_hid_start() {
   return started;
 }
 
+// kern.pong_touch_lifted: 0 while a finger is on the screen, else the milliseconds since the last one left (at most a day; a day before the first).
+static uint64_t liftedAt;   // absolute time, 1 while touched
+extern "C" int pong_touch_lifted(void) {
+  const uint64_t at = __atomic_load_n(&liftedAt, __ATOMIC_ACQUIRE);
+  uint64_t ns = 0;
+  if (at == 1) return 0;
+  absolutetime_to_nanoseconds(mach_absolute_time() - at, &ns);
+  return !at || ns >= 86400000000000ull ? 86400000 : ns < 1000000 ? 1 : int(ns / 1000000);
+}
 extern "C" int pong_hid_submit(const uint8_t *data, unsigned size) {
   if (!device || !data || size != 62 || data[0] != 3 || data[61] > 10) return kIOReturnBadArgument;
+  bool tip = false;
+  for (unsigned i = 0; i < 10; ++i) tip |= data[1 + 6 * i] & 1;
+  if (tip) __atomic_store_n(&liftedAt, 1, __ATOMIC_RELEASE);
+  else if (__atomic_load_n(&liftedAt, __ATOMIC_RELAXED) == 1) __atomic_store_n(&liftedAt, mach_absolute_time(), __ATOMIC_RELEASE);
   IOBufferMemoryDescriptor *report = IOBufferMemoryDescriptor::withBytes(data, size, kIODirectionNone);
   if (!report) return kIOReturnNoMemory;
   IOReturn rc = device->handleReport(report, kIOHIDReportTypeInput, 0);

@@ -49,6 +49,16 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_touch_inject, CTLTYPE_STRING | CTLFLAG_WR | CT
 SYSCTL_PROC(_kern, OID_AUTO, pong_kbd_inject, CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_LOCKED,
     NULL, 1, sysctl_pong_inject, "A", "Pong development keyboard (US)");
 
+/* For the turning of the desktop (phone/sensors): never in the middle of a drag. */
+extern int pong_touch_lifted(void);
+static int sysctl_pong_touch_lifted SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    int ms=pong_touch_lifted();
+    return sysctl_handle_int(oidp,&ms,0,req);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_touch_lifted, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_touch_lifted, "I", "Milliseconds since the last finger left the screen, 0 while one is on it");
+
 /* Rate of repeated touch moves. Contact changes are never delayed. */
 extern unsigned pong_touch_hz;
 static int sysctl_pong_touch_hz SYSCTL_HANDLER_ARGS {

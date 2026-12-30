@@ -92,7 +92,10 @@ def build_base(loop, items):
             continue
         if p.returncode == 255 and not result:  # ssh lost the connection; what runs there would wait for ever and hold up every later build
             print('    connection lost, once more')
-            time.sleep(5)
+            for _ in range(20):  # the tunnel is sometimes away for a minute
+                time.sleep(6)
+                if not subprocess.run([*loop['SSH'], 'true'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                    break
             subprocess.run([*loop['SSH'], f"pkill -f '[l]oop.py build {OLD} --as {SRC} --tag {tag}'"], stdin=subprocess.DEVNULL)
             continue
         if not result or p.returncode or result['blocked'] or result['needs_accept'] or result['accepted']:
