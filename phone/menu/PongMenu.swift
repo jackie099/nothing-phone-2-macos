@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The phone's own switches in the menu bar: the torch, the lights on the back, and whether the desktop turns with the phone.
+// The charge limit is in System Settings > Battery.
 // Everything goes through the kernel's switches (sysctl), which the desktop's user may set; build.sh makes the app.
 import SwiftUI
 
@@ -30,18 +31,24 @@ func set(_ name: String, _ number: Int) -> Bool {
     func look() {let now = number(name); there = now != nil; if level != now ?? 0 {level = now ?? 0}}
 }
 
+// A choice that stays: the kernel forgets it at every start, so it is told again.
+@MainActor @Observable final class Choice {
+    let name: String, chosen: Int
+    let there: Bool
+    private(set) var on: Bool
+    init(_ name: String, chosen: Int = 1) {
+        self.name = name; self.chosen = chosen; there = number(name) != nil
+        on = UserDefaults.standard.bool(forKey: name)
+        if on {_ = set(name, chosen)}
+    }
+    func turn(_ on: Bool) {if set(name, on ? chosen : 0) {self.on = on; UserDefaults.standard.set(on, forKey: name)}}
+}
+
 @MainActor @Observable final class Phone {
     let torch = Light("kern.pong_torch", most: 100, first: 0.4), back = Light("kern.pong_glyph", most: 128, first: 0.5)
-    private(set) var locked: Bool
-    let canLock = number("kern.pong_rotation_lock") != nil
-    private static let key = "rotation.locked", lock = "kern.pong_rotation_lock"
-    init() {
-        locked = UserDefaults.standard.bool(forKey: Self.key)       // the kernel forgets it at every start
-        _ = set(Self.lock, locked ? 1 : 0)
-        // The torch goes off by itself when it gets too hot: the icon has to follow.
-        Task {while true {try? await Task.sleep(for: .seconds(2)); if torch.on {torch.look()}}}
-    }
-    func hold(_ on: Bool) {if set(Self.lock, on ? 1 : 0) {locked = on; UserDefaults.standard.set(on, forKey: Self.key)}}
+    let lock = Choice("kern.pong_rotation_lock")
+    // The torch goes off by itself when it gets too hot: the icon has to follow while it is on.
+    func watch() async {while torch.on {try? await Task.sleep(for: .seconds(2)); torch.look()}}
 }
 
 struct Name: View {
@@ -65,16 +72,21 @@ struct LightRow: View {
     }
 }
 
+struct ChoiceRow: View {
+    let title: String, symbol: String
+    let choice: Choice
+    var body: some View {
+        Toggle(isOn: Binding(get: {choice.on}, set: {choice.turn($0)})) {Name(title: title, symbol: symbol)}.frame(minHeight: 36)
+    }
+}
+
 struct Panel: View {
     let phone: Phone
     var body: some View {
         VStack(spacing: 8) {
             if phone.torch.there {LightRow(title: "Torch", symbol: "flashlight.on.fill", light: phone.torch); Divider()}
             if phone.back.there {LightRow(title: "Back Lights", symbol: "light.max", light: phone.back); Divider()}
-            Toggle(isOn: Binding(get: {phone.locked}, set: {phone.hold($0)})) {
-                Name(title: "Lock Rotation", symbol: "lock.rotation")
-            }
-            .frame(minHeight: 36).disabled(!phone.canLock)
+            if phone.lock.there {ChoiceRow(title: "Lock Rotation", symbol: "lock.rotation", choice: phone.lock)}
         }
         .toggleStyle(.switch).controlSize(.large).padding(14).frame(width: 260).fixedSize()      // else the window takes the least height it can get
         .onAppear {phone.torch.look(); phone.back.look()}
@@ -86,6 +98,7 @@ struct Panel: View {
     var body: some Scene {
         MenuBarExtra {Panel(phone: phone)} label: {
             Image(systemName: phone.torch.on ? "flashlight.on.fill" : "flashlight.off.fill").accessibilityLabel("Phone")
+                .task(id: phone.torch.on) {await phone.watch()}
         }
         .menuBarExtraStyle(.window)
     }
