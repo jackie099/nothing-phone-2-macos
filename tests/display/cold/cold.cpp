@@ -71,8 +71,8 @@ static Role role(u32 off) {
     if (!there) return Never;
     static const std::set<u32> plain = {
         0, 0x58,                                                                                                        // versions
-        0x5070, 0x5080, 0x50a4, 0x50a8, 0x50ac, 0x50b0, 0x512c, 0x5138, 0x51c4, 0x51c8, 0x45310, 0x45314,                 // SSPP status, MISR
-        CTL + 0x18, CTL + 0x1c, CTL + 0x30, CTL + 0x64, CTL + 0xd0, CTL + 0x13c,                                           // flush, start, reset, status, prepare
+        0x5070, 0x5080, 0x50a4, 0x50a8, 0x50ac, 0x50b0, 0x50d0, 0x50e0, 0x50fc, 0x512c, 0x5138, 0x51c4, 0x51c8, 0x45310, 0x45314,                 // SSPP status, MISR
+        CTL + 0x18, CTL + 0x1c, CTL + 0x30, CTL + 0x64, CTL + 0x9c, CTL + 0xd0, CTL + 0x13c,                                           // flush, start, reset, status, prepare
         INTF + 0xac, INTF + 0xb0, INTF + 0x1c0, INTF + 0x1c4, INTF + 0x1c8, INTF + 0x268, INTF + 0x26c, INTF + 0x278, INTF + 0x298, INTF + 0x2ac, INTF + 0x2b0,
         INTF, INTF + 0x184, INTF + 0x214, INTF + 0x218, INTF + 0x21c, INTF + 0x220,
         DSI, DSI + 0x08, DSI + 0x0c, DSI + 0x04c, DSI + 0x90, DSI + 0x110, DSI + 0x118, DSI + 0x15c, DSI + 0x17c, DSI + 0x1ec, DSI + 0x48, DSI + 0x50, DSI + 0x200, DSI + 0x390,
@@ -89,7 +89,7 @@ static Role role(u32 off) {
     if ((within(off, 0x81104, 0x8111c) || within(off, 0x81204, 0x8121c))) return Plain;     // encoder interrupts and status
     if (within(off, DSI, DSI + 0x400)) {                                                    // named in Linux's dsi.xml or the stock dsi_ctrl_reg.h
         static const std::set<u32> named = {0x04, 0x10, 0x14, 0x18, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x3c, 0x40, 0x44, 0x54, 0x5c, 0x60, 0x64, 0x84, 0x88, 0x8c,
-            0xac, 0xb0, 0xb8, 0xbc, 0xc4, 0xc8, 0xcc, 0x11c, 0x10c, 0x124, 0x130, 0x144, 0x160, 0x164, 0x168, 0x16c, 0x170, 0x174, 0x178, 0x194, 0x1cc, 0x1d0, 0x1d4,
+            0xac, 0xb0, 0xb8, 0xbc, 0xc4, 0xc8, 0xcc, 0x11c, 0x10c, 0x124, 0x130, 0x144, 0x160, 0x164, 0x168, 0x16c, 0x170, 0x174, 0x178, 0x194, 0x1cc, 0x1d0,
             0x1e8, 0x1f0, 0x1f8, 0x1fc, 0x2a0, 0x2a4, 0x2a8, 0x2ac, 0x2b4, 0x2bc};
         return named.count(off - DSI) ? Config : Plain;
     }
@@ -305,6 +305,7 @@ static void handoff(const Handoff &h) {
     for (u32 p : {0u, 0x1000u}) {c.r[CC + p] = 5; c.r[CC + p + 4] = 1; c.r[CC + p + 0x18] = 0x107;}
     if (!h.busFromPll) {c.r[CC + 0x1000] = c.r[CC + 0x1004] = 0; c.r[CC + 0x1018] = 0; c.locked[1] = false;}
     for (auto &p : parent) c.r[CC + p.first] = within(p.first, 0xa000, 0xb000) ? h.second : 1;
+    c.r[CC + 0xa020] = 1;                     // on this phone also without its domain; then it stands
     c.r[CC + 0x8014] = 0;                     // the rotator is not used
     c.r[CC + 0xa00c] = 0;
     c.r[CC + 0x80f0] = 0x105; c.r[CC + 0x8108] = 0x105; c.r[CC + 0x8328] = h.busFromPll ? 0x607 : 0;
@@ -327,7 +328,7 @@ static void handoff(const Handoff &h) {
 static bool same(const char *when) {
     bool ok = true;
     for (auto &g : c.gold) if (role(g.first) == Config && (c.r[g.first] ^ g.second) & (g.first >= CC ? 0x7fffffffu : ~0u)) {printf("%s: %x was %x, is %x\n", when, g.first, g.second, c.r[g.first]); ok = false;}
-    for (auto &p : parent) if ((c.gold[CC + p.first] & 1) && !runs[p.first]) {printf("%s: clock %x stands\n", when, p.first); ok = false;}
+    for (auto &p : parent) if ((c.gold[CC + p.first] & 1) && !runs[p.first] && (p.first != 0xa020 || c.domain[1])) {printf("%s: clock %x stands\n", when, p.first); ok = false;}
     if (!c.linkLock || c.r[DSI + 4] != 0x1f5 || c.r[PHY + 0x1c] != 1 || c.halted != (c.r[VBIF + 0x200] & 1) || !(c.axi[0] == 3 && c.axi[1] == 1)) {printf("%s: link or port\n", when); ok = false;}
     return ok;
 }

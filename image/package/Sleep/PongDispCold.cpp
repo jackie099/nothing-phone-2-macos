@@ -215,7 +215,7 @@ bool pllOn(unsigned p) {   // clk_lucid_ole_pll_configure(). One that nobody use
     if (pllRuns(b) || (!pllUsed(p) && (rd(b + 4u) & 1u))) return true;
     pllDown(b);
     for (uint8_t w : words) back(b + w, w == 0x18u ? 7u : 0u);
-    if (!pllUsed(p)) return true;
+    if (!pllUsed(p)) {back(b + 0x18u); return true;}
     wr(b, rd(b) | kPllReset);
     if (rd(b) & kPllPcal) {   // never calibrated since its power came: once up and down
         if (!pllEnable(b)) return false;
@@ -226,6 +226,7 @@ bool pllOn(unsigned p) {   // clk_lucid_ole_pll_configure(). One that nobody use
 bool branchOn(uint32_t cbcr) {   // only when it was on
     if (!(was(kCc + cbcr) & 1u)) return true;
     back(kCc + cbcr, 1u << 31);
+    if (was(kCc + cbcr) >> 31) return true;   // on, but it stood: the firmware leaves the one of the second domain like that, which is off
     return poll(kCc + cbcr, 1u << 31, 0u, 1, 500, "a display clock did not start");
 }
 bool branchOff(uint32_t cbcr) {
@@ -353,11 +354,11 @@ void phyOff(void) {   // dsi_pll_7nm_vco_unprepare(), dsi_7nm_phy_disable()
 
 // ---- the DSI host --------------------------------------------------------------------------------------------------------------------------
 constexpr uint32_t kDsiCtrl = kDsi + 0x004u, kDsiStatus = kDsi + 0x008u, kDsiIntr = kDsi + 0x110u, kDsiReset = kDsi + 0x118u, kDsiClk = kDsi + 0x11cu;
-// OPPO's list without two triggers (0x050, 0x390) and an address of the command engine (0x200).
+// OPPO's list without two triggers (0x050, 0x390), an address of the command engine (0x200) and the count of what the panel answered (0x1d4).
 constexpr uint16_t kDsiWords[] = {0x010, 0x014, 0x018, 0x01c, 0x020, 0x024, 0x028, 0x02c, 0x030, 0x034, 0x038, 0x03c, 0x040, 0x044, 0x054, 0x058, 0x05c,
                                   0x060, 0x064, 0x084, 0x088, 0x08c, 0x0a0, 0x0a4, 0x0ac, 0x0b0, 0x0b8, 0x0bc, 0x0c4, 0x0c8, 0x0cc, 0x10c, 0x124, 0x130, 0x144,
                                   0x160, 0x164, 0x168, 0x16c, 0x170, 0x174, 0x178, 0x194, 0x19c, 0x1a0, 0x1a4, 0x1a8, 0x1ac, 0x1b0, 0x1b4, 0x1b8, 0x1bc, 0x1c0,
-                                  0x1cc, 0x1d0, 0x1d4, 0x1e8, 0x1f0, 0x1f8, 0x1fc, 0x2a0, 0x2a4, 0x2a8, 0x2ac, 0x2b0, 0x2b4, 0x2bc, 0x2c0, 0x2c8, 0x2d0,
+                                  0x1cc, 0x1d0, 0x1e8, 0x1f0, 0x1f8, 0x1fc, 0x2a0, 0x2a4, 0x2a8, 0x2ac, 0x2b0, 0x2b4, 0x2bc, 0x2c0, 0x2c8, 0x2d0,
                                   0x2d4, 0x2d8, 0x310, 0x330};
 bool dsiOn(void) {
     step("DSI");
@@ -389,7 +390,8 @@ bool skip(Kind k, uint32_t off) {
     static const uint16_t top[] = {0x028, 0x2ac, 0x2b4, 0x2bc, 0x2c4, 0x2f4, 0x2f8, 0x3a8, 0x3b0, 0x3b8, 0x3d0, 0x3f0, 0x3f4, 0x408, 0x410, 0x414, 0x450, 0x460};
     // On/off and the two that frame() writes last, counters, status, the interrupt words, time stamps.
     static const uint16_t intf[] = {0x000, 0x0ac, 0x0b0, 0x184, 0x1c0, 0x1c4, 0x1c8, 0x214, 0x218, 0x21c, 0x220, 0x268, 0x26c, 0x278, 0x284, 0x298, 0x2ac, 0x2b0, 0x2b4};
-    static const uint16_t pipe[] = {0x070, 0x080, 0x0a4, 0x0a8, 0x0ac, 0x0b0, 0x12c, 0x138, 0x1c4, 0x1c8};   // status, the addresses now read, errors
+    // status, the addresses now read, what was fetched (0xd0, 0xe0: a quarter of the picture's points on the phone), errors
+    static const uint16_t pipe[] = {0x070, 0x080, 0x0a4, 0x0a8, 0x0ac, 0x0b0, 0x0d0, 0x0e0, 0x0fc, 0x12c, 0x138, 0x1c4, 0x1c8};
     uint32_t o;
     switch (k) {
     case kMdss_: return off < 0x144u;
@@ -401,7 +403,7 @@ bool skip(Kind k, uint32_t off) {
     case kIntf_: return among(intf, off - kIntf1);
     case kCtl_:
         o = off - kCtl0;
-        return !(o <= 0x014u || o == 0x024u || (o >= 0x040u && o < 0x0d0u && o != 0x064u && o != 0x0c4u && o != 0x0ccu) || (o >= 0x0e4u && o <= 0x0fcu) ||
+        return !(o <= 0x014u || o == 0x024u || (o >= 0x040u && o < 0x0d0u && o != 0x064u && o != 0x09cu && o != 0x0c4u && o != 0x0ccu) || (o >= 0x0e4u && o <= 0x0fcu) ||
                  (o >= 0x12cu && o <= 0x138u));
     default: return false;
     }
