@@ -422,18 +422,20 @@ bool dpuOn(void) {
         }
     return true;
 }
+// Pipe, mixer, controller, interface (dpu_hw_ctl.c); the compression, and the colour matrix of PongColour.h.
+uint32_t flushes(void) {
+    return 1u << 0 | 1u << 6 | 1u << 17 | 1u << 31 | (was(kCtl0 + 0x0e8u) ? 1u << 22 : 0u) | (was(kDspp0 + 0x1700u) ? 1u << 29 : 0u);
+}
 // Everything is taken over with the first frame after the panel woke. No start here: the panel sleeps, and with auto refresh its own tearing
 // signal starts each frame (stock: sde_encoder_phys_cmd_trigger_start()).
 bool frame(void) {
     step("frame");
     back(kTear);
-    const uint32_t dsc = was(kCtl0 + 0x0e8u);
-    uint32_t flush = 1u << 0 | 1u << 6 | 1u << 17 | 1u << 31;   // pipe, mixer, controller, interface (dpu_hw_ctl.c)
-    if (dsc) {wr(kCtl0 + 0x104u, dsc); flush |= 1u << 22;}
-    if (was(kDspp0 + 0x1700u)) {wr(kCtl0 + 0x13cu, 1u << 4); flush |= 1u << 29;}   // the colour matrix, PongColour.h
+    if (was(kCtl0 + 0x0e8u)) wr(kCtl0 + 0x104u, was(kCtl0 + 0x0e8u));
+    if (was(kDspp0 + 0x1700u)) wr(kCtl0 + 0x13cu, 1u << 4);
     wr(kCtl0 + 0x110u, was(kCtl0 + 0x0f4u));
     if (gFailed[0]) return false;
-    wr(kCtl0 + 0x018u, flush);
+    wr(kCtl0 + 0x018u, flushes());
     back(kAuto);
     return true;
 }
@@ -521,7 +523,8 @@ bool known(void) {   // is what was stored the path that frame() starts again?
     for (uint32_t o = 0x004u; o <= 0x010u; o += 4u) others |= was(kCtl0 + o);
     if (others || was(kCtl0 + 0x024u) || was(kCtl0 + 0x0fcu) != 1u << 16 || was(kCtl0 + 0x0f4u) != 2u || was(kCtl0 + 0x0e4u) || was(kCtl0 + 0x0e8u) >> 2)
         return fail("another path through the display controller", kCtl0 + 0x0fcu);
-    if (was(kCtl0 + 0x018u) || (was(kCtl0 + 0x01cu) & 1u)) return fail("a frame waits", kCtl0 + 0x018u);
+    // After a rebuild without light (macOS wakes in the dark, too) these wait for a frame and read as they were written; frame() sets them again.
+    if ((was(kCtl0 + 0x018u) & ~flushes()) || (was(kCtl0 + 0x01cu) & 1u)) return fail("a frame waits", kCtl0 + 0x018u);
     for (unsigned p = 0; p < 2u; ++p) {
         const uint32_t b = kCc + 0x1000u * p;
         if (pllUsed(p) && (!(was(b + 4u) & 1u) || !(was(b) & kPllOut) || (was(b + 0x18u) & kPllVote))) return fail("a display PLL that others run", b);

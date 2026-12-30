@@ -375,11 +375,12 @@ static const Handoff all[] = {{false, true, false, false}, {true, true, true, tr
 
 int main() {
     unsigned cases = 0;
-    // The normal way, with the rail off, with only the domains off, and with domains that keep their registers.
+    // The normal way, with the rail off, with only the domains off, and with domains that keep their registers. Twice without light in between:
+    // then what the rebuild wrote still waits for a frame.
     for (const Handoff &h : all) for (int loss = 0; loss < 3; ++loss) {
         fresh(h);
         retained = loss == 2;
-        for (int round = 0; round < 3; ++round) {
+        for (int round = 0; round < 5; ++round) {
             c.writes.clear();
             NEED(!pong_dispcold_store() && c.writes.empty()); good();
             NEED(!pong_dispcold_save() && c.closed && says("off, blocks"));
@@ -388,7 +389,7 @@ int main() {
             NEED(pong_dispcold_restore() == 1); good();
             NEED(says("wrong=0") && !says("FAILED"));
             NEED(!pong_dispcold_restore());
-            c.r[CTL + 0x18] = c.r[CTL + 0x104] = c.r[CTL + 0x110] = c.r[CTL + 0x13c] = 0;   // the next frame takes it all over
+            if (round != 1 && round != 2) c.r[CTL + 0x18] = c.r[CTL + 0x104] = c.r[CTL + 0x110] = c.r[CTL + 0x13c] = 0;   // the next frame takes it all over
             c.frameLeft = 2; c.slow = 1;
             ++cases;
         }
@@ -414,7 +415,7 @@ int main() {
         {"the panel's link is off", [] {c.r[DSI + 4] = 0x1f0;}}, {"the link's PLL is off", [] {c.r[PHY + 0x3c] = 0;}},
         {"another path", [] {c.r[CTL + 0x4] = 1;}}, {"another path", [] {c.r[CTL + 0x24] = 1;}}, {"another path", [] {c.r[CTL + 0xfc] = 3u << 16;}}, {"another path", [] {c.r[CTL + 0xe4] = 1;}},
         {"another path", [] {c.r[CTL + 0xe8] = 7;}}, {"another path", [] {c.r[CTL + 0xf4] = 4;}},
-        {"a frame waits", [] {c.r[CTL + 0x18] = 1;}}, {"a frame waits", [] {c.r[CTL + 0x1c] = 1;}},
+        {"a frame waits", [] {c.r[CTL + 0x18] = 1u << 7;}}, {"a frame waits", [] {c.r[CTL + 0x18] = 1u << 29; c.r[0x56700] = 0;}}, {"a frame waits", [] {c.r[CTL + 0x1c] = 1;}},
         {"a display PLL that others run", [] {c.r[CC + 0x18] |= 1u << 25;}}};
     for (auto &x : refusals) {
         fresh(all[1]); x.spoil();
