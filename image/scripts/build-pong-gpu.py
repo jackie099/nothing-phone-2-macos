@@ -152,8 +152,8 @@ for unit in sorted([*sleep.glob('*.c'),*sleep.glob('*.cpp')]):
     objects.append(compile_file(unit,('-I',str(sleep))))
     print('pong-sleep compiled',unit.name,flush=True)
 # Classes that are registered late: VideoToolbox's door (Iris/PongVideoToolbox.cpp) when kern.pong_vt is set to 1 for the first time, and
-# the word about the heat (PongThermalMac.cpp) with the first reading.
-for stem in ('PongVideoToolbox','PongThermalMac'):
+# the word about the heat (PongThermalMac.cpp) and the SMC with its charge limit (Adsp/PongSmc.cpp) with the first reading.
+for stem in ('PongVideoToolbox','PongThermalMac','PongSmc'):
     init=f'__GLOBAL__sub_I_{stem}.cpp'
     unit,late=out/f'{stem}.o',out/f'{stem}.late.o'
     assert unit in objects and unit.read_bytes().count(b'__mod_init_func')==1

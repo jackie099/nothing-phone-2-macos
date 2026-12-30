@@ -18,6 +18,8 @@ extern int pong_adsp_launch(const uint8_t *, bool);
 extern void pong_adsp_cancel(void);
 extern int pong_adsp_summary(char *, unsigned);
 extern void pong_battery_pause(unsigned);
+extern void pong_battery_limit(unsigned);
+extern unsigned pong_battery_limited(void);
 
 enum { Off, Upload, Checking, Armed, Starting, Live, Stopped, Failed };
 static unsigned state, busy, received, manual;
@@ -134,7 +136,7 @@ static int battery SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1,arg2)
     if (!root()) return EPERM;
-    char line[384],detail[256]={0};
+    char line[400],detail[320]={0};
     unsigned s=current();
     if (s==Upload) strlcpy(detail,"RAM upload",sizeof detail);
     else if (s==Stopped) strlcpy(detail,"stopped",sizeof detail);
@@ -159,6 +161,18 @@ static int battery_pause SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_battery_pause,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_MASKED,
     NULL,0,battery_pause,"I","For so many seconds nothing is taken from the cable, 0 ends that");
+// The person at the desktop may set it: it can only make the battery charge less.
+static int battery_limit SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    int percent=(int)pong_battery_limited(),rc=sysctl_handle_int(oidp,&percent,0,req);
+    if (rc || !req->newptr) return rc;
+    if (percent && (percent<50 || percent>100)) return EINVAL;
+    pong_battery_limit(percent==100?0:(unsigned)percent);
+    return 0;
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_battery_limit,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_ANYBODY,
+    NULL,0,battery_limit,"I","With a cable the battery is charged up to this percentage, 50 to 100; 0 is no limit");
 
 // Optional local provisioning, checked once on the first ready desktop.
 // With the opt-in it still waits for an active USB console.
@@ -171,7 +185,26 @@ static bool manual_control(void)
 {
     return __atomic_load_n(&manual,__ATOMIC_ACQUIRE);
 }
-extern void pong_adsp_sleep(void);
+extern void pong_adsp_sleep(void), pong_adsp_nap(void);
+extern void pong_battery_early(unsigned), pong_battery_never(void);
+// The level of the last run, "087\n", kept by the phone's minute job (phone/pong-battery-empty.sh). The disk comes up shortly before macOS's services.
+static void early_battery(void)
+{
+    for (unsigned i=0;i<1200;i++) {
+        if (!owner_file(NULL)) {
+            uint8_t text[4];
+            unsigned percent=0;
+            if (pong_owner_file("/private/var/root/.pong-adsp","battery",text,sizeof text)) return;
+            for (unsigned j=0;j<3;j++) {
+                if (text[j]<'0' || text[j]>'9') return;
+                percent=percent*10+text[j]-'0';
+            }
+            pong_battery_early(percent);
+            return;
+        }
+        pong_adsp_nap();
+    }
+}
 // Off alone cannot distinguish an absent opt-in from a probe still waiting
 // for touch. A dispatched boot can also outlive the auto-check thread.
 static unsigned autoDone;
@@ -187,6 +220,7 @@ bool pong_adsp_auto_settled(void)
 }
 void pong_adsp_auto_check(void)
 {
+    early_battery();
     for (unsigned i=0;i<300 && !manual_control();i++) {
         if (pong_gpu_state()!=5 || pong_touch_state()!=208) {
             pong_adsp_sleep();
@@ -218,6 +252,7 @@ void pong_adsp_auto_check(void)
         }
         break;
     }
+    if (current()!=Starting && current()!=Live) pong_battery_never();     // nobody will ever say how full it really is
 }
 
 #include <sys/codesign.h>

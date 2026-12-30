@@ -328,3 +328,25 @@
  			panic("%s: could not call kern.monotonicclock_usecs", __func__);
  		}
  		wake_abs = monotonic_time.mach_time;
+# NVRAM can be written. From GuangYiDing/OPPO-Pad-Mini-macOS-Release, board/opd2515/patches/xnu/0047-opd2515-options-is-nvram.patch:
+# IODTPlatformExpert::createNubs() makes an IOPlatformDevice from every top level node that the platform does not exclude, and
+# ArmDTPlatform::excludeList() is empty. For /options that replaces the IODTNVRAM in the device tree plane: nvram(8) reads still work, writes
+# return kIOReturnUnsupported. powerd keeps the battery's health there. It lives in memory only and starts empty each time.
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1676,6 +1676,14 @@ IODTPlatformExpert::createNubs( IOService * parent, OSIterator * iter )
+ 		while ((next = (IORegistryEntry *) iter->getNextObject())) {
+ 			OSSafeReleaseNULL(nub);
+ 
++			/*
++			 * /options is the live IODTNVRAM already (createNVRAM). A nub made from this one takes its place in the
++			 * device tree plane, and an IOPlatformDevice refuses setProperties.
++			 */
++			if (OSDynamicCast(IODTNVRAM, next) != NULL) {
++				continue;
++			}
++
+ 			if (NULL == (nub = createNub( next ))) {
+ 				continue;
+ 			}

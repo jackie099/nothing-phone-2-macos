@@ -3,7 +3,7 @@
 #include <stdint.h>
 enum Field { Status, Present, Capacity, Voltage, Current, Usb, Temperature, UsbVoltage, UsbCurrent, Count, // from Temperature on: nice to have
     // Not every time, see Round. From Chengdong-Yu/UniXNU-pong 93c2abb, drivers/PongPower/{ShengBattmgr.c,PongBattery.cpp}.
-    TimeToFull=Count, TimeToEmpty, UsbType, UsbMost, UsbLimit, Charge, ChargeFull, ChargeDesign, Cycles, Health, Life, All };
+    TimeToFull=Count, TimeToEmpty, UsbType, UsbMost, UsbLimit, Charge, ChargeFull, ChargeDesign, Cycles, Health, Life, Rate, RateMost, All };
 struct Sample {
     int32_t value[All];
     unsigned valid;
@@ -90,6 +90,7 @@ struct Round {
     }
     bool asks(unsigned f) const {
         if (f<Count) return true;
+        if (f==Rate) return often;
         if (f>=Charge) return seldom || (f==Charge && measuring);
         return often && (f==TimeToEmpty ? !cable : cable);
     }
@@ -98,42 +99,77 @@ struct Round {
 struct Report {
     uint64_t next;
     unsigned shown;
-    bool due(const Sample &s,uint64_t now) {
-        const unsigned seen=1u<<31 | unsigned(s.percent()) | unsigned(s.value[Status])<<8 | unsigned(s.value[Usb])<<12 | unsigned(s.good())<<13;
+    bool due(const Sample &s,uint64_t now,bool held=false) {
+        const unsigned seen=1u<<31 | unsigned(held)<<14 | unsigned(s.percent()) | unsigned(s.value[Status])<<8 | unsigned(s.value[Usb])<<12 | unsigned(s.good())<<13;
         if (seen==shown && now<next) return false;
         shown=seen;
         next=now+60000;
         return true;
     }
 };
-// To measure what the phone uses although its cable stays in: for a while nothing is taken from the cable. The one thing that is ever set, Nothing's
-// own switch (usb_charger_en in its qti_battery_charger.c, USB_CHARGE_ENABLE).
+// Nothing is taken from the cable although it stays in: for a while, to measure what the phone uses, or down to the wanted charge, see Hold.
+// Nothing's own switch (usb_charger_en in its qti_battery_charger.c, USB_CHARGE_ENABLE).
 struct Pause {
     uint64_t until;     // ms, 0 never
     bool paused;        // the firmware agreed
     unsigned refused;
-    bool due(uint64_t now) const {return (now<until)!=paused;}
+    bool due(uint64_t now,bool drain=false) const {return (now<until || (drain && !refused))!=paused;}
     void done(bool pause,bool agreed) {
         if (agreed) paused=pause;
         else if (pause) until=0;    // no second try; taking it back is tried until it works
         if (!agreed) ++refused;
     }
 };
+// A battery that is always full wears out, and this phone stays on its cable for days. From the wanted charge on nothing goes into the battery and
+// the phone lives off the cable. Nothing's scenario_fcc (USB_SCENARIO_FCC, in mA), which LineageOS for this phone uses for its charging control: 0, and
+// 9000 to charge, the firmware's own most. The limit for hot phones (BATT_CHG_CTRL_LIM) is agreed to and changes nothing.
+struct Hold {
+    unsigned percent;   // 0 off
+    bool held;          // the firmware agreed
+    unsigned refused;
+    uint64_t again;     // ms: said once more every ten minutes, should a new cable have made the firmware forget
+    // Two percent below the limit it charges again.
+    bool wants(const Sample &s) const {
+        return percent && s.value[Usb]==1 && most(s) && s.percent()+(held ? 1 : 0)>=int(percent);
+    }
+    // A battery that is fuller than that is used down to it first, as on a MacBook.
+    bool drains(const Sample &s,bool already) const {
+        return percent && s.complete() && s.value[Usb]==1 && s.percent()>int(percent)+(already ? 0 : 2);
+    }
+    static int32_t most(const Sample &s) {return s.has(RateMost) && s.value[RateMost]>=500000 && s.value[RateMost]<=20000000 ? s.value[RateMost]/1000 : 0;}
+    bool due(const Sample &s,uint64_t now) const {
+        if (!s.complete()) return false;
+        const bool want=wants(s);
+        return want!=held ? !refused || now>=again : held && now>=again;
+    }
+    int32_t rate(const Sample &s) const {return wants(s) ? 0 : most(s);}
+    void done(int32_t rate,bool agreed,uint64_t now) {
+        if (agreed) {held=!rate; refused=0;}
+        else ++refused;
+        again=now+(agreed ? 600000 : 60000);
+    }
+};
 // SM8350 wire protocol used by SM8475. One request outstanding.
 // No notification subscription and no externally supplied owner/opcode/property.
 struct Query {
     uint32_t words[6];
-    unsigned field;         // All: the switch, see Pause
+    unsigned field;         // All: something is set, see Pause and Hold
     bool pending, answered, agreed;
     void supply(bool on) {
         field=All;
         words[0]=32778; words[1]=1; words[2]=0x33; words[3]=0; words[4]=15; words[5]=on;
         pending=answered=agreed=false;
     }
+    void rate(int32_t milliamps) {
+        field=All;
+        words[0]=32778; words[1]=1; words[2]=0x33; words[3]=0; words[4]=16; words[5]=(uint32_t)milliamps;
+        pending=answered=agreed=false;
+    }
+    bool rates() const {return field==All && words[4]==16;}
     void prepare(unsigned f) {
-        const unsigned properties[All]={0,2,4,7,9,0,12,1,3,19,20,7,4,5,14,17,16,15,1,5};
+        const unsigned properties[All]={0,2,4,7,9,0,12,1,3,19,20,7,4,5,14,17,16,15,1,5,16,11};
         field=f;
-        words[0]=32778; words[1]=1; words[2]=f==Usb || f==UsbVoltage || f==UsbCurrent || (f>=UsbType && f<=UsbLimit) ? 0x32 : 0x30;
+        words[0]=32778; words[1]=1; words[2]=f==Usb || f==UsbVoltage || f==UsbCurrent || (f>=UsbType && f<=UsbLimit) || f==Rate ? 0x32 : 0x30;
         words[3]=0; words[4]=properties[f]; words[5]=0;
         pending=answered=agreed=false;
     }
@@ -152,5 +188,12 @@ struct Query {
         }
     }
 };
-bool publishBattery(const Sample &);
+bool publishBattery(const Sample &,bool held);
+// The two who may want a limit: 0 is kern.pong_battery_limit, 1 System Settings. In percent, 0 or 100 for none; the lower one counts.
+void pong_battery_wish(unsigned who,unsigned percent);
+inline unsigned lowerLimit(unsigned a,unsigned b) {
+    a=a<100 ? a : 0; b=b<100 ? b : 0;
+    return !a || (b && b<a) ? b : a;
+}
+void pong_smc_publish();
 void staleBattery();

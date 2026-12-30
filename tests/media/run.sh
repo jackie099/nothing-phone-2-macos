@@ -283,7 +283,8 @@ ucsi() {
 }
 # What the battery is asked, and what macOS is told (package/Adsp/Battery.h).
 battery_one() { clang++ -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$adsp" "$here/battery/battery-test.cpp" -o "$work/battery" && limit 60 "$work/battery"; }
-battery() { check "battery" battery_one; done_with_these; }
+smc_one() { clang++ -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$adsp" "$here/smc/smc_host_test.cpp" -o "$work/smc" && limit 60 "$work/smc"; }
+battery() { check "battery" battery_one; check "charge limit of System Settings" smc_one; done_with_these; }
 
 # ---- Lights on the back ----
 lights_one() {          # the driver's own code, with the registers simulated

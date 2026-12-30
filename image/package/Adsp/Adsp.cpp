@@ -71,7 +71,7 @@ constexpr uint64_t carveout=0x85700000,span=0x2800000;
 constexpr unsigned peer=2, smemBytes=0x200000;
 static const uint8_t *firmwareData;
 static bool cancelled, starting;
-static char summary[256]="off";
+static char summary[320]="off";
 static unsigned summaryLock;
 static const char *phase;
 static unsigned slave;
@@ -369,7 +369,9 @@ static uint64_t nextBattery,batteryLimit;
 static Round batteryRound;
 static Report batteryReport;
 static Pause batteryPause;
+static Hold batteryHold;
 static volatile unsigned pauseSeconds=~0u;  // kern.pong_battery_pause; ~0: nothing new
+static volatile unsigned limitWish[2];      // see pong_battery_wish()
 static bool batteryTick(){
     if(!pmic->up || stop())return false;
     if(ms()<nextBattery)return true;
@@ -377,7 +379,9 @@ static bool batteryTick(){
         const unsigned seconds=__atomic_exchange_n(&pauseSeconds,~0u,__ATOMIC_ACQ_REL);
         if(seconds!=~0u)batteryPause.until=seconds?ms()+seconds*1000ull:0;
         batteryRound.measuring=batteryPause.paused;
-        if(!field && batteryPause.due(ms()))query.supply(batteryPause.paused);
+        batteryHold.percent=lowerLimit(__atomic_load_n(limitWish,__ATOMIC_ACQUIRE),__atomic_load_n(limitWish+1,__ATOMIC_ACQUIRE));
+        if(!field && batteryPause.due(ms(),batteryHold.drains(sample,batteryPause.paused)))query.supply(batteryPause.paused);
+        else if(!field && batteryHold.due(sample,ms()))query.rate(batteryHold.rate(sample));
         else{
             if(!field)batteryRound.begin(sample);
             query.prepare(field);
@@ -393,6 +397,13 @@ static bool batteryTick(){
         return true;
     }
     batteryLimit=0;
+    if(query.rates()){
+        const bool was=batteryHold.held;
+        batteryHold.done((int32_t)query.words[5],query.answered && query.agreed,ms());
+        if(was!=batteryHold.held || batteryHold.refused)IOLog("pong-battery: %s at %d%%%s\n",batteryHold.held?"no more charge":"charges",sample.percent(),batteryHold.refused?", refused":"");
+        if(!query.answered)nextBattery=ms()+5000;
+        return true;
+    }
     if(query.field==All){
         batteryPause.done(!query.words[5],query.answered && query.agreed);
         IOLog("pong-battery: supply from the cable %s\n",batteryPause.paused?"paused":"on");
@@ -404,14 +415,16 @@ static bool batteryTick(){
     do ++field; while(field<All && !batteryRound.asks(field));
     if(field<All)return true;
     field=0;
-    if (!sample.complete() || !smp() || stop() || (batteryReport.due(sample,ms()) && !publishBattery(sample))) return false;
+    if (!sample.complete() || !smp() || stop() || (batteryReport.due(sample,ms(),batteryHold.held) && !publishBattery(sample,batteryHold.held))) return false;
     pong_usb_cable(sample.cable());
-    char line[240],temp[20]="unavailable",input[48]="",charge[48]="";
+    char line[320],temp[20]="unavailable",input[48]="",charge[48]="",hold[64]="";
     if (sample.temp()) snprintf(temp,sizeof temp,"%d",sample.value[Temperature]);
     if (sample.input()) snprintf(input,sizeof input," usb_mV=%d usb_mA=%d",sample.value[UsbVoltage]/1000,sample.value[UsbCurrent]/1000);
     if (batteryPause.paused || batteryPause.refused) snprintf(charge,sizeof charge," paused=%d/%u charge_uAh=%d",batteryPause.paused,batteryPause.refused,sample.value[Charge]);
-    snprintf(line,sizeof line,"seq=%u capacity=%d%% voltage=%dmV current=%dmA temp_centiC=%s status=%s usb_online=%d slave=0x%x raw_uA=%d%s%s",
-        ++seq,sample.percent(),sample.mv(),sample.ma(),temp,sample.state(),sample.value[Usb],slave,sample.value[Current],input,charge);
+    if (batteryHold.percent || batteryHold.held) snprintf(hold,sizeof hold," limit=%u%% held=%d/%u rate_mA=%d/%d",batteryHold.percent,batteryHold.held,batteryHold.refused,
+        sample.has(Rate)?sample.value[Rate]:-1,sample.has(RateMost)?sample.value[RateMost]/1000:-1);
+    snprintf(line,sizeof line,"seq=%u capacity=%d%% voltage=%dmV current=%dmA temp_centiC=%s status=%s usb_online=%d slave=0x%x raw_uA=%d%s%s%s",
+        ++seq,sample.percent(),sample.mv(),sample.ma(),temp,sample.state(),sample.value[Usb],slave,sample.value[Current],input,charge,hold);
     report(line);
     if (seq==1) {
         IOLog("pong-adsp: %s\n",line);
@@ -478,6 +491,9 @@ static void worker(void *,wait_result_t) {
 #include "AudioExports.h"
 extern "C" mic_link *pong_mic_link(void){return &Audio::Mic::state;}
 extern "C" void pong_battery_pause(unsigned seconds) {__atomic_store_n(&pauseSeconds,seconds,__ATOMIC_RELEASE);}
+void pong_battery_wish(unsigned who,unsigned percent) {__atomic_store_n(limitWish+(who&1),percent,__ATOMIC_RELEASE);}
+extern "C" void pong_battery_limit(unsigned percent) {pong_battery_wish(0,percent);}
+extern "C" unsigned pong_battery_limited(void) {return __atomic_load_n(limitWish,__ATOMIC_ACQUIRE);}
 extern "C" int pong_adsp_summary(char *out,unsigned size) {
     if (__atomic_exchange_n(&summaryLock,1,__ATOMIC_ACQUIRE)) return EAGAIN;
     strlcpy(out,summary,size);
@@ -498,6 +514,7 @@ extern "C" int pong_adsp_launch(const uint8_t *data,bool start) {
 }
 
 extern "C" void pong_adsp_sleep(void) {IOSleep(1000);}
+extern "C" void pong_adsp_nap(void) {IOSleep(50);}
 extern "C" void pong_adsp_auto_check(void);
 extern "C" void pong_adsp_auto_done(void);
 static void checkAuto(void *,wait_result_t) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Battery.h against a made-up charger firmware: which question goes out when, what is made of the answers, and that no answer of one cable is
 // taken for another one's. The numbers of the properties are those of qti_battery_charger.c.
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,8 +50,8 @@ static bool was(uint32_t opcode, uint32_t number) { for (auto &p : asked) if (p 
 int main() {
   constexpr uint32_t Battery = 0x30, Cable = 0x32;
   firmware = {{{Battery, 0}, 2}, {{Battery, 2}, 1}, {{Battery, 4}, 8049}, {{Battery, 7}, 4150000}, {{Battery, 9}, -450000}, {{Battery, 12}, 2930},
-              {{Battery, 14}, 3700000}, {{Battery, 15}, 212}, {{Battery, 16}, 4700000}, {{Battery, 17}, 4400000}, {{Battery, 19}, 3000}, {{Battery, 20}, 30000},
-              {{Cable, 0}, 0}, {{Cable, 1}, 0}, {{Cable, 3}, 0}, {{Cable, 4}, 3000000}, {{Cable, 5}, 2000000}, {{Cable, 7}, 6}};
+              {{Battery, 14}, 3700000}, {{Battery, 15}, 212}, {{Battery, 16}, 4700000}, {{Battery, 17}, 4400000}, {{Battery, 11}, 9000000}, {{Battery, 19}, 3000}, {{Battery, 20}, 30000},
+              {{Cable, 0}, 0}, {{Cable, 1}, 0}, {{Cable, 3}, 0}, {{Cable, 4}, 3000000}, {{Cable, 5}, 2000000}, {{Cable, 7}, 6}, {{Cable, 16}, 9000}};
   round();
   SAY(sample.complete() && sample.percent() == 80 && sample.ma() == -450 && sample.temp(), "%d", sample.percent());
   SAY(sample.minutes() == 500 && was(Battery, 20) && !was(Battery, 19), "%d", sample.minutes());
@@ -140,6 +141,54 @@ int main() {
     Round r{}; r.number = 1; SAY(!r.asks(Charge), "charge"); r.measuring = true; SAY(r.asks(Charge) && !r.asks(ChargeFull), "measuring");
   }
 
+  // Charging ends at the wanted percentage and comes back two lower. The current is never more than the firmware's own most.
+  {
+    Sample s = sample;
+    s.valid |= 1u << RateMost; s.value[RateMost] = 9000000; s.value[Usb] = 1; s.value[Status] = 1;
+    Hold h{}; Query q; uint64_t now = 1000; unsigned set = 0; int32_t charge = 7000, limit = 9000; bool deaf = false, refuses = false;
+    const auto step = [&] {                             // five seconds: the DSP charges or the phone uses the battery
+      now += 5000;
+      if (!h.due(s, now)) return;
+      const int32_t rate = h.rate(s);
+      q.rate(rate); q.pending = true; ++set;
+      SAY(q.rates() && q.words[0] == 32778 && q.words[1] == 1 && q.words[2] == 0x33 && !q.words[3] && q.words[4] == 16 && (rate == 0 || rate == 9000), "%d", rate);
+      uint8_t reply[24]; const uint32_t w[] = {32778, 1, 0x33, 16, q.words[5], refuses};
+      for (int i = 0; i < 6; ++i) put(reply + 4 * i, w[i]);
+      const Sample before = s;
+      if (!deaf) q.receive(s, reply, 24);
+      SAY(!memcmp(&before, &s, sizeof s), "no reading");
+      h.done(rate, q.answered && q.agreed, now);
+      if (!deaf && !refuses) limit = rate;
+    };
+    const auto live = [&](int steps, int low, int high) {
+      for (int i = 0; i < steps; ++i) { charge += !s.value[Usb] ? -10 : limit ? 10 : -1; if (charge > 10000) charge = 10000; s.value[Capacity] = charge; step(); SAY(s.percent() >= low && s.percent() <= high, "%d%%", s.percent()); }
+    };
+    live(400, 70, 100); SAY(!set && s.percent() == 100, "touched without a limit");
+    charge = 7000; h.percent = 80; live(3000, 70, 80); SAY(set > 2 && limit == (h.held ? 0 : 9000), "%u", set);
+    charge = 7900; live(200, 78, 80); SAY(h.held && !limit, "held");
+    set = 0; charge = 8000; live(120, 78, 80); SAY(set == 1, "said %u times in ten minutes", set);
+    s.value[Usb] = 0; live(1, 70, 80); SAY(!h.held && limit == 9000, "nothing stays behind without a cable");
+    s.value[Usb] = 1; charge = 9000; live(2, 89, 90); SAY(h.held, "above it"); h.percent = 95; live(2, 89, 91); SAY(!h.held && limit == 9000, "a higher one");
+    h.percent = 80; refuses = true; set = 0; live(24, 89, 95); SAY(set >= 2 && set <= 3 && !h.held, "refused: %u tries in two minutes", set); refuses = false; live(13, 89, 95); SAY(h.held && !h.refused, "then taken");
+    h.percent = 0; deaf = true; live(14, 88, 95); SAY(h.held && h.refused >= 1, "no answer"); deaf = false; live(13, 88, 95); SAY(!h.held && limit == 9000, "until it works");
+    // A full one is used down to the limit first, once; after that the cable feeds the phone.
+    h = Hold{}; h.percent = 80; Pause p{}; charge = 10000; unsigned turned = 0;
+    for (int i = 0; i < 4000; ++i) {
+      charge -= p.paused ? 10 : 0; s.value[Capacity] = charge;
+      if (p.due(now, h.drains(s, p.paused))) {++turned; p.done(!p.paused, true);}
+      SAY(s.percent() >= 80 && p.paused == (i < 195 || s.percent() > 80), "%d%% in step %d", s.percent(), i);
+    }
+    SAY(turned == 2 && s.percent() == 80, "%u times", turned);
+    for (int over : {81, 82}) { s.value[Capacity] = over * 100; SAY(!h.drains(s, false) && h.drains(s, true), "%d", over); }
+    s.value[Capacity] = 9000; s.value[Usb] = 0; SAY(!h.drains(s, true), "without a cable"); s.value[Usb] = 1; h.percent = 0; SAY(!h.drains(s, true), "without a limit");
+    h.percent = 80; p = Pause{}; p.done(true, false); SAY(!p.due(now, h.drains(s, false)), "refused: not again"); p.paused = true; h.percent = 0; SAY(p.due(now, h.drains(s, true)), "always back");
+    for (int32_t bad : {0, 499999, 20000001, -1}) { s.value[RateMost] = bad; Hold n{}; n.percent = 80; SAY(!n.due(s, now), "%d is no current to come back to", bad); }
+    s.value[RateMost] = 9000000; s.valid &= ~(1u << RateMost); Hold n{}; n.percent = 80; SAY(!n.due(s, now), "unknown");
+  }
+
+  for (const auto &l : {std::array<unsigned, 3>{0, 0, 0}, {80, 0, 80}, {0, 85, 85}, {80, 85, 80}, {90, 85, 85}, {100, 85, 85}, {80, 100, 80}, {100, 100, 0}, {100, 0, 0}})
+    SAY(lowerLimit(l[0], l[1]) == l[2], "%u and %u: %u", l[0], l[1], lowerLimit(l[0], l[1]));
+
   // macOS hears at once what a person sees, the rest once a minute.
   Report report{};
   SAY(report.due(sample, 1000), "the first one");
@@ -151,6 +200,7 @@ int main() {
   SAY(change(Status, 1) && change(Status, 4), "charging");
   SAY(change(Capacity, 7949) && !change(Capacity, 7950 - 40), "percent");
   SAY(change(Health, 5), "health");
+  SAY(report.due(sample, 122000, true) && !report.due(sample, 122001, true), "held");
   if (!wrong) puts("times, charger, capacity, cycles and health, asked and told when they are due");
   return wrong != 0;
 }
