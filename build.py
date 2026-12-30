@@ -11,6 +11,7 @@ as they are now. The kernel is UniXNU 45d3308; all of this lies in a root of its
 Never touches the phone: boot the result with tools/pong-loop --image NAME --accept touch16. One quick image with a changed file: tools/pong-loop desk45d BOARD/PATH=FILE --no-boot.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -73,8 +74,9 @@ def build_base(loop, items):
     for _ in range(4):
         tag = f'{SRC}-{time.strftime("%m%d%H%M%S")}'
         p = subprocess.Popen([*loop['SSH'], f'python3 -IB {loop["kit"](OLD)} build {OLD} --as {SRC} --tag {tag}'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        p.stdin.write(data)
-        p.stdin.close()
+        with contextlib.suppress(BrokenPipeError):  # the connection is gone already: the code below says so
+            p.stdin.write(data)
+            p.stdin.close()
         result = relay = None
         for raw in p.stdout:
             line = raw.decode(errors='replace')
@@ -88,11 +90,16 @@ def build_base(loop, items):
         if relay:
             loop['sdk'](*relay)
             continue
+        if p.returncode == 255 and not result:  # ssh lost the connection; what runs there would wait for ever and hold up every later build
+            print('    connection lost, once more')
+            time.sleep(5)
+            subprocess.run([*loop['SSH'], f"pkill -f '[l]oop.py build {OLD} --as {SRC} --tag {tag}'"], stdin=subprocess.DEVNULL)
+            continue
         if not result or p.returncode or result['blocked'] or result['needs_accept'] or result['accepted']:
             sys.exit(f'the base does not build or does not pass: {result and (result["blocked"] + result["needs_accept"])}')
         print(f'base {tag}: {result["checks"]} checks passed, {len(result["changed"])} files differ from {OLD}')
         return tag
-    sys.exit('the base still needs Xcode after three relays')
+    sys.exit('no base after four tries')
 
 
 def relay(home):
