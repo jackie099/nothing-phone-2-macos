@@ -107,4 +107,6 @@ if [ -x $C/PongCamera.systemextension/Contents/MacOS/PongCamera ] && [ "$(sysctl
   for i in "" front_ main_; do sysctl -w kern.pong_camera_${i}auto=1 >/dev/null 2>&1; done
   launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$cam/$?
 fi
-echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) wifirest=$(sysctl -n kern.pong_wifi_rest) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
+# Turns nothing: it tells the sound driver which way the desktop is, so which of the two loudspeakers is on the left.
+[ -x /usr/local/bin/pong-rotate ] && /usr/local/bin/pong-rotate status >/dev/null 2>&1
+echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) wifirest=$(sysctl -n kern.pong_wifi_rest) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) turn=$(sysctl -n kern.pong_speaker_turn 2>/dev/null) sensors: $sens" >> $LOG
