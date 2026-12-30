@@ -83,7 +83,7 @@ struct Window {
 };
 Window observers, channels, pending, pdc;
 uint32_t channelCount, key, clockTime, ring;   // the channels of the blocks with the key, the time and the alarm
-bool canRing, dogStopped;
+bool canRing, dogStopped, down;
 pong_sleep_status status;
 volatile int source, displayToo;
 uint64_t alarms[PongAlarms];   // UTC, the relative one in seconds from the beginning of the sleep; 0 none
@@ -379,50 +379,67 @@ void displayUp() {
 // The only state in which our requests go. Wi-Fi and the USB port, with whatever hangs on them, are gone for as long as it lasts.
 bool deepest() {return armcpu_sleep_psci_control(0, 0) == 0x4100c344 && pong_sleep_votes_wanted();}
 
+// Down with everything that a sleep takes away, and up again, once each: the kernel's messages may skip a step (a sleep called off at the last moment).
+void goDown() {
+    source = PongWakeNone;
+    __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+    setAlarm();
+    count(status.sleeps);
+    IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
+    down = true;
+    if (deepest()) (void)pong_wifi_sleep(true);
+    // The programs have agreed to the sleep already, so little or nothing is left for the GPU to do.
+    status.gpuAnswer = -8;
+    if (status.gpuRests && &pong_gpu_park != nullptr) {
+        status.gpuAnswer = pong_gpu_park(1, 500);
+        IOLog("pong-sleep: GPU %s\n", status.gpuAnswer ? "stays on" : "off");
+    }
+    displayDown();
+    if (deepest()) (void)pong_usb_sleep(true);
+}
+void comeUp() {
+    if (!down) return;
+    down = false;
+    if (&pong_gpu_park != nullptr) (void)pong_gpu_park(0, 0);   // on its own thread, beside the rest of the wake; nothing if it was not off
+    displayUp();
+    (void)pong_usb_sleep(false);
+    (void)pong_wifi_sleep(false);
+}
+void awake(IOPMrootDomain *root) {
+    comeUp();
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+    count(status.wakes);
+    if (pong_sleep_by_user(source)) root->requestUserActive(root, "power key");
+    IOLog("pong-sleep: woke by %s after %llu ms\n", pong_sleep_woke_by(armcpu_sleep_stats.last_reason, source), armcpu_sleep_stats.asleep_ticks / 19200);
+}
+
 // Root domain's messages to drivers. Every change of what the system can do comes as a capability change; a dark wake (only for housekeeping,
 // macOS sleeps again soon) sends nothing else. macOS decides on a full wake itself, but it has to hear that there is a user.
 IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argument, vm_size_t) {
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    const bool asleep = __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+    if (asleep && (message == kIOMessageSystemWillNotSleep || message == kIOMessageSystemHasPoweredOn)) awake(root);
     if (message != kIOMessageSystemCapabilityChange || !argument) return kIOReturnSuccess;
     const auto &change = *static_cast<const IOPMSystemCapabilityChangeParameters *>(argument);
     const bool will = change.changeFlags & kIOPMSystemCapabilityWillChange;
     const bool from = change.fromCapabilities & kIOPMSystemCapabilityCPU, to = change.toCapabilities & kIOPMSystemCapabilityCPU;
     if (will && !to) {
-        source = PongWakeNone;
-        __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
-        setAlarm();
-        count(status.sleeps);
-        IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
-        if (deepest()) (void)pong_wifi_sleep(true);
-        // The programs have agreed to the sleep already, so little or nothing is left for the GPU to do.
-        status.gpuAnswer = -8;
-        if (status.gpuRests && &pong_gpu_park != nullptr) {
-            status.gpuAnswer = pong_gpu_park(1, 500);
-            IOLog("pong-sleep: GPU %s\n", status.gpuAnswer ? "stays on" : "off");
-        }
-        displayDown();
-        if (deepest()) (void)pong_usb_sleep(true);
-    }
-    // Registering brings a first message about what the system can do already: that is no wake.
-    if (!to || from || !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
-    IOPMrootDomain *root = IOService::getPMRootDomain();
-    const uint32_t reason = armcpu_sleep_stats.last_reason;
-    if (&pong_gpu_park != nullptr) (void)pong_gpu_park(0, 0);   // on its own thread, beside the rest of the wake; nothing if it was not off
-    if (will) {
-        displayUp();
-        (void)pong_usb_sleep(false);
-        (void)pong_wifi_sleep(false);
-        // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
-        if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
-        else if (pong_sleep_by_clock(reason, source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
-        // macOS plans these anew before each sleep.
-        alarms[PongAlarmRelative] = alarms[PongAlarmMaintenance] = alarms[PongAlarmService] = 0;
+        goDown();
         return kIOReturnSuccess;
     }
-    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
-    count(status.wakes);
-    if (pong_sleep_by_user(source)) root->requestUserActive(root, "power key");
-    IOLog("pong-sleep: woke by %s after %llu ms\n", pong_sleep_woke_by(reason, source), armcpu_sleep_stats.asleep_ticks / 19200);
-    return kIOReturnSuccess;   // maxWaitForReply stays 0: nothing to wait for
+    // Registering brings a first message about what the system can do already: that is no wake.
+    if (!to || from || !asleep) return kIOReturnSuccess;
+    if (!will) {
+        awake(root);
+        return kIOReturnSuccess;   // maxWaitForReply stays 0: nothing to wait for
+    }
+    comeUp();
+    // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
+    if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
+    else if (pong_sleep_by_clock(armcpu_sleep_stats.last_reason, source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
+    // macOS plans these anew before each sleep.
+    alarms[PongAlarmRelative] = alarms[PongAlarmMaintenance] = alarms[PongAlarmService] = 0;
+    return kIOReturnSuccess;
 }
 }
 

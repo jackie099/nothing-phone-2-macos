@@ -14,7 +14,7 @@ static unsigned checks;
 
 // ---- the kernel ----
 typedef int IOReturn; typedef unsigned natural_t; typedef unsigned long vm_size_t;
-enum {kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 1, kIOMessageSystemCapabilityChange,
+enum {kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 1, kIOMessageSystemWillNotSleep, kIOMessageSystemHasPoweredOn, kIOMessageSystemCapabilityChange,
       kIOPMSystemCapabilityWillChange = 1, kIOPMSystemCapabilityDidChange = 2, kIOPMSystemCapabilityCPU = 1};
 struct IOPMSystemCapabilityChangeParameters {uint32_t notifyRef, maxWaitForReply, changeFlags, reserved, fromCapabilities, toCapabilities;};
 static std::vector<std::string> said;
@@ -353,6 +353,24 @@ static void gpus() {
     round(true); CHECK(!pong_sleep_gpu(1, 0)); round(false);
 }
 
+// A sleep called off after the parts went off, or a wake of which only the end is told: everything is there again, once.
+static void calledOff() {
+    CHECK(pong_sleep_gpu(1, 1) == 1 && pong_sleep_display(1, 1) == 1); screen.darkAfter = 0;
+    others.wants = true; pong_sleep_deep(1, 0x4100c344);
+    for (int message : {kIOMessageSystemWillNotSleep, kIOMessageSystemHasPoweredOn}) {
+        const auto tell = [&] {interest(nullptr, nullptr, message, nullptr, nullptr, 0);};
+        const unsigned wakes = now().wakes, claimed = power.claimed, active = power.active;
+        tell(); CHECK(now().wakes == wakes);   // awake: nothing
+        change(Will, 9, 0); CHECK(others.wifi && others.usb && screen.off && gpu.parked);
+        const unsigned ons = gpu.on;
+        tell(); CHECK(!others.wifi && !others.usb && !screen.off && !gpu.parked && !sheng_system_sleeping && now().wakes == wakes + 1);
+        tell(); change(Will, 0, 9); change(Did, 0, 9);
+        CHECK(now().wakes == wakes + 1 && gpu.on == ons + 1 && power.claimed == claimed && power.active == active);
+        change(Will, 9, 0); change(Will, 0, 9); tell(); CHECK(!others.wifi && now().wakes == wakes + 2); change(Did, 0, 9); CHECK(now().wakes == wakes + 2);
+    }
+    pong_sleep_deep(1, 0); CHECK(!pong_sleep_gpu(1, 0) && !pong_sleep_display(1, 0));
+}
+
 int main() {
     clocks();
     const uint32_t started = 0xfffff800;   // the clock may run over while we are looking
@@ -441,7 +459,7 @@ int main() {
 
     display();
     deep();
-    gpus();
+    gpus(); calledOff();
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;
