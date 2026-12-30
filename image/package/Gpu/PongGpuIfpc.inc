@@ -10,11 +10,12 @@ static bool ifpcCounting;
 static int64_t ifpcClock[2];                // the CP's clock minus the GMU's, at the last switch on and off
 
 static bool sleeps() {return ifpc.free();}
-// The GMU's part is powered in state 5 and never turned off, so no look at its clocks each time: the doorbell comes through here.
+// The GMU's part is powered in state 5, but for the time that the gate is shut. So no look at its clocks each time: the doorbell comes
+// through here.
 static constexpr PongIfpcOps ifpcOps={nullptr,
-    [](void *,uint32_t reg,uint32_t *v) {*v=rd(windows[PongGpuGmu],gmOffset(reg));return failure()?1:0;},
-    [](void *,uint32_t reg,uint32_t v) {wr(windows[PongGpuGmu],gmOffset(reg),v);return failure()?1:0;},
-    [](void *,uint32_t v) {wr(windows[PongGpuCore],0x807*4,v);return failure()?1:0;},
+    [](void *,uint32_t reg,uint32_t *v) {*v=rd(windows[PongGpuGmu],gmOffset(reg));return bad()?1:0;},
+    [](void *,uint32_t reg,uint32_t v) {wr(windows[PongGpuGmu],gmOffset(reg),v);return bad()?1:0;},
+    [](void *,uint32_t v) {wr(windows[PongGpuCore],0x807*4,v);return bad()?1:0;},
     [](void *) {(void)barrier(nullptr);},
     [](void *) {return microseconds();},
     [](void *,unsigned us) {IODelay(us);},
@@ -28,11 +29,27 @@ static IfpcWho ifpcCaller()
     if(ml_at_interrupt_context())return IfpcHandler;
     return get_preemption_level() || !ml_get_interrupts_enabled()?IfpcSpinning:IfpcThread;
 }
+// A right to touch the GPU's registers, until leaveGpu(): to all of them, or with `core` false only to those outside GX. IfpcNone: refused.
+constexpr unsigned PoweredRight=IfpcIrq+1;
+static unsigned enterGpu(bool core,uint32_t reg)
+{
+    if(!gpuGate.enter(me(),0x03d00000ull+uint64_t(reg)*4))return IfpcNone;
+    if(!core)return PoweredRight;
+    const unsigned right=ifpc.enter(ifpcCaller(),reg);
+    if(!right)gpuGate.leave(me());
+    return right;
+}
+static void leaveGpu(unsigned right)
+{
+    if(!right)return;
+    if(right!=PoweredRight)ifpc.leave(right);
+    gpuGate.leave(me());
+}
 // For one register, or a few in a row. Who needs more holds GX around all of them (pong_gx_enter), or every one of them asks the GMU.
 struct GxRight {
-    unsigned right=IfpcNone;
-    GxRight(bool wanted,uint32_t reg) {if(wanted)right=ifpc.enter(ifpcCaller(),reg);}
-    ~GxRight() {ifpc.leave(right);}
+    const unsigned right;
+    GxRight(bool core,uint32_t reg):right(enterGpu(core,reg)) {}
+    ~GxRight() {leaveGpu(right);}
     GxRight(const GxRight &)=delete;
     GxRight &operator=(const GxRight &)=delete;
 };
@@ -46,8 +63,9 @@ static bool live()
 }
 
 extern "C" {
-unsigned pong_gx_enter(uint32_t reg) {return ifpc.enter(ifpcCaller(),reg);}
-void pong_gx_leave(unsigned right) {ifpc.leave(right);}
+unsigned pong_gx_enter(uint32_t reg) {return enterGpu(true,reg);}
+unsigned pong_cx_enter(uint32_t reg) {return enterGpu(false,reg);}
+void pong_gx_leave(unsigned right) {leaveGpu(right);}
 bool pong_gx_may_sleep(void) {return ifpc.free();}
 bool pong_gx_irq_enter(void) {return ifpc.enterIrq();}
 void pong_gx_irq_leave(void) {ifpc.leaveIrq();}
@@ -76,7 +94,9 @@ extern "C" int pong_gpu_ifpc_set(int on)
 {
     if(on!=0 && on!=1)return EINVAL;
     const char *why=nullptr;
-    if(__atomic_load_n(&state,__ATOMIC_ACQUIRE)!=5)why="the GPU does not run";
+    const GxRight powered(false,IfpcOobSet);
+    if(!powered.right)why="the GPU is parked";
+    else if(__atomic_load_n(&state,__ATOMIC_ACQUIRE)!=5)why="the GPU does not run";
     else if(!on)why=ifpc.stay();
     else if(PongIfpc::get(ifpc.dead))why=PongIfpc::get(ifpc.error);
     else if(gmu.ifpc!=2)why="the GMU was not told of IFPC at its start";
@@ -102,7 +122,7 @@ extern "C" int pong_gpu_ifpc_text(char *text,size_t size)
     if(!ifpcLock)return -1;
     auto n=[](const uint32_t &v) {return PongIfpc::get(v);};
     uint32_t gx=~0u,power=~0u,count=0;
-    if(!failure()) {
+    if(const GxRight powered(false,IfpcGxStatus);powered.right && !failure()) {
         (void)ifpc.read(IfpcGxStatus,&gx);
         (void)ifpc.read(IfpcPowerState,&power);
         if(ifpcCounting)(void)ifpc.read(IfpcCounterLow,&count);

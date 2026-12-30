@@ -3,7 +3,7 @@ namespace Bridge {
 using namespace Dbg;
 extern "C" uintptr_t pong_dbg_ufs(void);
 extern "C" uintptr_t pong_dbg_gpu_map(unsigned,unsigned);
-extern "C" unsigned pong_dbg_gx_enter();
+extern "C" unsigned pong_dbg_gx_enter(bool core);
 extern "C" void pong_dbg_gx_leave(unsigned);
 extern "C" int pong_dbg_hfi(const unsigned *,unsigned,unsigned *,unsigned *);
 extern "C" unsigned pong_dbg_level(void);
@@ -22,15 +22,17 @@ static uintptr_t mapped(unsigned dev){
     if(!va[dev])va[dev]=map(w.base,w.size);
     return va[dev];
 }
-// The GPU's core may be asleep (kern.pong_gpu_ifpc): awake for the whole step. A step for another device has nothing to do with it.
+// The GPU's core may be asleep (kern.pong_gpu_ifpc): awake for the whole step. All of the GPU may be without power (kern.pong_gpu_park):
+// then the step is refused. A step for another device has nothing to do with it.
 struct GpuAwake {
+    const bool wanted;
     unsigned right=0;
-    explicit GpuAwake(bool wanted){if(wanted)right=pong_dbg_gx_enter();}
+    explicit GpuAwake(unsigned dev):wanted(dev==GPU || dev==GMU || dev==GPUCC){if(wanted)right=pong_dbg_gx_enter(dev==GPU);}
     ~GpuAwake(){pong_dbg_gx_leave(right);}
 };
 static int memoryOp(const Step &s,unsigned *v,unsigned &n){
-    const GpuAwake awake(s.dev==GPU);
-    if(s.dev==GPU && !awake.right)return ENXIO;
+    const GpuAwake awake(s.dev);
+    if(awake.wanted && !awake.right)return ENXIO;
     if(s.dev==MDSS_CB3) {
         // Never follow a changed stream to a different bank. Verify the
         // Cape route before every CB3 read, including sequence steps.

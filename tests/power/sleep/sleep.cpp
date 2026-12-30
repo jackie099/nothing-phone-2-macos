@@ -147,6 +147,12 @@ extern "C" int pong_dispcold_restore(void) {
 typedef int boolean_t;
 static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
+// The GPU's driver: what it was told, and how it answers.
+static struct {unsigned off = 0, on = 0; int answer = 0; bool parked = false;} gpu;
+extern "C" int pong_gpu_park(int on, uint32_t ms) {
+    if (on) {CHECK(ms == 500); ++gpu.off; gpu.parked = !gpu.answer; return gpu.answer;}
+    CHECK(!ms); ++gpu.on; gpu.parked = false; return 0;
+}
 static int32_t dog(uint64_t what, uint64_t a, uint64_t b, uint64_t *answer) {
     ++hound.calls;
     if (what == 0x86000007) {++fed; return 0;}
@@ -249,7 +255,7 @@ static void deep() {
     const unsigned dropped = votesDropped;
     sleep(20); CHECK(!before() && votesWritten == 1 && now().votes == 7 && votesDropped == dropped); after(); CHECK(votesDropped == dropped + 1); wake();
     hound.deaf = true; pong_sleep_dog(1, 0); sleep(20); CHECK(before() && votesWritten == 2 && votesDropped == dropped + 2); after(); wake(); hound.deaf = false;
-    // The flash: parked before the votes, back after them; the rails go only when it is, its clocks are off and the display side is off too.
+    // The flash: parked before the votes, back after them; the rails go only when it is, its clocks are off, and the display side and the GPU are off too.
     CHECK(!parks && !unparks && may == PongMayBuses);
     noFlash = -1; CHECK(pong_sleep_flash(1, 2) == -1 && !pong_sleep_flash(0, 0)); noFlash = 0;
     pong_sleep_dog(1, 1);
@@ -264,12 +270,15 @@ static void deep() {
     one(1, 0, 0, "park votes drop unpark ", 0);
     one(2, 0, 0, "stop votes drop unpark ", 0);   // the display runs
     CHECK(pong_sleep_display(1, 1) == 1);
+    one(2, 0, 0, "stop votes drop unpark ", 0);   // the GPU does
+    CHECK(pong_sleep_gpu(1, 1) == 1);
+    gpu.answer = -1; one(2, 0, 0, "stop votes drop unpark ", 0); gpu.answer = 0;
     one(1, 0, 0, "park votes drop unpark ", 0);
     one(2, 0, 0, "stop votes drop unpark ", 1);
     one(2, -11, 0, "stop votes drop unpark ", 0);
     one(2, 0, 1, "stop votes drop unpark ", 1);
     screen.save = -2; one(2, 0, 0, "stop votes drop unpark ", 0); screen.save = 0;
-    CHECK(!pong_sleep_display(1, 0)); screen.saves = 0;
+    CHECK(!pong_sleep_display(1, 0) && !pong_sleep_gpu(1, 0)); screen.saves = 0;
     parkSays = 0; unparkSays = -2; sleep(20); CHECK(!before()); after(); CHECK(panics == 1); wake(); unparkSays = 0;   // the disk is gone
     CHECK(!pong_sleep_flash(1, 0));
     // The processor's own timer came first: for macOS that is the clock too.
@@ -295,6 +304,24 @@ static void display() {
     screen.failures = 2; down(0); CHECK(!up() && screen.off); down(0); CHECK(up());   // the panel's worker asks again; here the next wake does
     CHECK(!pong_sleep_display(1, 0)); const unsigned n = screen.saves; down(0); CHECK(screen.saves == n); CHECK(up());
     CHECK(power.claimed == claims);
+}
+
+// The GPU goes off with the system only if it was asked for, and comes back with the first word of a wake.
+static void gpus() {
+    auto round = [](bool off) {
+        const unsigned offs = gpu.off, ons = gpu.on;
+        change(Will, 15, 9); change(Did, 15, 9); CHECK(gpu.off == offs && gpu.on == ons);   // only the screen
+        change(Will, 9, 0); CHECK(gpu.off == offs + off && gpu.on == ons && gpu.parked == (off && !gpu.answer));
+        change(Did, 9, 0); CHECK(gpu.off == offs + off && gpu.on == ons);
+        given->prepare(); given->restore(); armcpu_sleep_stats.last_reason = 2;
+        change(Will, 0, 9); CHECK(!gpu.parked && gpu.on == ons + 1);
+        change(Did, 0, 9); change(Will, 9, 15); change(Did, 9, 15); CHECK(!gpu.parked && gpu.off == offs + off);
+    };
+    CHECK(!pong_sleep_gpu(0, 0)); round(false);
+    CHECK(pong_sleep_gpu(1, 1) == 1); round(true);
+    CHECK(!now().gpuAnswer);
+    gpu.answer = -1; round(true); CHECK(now().gpuAnswer == -1); gpu.answer = 0;   // busy: the phone sleeps all the same
+    round(true); CHECK(!pong_sleep_gpu(1, 0)); round(false);
 }
 
 int main() {
@@ -385,6 +412,7 @@ int main() {
 
     display();
     deep();
+    gpus();
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;

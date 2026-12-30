@@ -84,6 +84,9 @@ public:
         ready_=false;
         return smmu_.disable();
     }
+    /* After a time without power: the bank and its streams as they were, with the kernel's table in TTBR0. Every address space keeps its
+     * tables and its ASID, they are in memory. */
+    IOReturn powerBack() {return ready_?smmu_.again():kIOReturnNotReady;}
     bool ready() const {return ready_;}
     /* The GPU address size of every table of this bank (ias). */
     unsigned inputBits() const {return input_bits_;}

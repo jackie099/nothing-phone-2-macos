@@ -1,8 +1,9 @@
 #!/bin/bash
-# run.sh [sleep|mistakes|governor|clients|restart|alarm|imports|tables ...]: host tests of the GPU's kernel part, on the Mac (arm64). They compile the files of
-# image/ as they are against small models of the hardware. No phone. Everything without a name, about half a minute.
+# run.sh [sleep|park|mistakes|governor|clients|restart|alarm|imports|tables ...]: host tests of the GPU's kernel part, on the Mac (arm64). They compile the files of
+# image/ as they are against small models of the hardware. No phone. Everything without a name, about a minute.
 #   sleep      the GMU's start with and without the IFPC message, and who may touch the GPU's core while it may be off (PongGpuIfpc.h)
-#   mistakes   breaks PongGpuIfpc.h on purpose, 12 times; `sleep` has to notice each
+#   park       the GPU without power and back (PongGpuPark.inc), with each step failing and each register refused; a touch without power ends it
+#   mistakes   breaks PongGpuIfpc.h and the park on purpose, 12 and 18 times; `sleep` and `park` have to notice each
 #   governor   the clock: tables, votes, both rules, faults, limits
 #   clients    who may use the GPU beside WindowServer, and what a hang of one does to the others
 #   restart    the GPU's restart after a hang and the picture of it for kern.pong_gpu_hang
@@ -29,6 +30,10 @@ start() {
 }
 owner() {  # sanitizer
   clang++ -std=c++17 "${strict[@]}" -fsanitize=$1 -I "$gpu" "$here/sleep/ifpc.cpp" -o "$work/ifpc-$1" && "$work/ifpc-$1" 3000
+}
+park() {
+  local t=$work/park; mkdir "$t"
+  bash "$here/park/build.sh" "$t" "${strict[@]}" -fsanitize=address,undefined && "$t/test"
 }
 governor() {
   local f t=$work/governor; mkdir "$t"
@@ -73,12 +78,13 @@ tables() {
   clang -std=c11 "${strict[@]}" -fsanitize=address,undefined -I "$gpu" "$here/tables/context.c" "$gpu/ArmSmmu4K/ArmSmmu4KContext.c" -o "$work/tables" && "$work/tables"
 }
 
-for part in ${@:-sleep governor clients restart alarm imports tables mistakes}; do
+for part in ${@:-sleep park governor clients restart alarm imports tables mistakes}; do
   case $part in
     sleep) check 'sleep, start of the GMU' start; for s in address,undefined thread; do check "sleep, owner of the core ($s)" owner $s; done;;
-    mistakes) wait; check 'mistakes in the owner of the core' python3 -IB "$here/sleep/mutants.py" "$gpu/PongGpuIfpc.h" "$work"; wait;;  # three at a time by itself
+    mistakes) wait; check 'mistakes in the owner of the core' python3 -IB "$here/sleep/mutants.py" "$gpu/PongGpuIfpc.h" "$work"; wait  # three at a time by itself
+      check 'mistakes in the park' python3 -IB "$here/park/mutants.py" "$gpu" "$work"; wait;;
     clients) for s in address,undefined thread; do check "clients ($s)" clients $s; done;;
-    governor|restart|alarm|imports|tables) check $part $part;;
+    park|governor|restart|alarm|imports|tables) check $part $part;;
     *) echo "unknown: $part"; exit 2;;
   esac
 done

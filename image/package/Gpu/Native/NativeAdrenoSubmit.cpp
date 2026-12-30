@@ -1937,6 +1937,15 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
     native_adreno_stall_hang=(uint32_t)stats_.hangs;
     return kIOReturnSuccess;
 }
+IOReturn NativeAdrenoSubmit::resumed()
+{
+    if(!attached_ || poisoned_ || outstanding() || preemption())return kIOReturnNotReady;
+    progress_retries_=0;
+    if(!table_mode_)return kIOReturnSuccess;
+    if(!write_table_ || write_table_(table_cookie_,vm_->ttbr0()))return poison();
+    if(table_mode_==2)ring(0)->tableInstalled(vm_->ttbr0());
+    table_vm_=vm_;return kIOReturnSuccess;
+}
 IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *clock,
     NativeAdrenoRecovery *out,uint32_t fault_status)
 {

@@ -365,6 +365,9 @@ public:
      * most DRM_MSM_HANGCHECK_PROGRESS_RETRIES (3) checks in a row on one fence). A stranded job or a dead switch still in
      * flight also requests recovery, even if the newest fence has completed. */
     IOReturn hangCheck(bool *hung);
+    /* The GPU was without power, with every job finished before: the CP runs on an empty ring and the bank has the kernel's table again.
+     * The next submission of each VM switches to its own, as after recover(). */
+    IOReturn resumed();
     /* A fault or hang retires the guilty fence and replays later jobs. A scheduling rescue replays every unfinished job from
      * oldest onward. fault_status selects fault recovery even when a ring switch stranded pending work. The guilty VM receives
      * noteHang; an unusable VM gets empty commands on replay. Callers serialize this with every other method. */

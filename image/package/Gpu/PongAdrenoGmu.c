@@ -87,6 +87,43 @@ static PongGpuStatus prerequisites(PongGpuGmuDevice *d,const PongGpuGmuConfig *c
     if(d->attempted)return PongGpuBusy;
     return d->io.platform_ready(d->io.cookie)?PongGpuPrerequisite:PongGpuSuccess;
 }
+enum {RscRequest=0x23b07,RscAnswer=0x23b08}; /* GEN7_GMU_RSCC_CONTROL_REQ, _ACK */
+static PongGpuStatus poll_rsc(PongGpuGmuDevice *d,uint32_t reg,uint32_t mask,uint32_t want)
+{
+    uint32_t v;
+    for(unsigned n=0;n<1000;n++) {
+        if(rd(d,PongGpuRscc,reg*4,&v))return PongGpuIo;
+        if((v&mask)==want)return PongGpuSuccess;
+        if(d->io.wait_us(d->io.cookie,10))return PongGpuIo;
+    }
+    return PongGpuTimeout;
+}
+PongGpuStatus PongAdrenoGmuSleepRsc(PongGpuGmuDevice *d)
+{
+    PongGpuGmuResult r={0};
+    PongGpuStatus status=PongGpuIo;
+    if(core_write(d,GEN7_GMU_CM3_SYSRESET,1,&r) || d->io.barrier(d->io.cookie) ||
+       core_write(d,RscRequest,1,&r) || d->io.barrier(d->io.cookie))return PongGpuIo;
+    status=poll_rsc(d,GEN7_GPU_RSCC_RSC_STATUS0_DRV0,1u<<16,1u<<16);
+    if(core_write(d,RscRequest,0,&r) || d->io.barrier(d->io.cookie))return PongGpuIo;
+    if(!status)d->rsc_asleep=1;
+    return status;
+}
+/* gen7_rscc_wakeup_sequence */
+static PongGpuStatus wake_rsc(PongGpuGmuDevice *d,PongGpuGmuResult *r)
+{
+    if(core_write(d,RscRequest,2,r) || d->io.barrier(d->io.cookie))return PongGpuIo;
+    PongGpuStatus status=poll(d,RscAnswer,2,2,r);
+    if(!status)status=poll_rsc(d,GEN7_RSCC_SEQ_BUSY_DRV0,~0u,0);
+    if(core_write(d,RscRequest,0,r) || d->io.barrier(d->io.cookie))return PongGpuIo;
+    if(!status)d->rsc_asleep=0;
+    return status;
+}
+void PongAdrenoGmuForget(PongGpuGmuDevice *d,int reload)
+{
+    *d=(PongGpuGmuDevice){.io=d->io,.ifpc=d->ifpc?1:0,.again=1,
+        .rsc_loaded=reload?0:d->rsc_loaded,.rsc_asleep=d->rsc_asleep};
+}
 PongGpuStatus PongAdrenoGmuStart(PongGpuGmuDevice *d,const PongGpuGmuConfig *c,PongGpuGmuResult *r)
 {
     if(!r)return PongGpuArgument;
@@ -100,14 +137,21 @@ PongGpuStatus PongAdrenoGmuStart(PongGpuGmuDevice *d,const PongGpuGmuConfig *c,P
     if(AdrenoFirmwarePlanGmu(c->firmware,c->firmware_bytes,regions,3,blocks,32,&count)!=AdrenoFirmwareSuccess)
         return PongGpuFirmware;
     r->step="FAIL GMU CM3 reset check";
+    if(d->again && (core_write(d,GEN7_GMU_CM3_SYSRESET,1,r) || d->io.barrier(d->io.cookie)))return PongGpuIo;
     if(core_read(d,GEN7_GMU_CM3_SYSRESET,&value))return PongGpuIo;
     if(value!=1)return PongGpuBusy;
+    if(d->rsc_asleep) {
+        r->step="FAIL GMU RSC wake";
+        status=wake_rsc(d,r);
+        if(status && d->rsc_loaded)return status;
+    }
     r->step="FAIL GMU RSC idle check";
     if(rd(d,PongGpuRscc,GEN7_RSCC_SEQ_BUSY_DRV0*4,&value))return PongGpuIo;
     if(value)return PongGpuBusy;
     r->step="FAIL GMU HFI stopped check";
     if(core_read(d,GEN7_GMU_HFI_CTRL_STATUS,&value))return PongGpuIo;
-    if(value&1)return PongGpuBusy;
+    /* CX keeps some registers through its power-off, and the CM3 is in reset: a word of the session before says nothing then. */
+    if((value&1) && !d->again)return PongGpuBusy;
     d->attempted=1;r->phase=1;r->resources_must_retain=1;
     static const struct {uint32_t reg,value;} setup[]={
         {GEN7_GPU_RSCC_RSC_STATUS0_DRV0,1u<<24},{GEN7_RSCC_PDC_SLAVE_ID_DRV0,1},
@@ -122,14 +166,19 @@ PongGpuStatus PongAdrenoGmuStart(PongGpuGmuDevice *d,const PongGpuGmuConfig *c,P
     };
     status=PongGpuIo;
     r->step="FAIL GMU RSC setup";
-    for(unsigned i=0;i<sizeof(setup)/sizeof(setup[0]);i++)
+    for(unsigned i=0;!d->rsc_loaded && i<sizeof(setup)/sizeof(setup[0]);i++)
         if(wr(d,PongGpuRscc,setup[i].reg*4,setup[i].value,r))goto failed;
     r->step="FAIL GMU PDC/CX setup";
-    if(wr(d,PongGpuPdc,GEN7_PDC_GPU_SEQ_START_ADDR*4,0,r) ||
-       wr(d,PongGpuPdc,GEN7_PDC_GPU_ENABLE_PDC*4,0x80000001,r) ||
+    if((!d->rsc_loaded && (wr(d,PongGpuPdc,GEN7_PDC_GPU_SEQ_START_ADDR*4,0,r) ||
+       wr(d,PongGpuPdc,GEN7_PDC_GPU_ENABLE_PDC*4,0x80000001,r))) ||
        core_write(d,GEN7_GPU_GMU_CX_GMU_CX_FALNEXT_INTF,1,r) ||
        core_write(d,GEN7_GPU_GMU_CX_GMU_CX_FAL_INTF,1,r) ||
        wr(d,PongGpuCxMisc,GEN7_GPU_CX_MISC_TCM_RET_CNTL*4,1,r))goto failed;
+    d->rsc_loaded=1;d->rsc_asleep=0;
+    /* gen7_gmu_irq_enable clears both words, gen7_gmu_pwrctrl_suspend the fence and its flags. An old answer or fault would be taken for one
+     * of the new session. */
+    if(d->again && (core_write(d,GEN7_GMU_HFI_CTRL_INIT,0,r) || core_write(d,GEN7_GMU_GMU2HOST_INTR_CLR,~0u,r) ||
+       core_write(d,0x23b04,~0u,r) || core_write(d,0x23b14,7,r) || core_write(d,0x23b10,0,r)))goto failed;
     const PongGpuMemory *m[]={&c->cache,&c->dummy,&c->hfi,&c->log};
     for(unsigned n=0;n<4;n++)for(size_t i=0;i<m[n]->bytes/4;i++)m[n]->cpu[i]=0;
     r->step="FAIL GMU TCM upload";

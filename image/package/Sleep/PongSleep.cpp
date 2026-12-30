@@ -52,6 +52,7 @@ int pong_ufs_park_ready(void), pong_ufs_park(int stop), pong_ufs_unpark(void);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 int pong_panel_get(int);   // Panel/Panel.h
+int pong_gpu_park(int on, uint32_t ms) __attribute__((weak_import));   // PongAdrenoPlatform.cpp, in an image with the GPU's driver
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
 }
 
@@ -289,8 +290,8 @@ int suspendTick() {
     status.parked = -8;   // not asked
     if (armcpu_sleep_psci_control(0, 0) == 0x4100c344) {   // the only state in which anybody applies votes
         if (status.flash) status.parked = pong_ufs_park(status.flash > 1);
-        // The display's rail stands on the main rail (Linux: mmcx_w_cx_parent), so all of them go or none.
-        const bool all = status.flash > 1 && !status.parked && pong_dispcold_off();
+        // The display's rail stands on the main rail (Linux: mmcx_w_cx_parent), so all of them go or none, and only without their users.
+        const bool all = status.flash > 1 && !status.parked && !status.gpuAnswer && pong_dispcold_off();
         status.votes = pong_sleep_votes_write(PongMayBuses | (all ? PongMayRails | PongMayDisplay : 0));
     }
     feed();
@@ -373,12 +374,19 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
         setAlarm();
         count(status.sleeps);
         IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
+        // The programs have agreed to the sleep already, so little or nothing is left for the GPU to do.
+        status.gpuAnswer = -8;
+        if (status.gpuRests && &pong_gpu_park != nullptr) {
+            status.gpuAnswer = pong_gpu_park(1, 500);
+            IOLog("pong-sleep: GPU %s\n", status.gpuAnswer ? "stays on" : "off");
+        }
         displayDown();
     }
     // Registering brings a first message about what the system can do already: that is no wake.
     if (!to || from || !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
     IOPMrootDomain *root = IOService::getPMRootDomain();
     const uint32_t reason = armcpu_sleep_stats.last_reason;
+    if (&pong_gpu_park != nullptr) (void)pong_gpu_park(0, 0);   // on its own thread, beside the rest of the wake; nothing if it was not off
     if (will) {
         displayUp();
         // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
@@ -432,6 +440,10 @@ extern "C" int pong_sleep_display(int set, int on) {
 extern "C" int pong_sleep_dog(int set, int runs) {
     if (set) status.dogRests = !runs;
     return !status.dogRests;
+}
+extern "C" int pong_sleep_gpu(int set, int rests) {
+    if (set) status.gpuRests = rests;
+    return status.gpuRests;
 }
 // For tests: the clock rings while the phone is awake (kern.pong_sleep_stats counts it), 0 takes it back.
 extern "C" int pong_sleep_ring(uint32_t after) {

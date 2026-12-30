@@ -309,6 +309,17 @@ struct PongIfpc {
     }
     void allow() {__atomic_fetch_sub(&barred,1u,__ATOMIC_SEQ_CST);}
 
+    /* The GMU was off and started again, and GX is held for good as at the first start. No one else is inside then, but for those who only
+     * wait to be let in: they stay counted. */
+    void restarted()
+    {
+        refs=0;
+        released=lookedAt=0;
+        put(slept,0u);
+        put(spent,0u);
+        put(mode,uint32_t(IfpcHeld));
+    }
+
     /* AO_HOST_INTERRUPT_STATUS as a fault: watchdog, bus error, and a dropped write unless GX may sleep, for the doorbell's are expected
      * then. `was`: free() from before the word was read. */
     uint32_t aoFault(uint32_t ao,bool was)

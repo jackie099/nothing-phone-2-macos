@@ -2181,6 +2181,40 @@ extern "C" bool native_adreno_preempt_irq()
     IOLockUnlock(g.lock);
     return done;
 }
+/* PongGpuPark.inc: the GPU goes without power for a while. Every job is finished first and no other one comes, for the lock stays taken:
+ * who wants the GPU then waits for it, as behind any other owner of the lock, and nobody sees an error. False: still busy after `ms`, or
+ * nothing to hold. True: the caller's thread has the lock until native_adreno_release(). */
+extern "C" bool native_adreno_hold(uint32_t ms)
+{
+    if(!__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || !g.submit)return false;
+    const uint64_t end=native_adreno_now_us()+uint64_t(ms)*1000;
+    IOLockLock(g.lock);
+    for(;;) {
+        waitRetireIdleLocked();
+        if(stopOnFatalLocked() || pong_gpu_state()!=5 || g.submit->preemption())break;
+        const IOReturn status=g.submit->waitAll(&g.clock,20000);
+        if(!status) {
+            publishSharedStatus();
+            (void)wakeReadyWaitersLocked();
+            return true;
+        }
+        if((status!=kIOReturnTimeout && status!=kIOReturnBusy) || native_adreno_now_us()>=end)break;
+        /* As drainShared(): if a job hangs, the hang check needs the lock. */
+        IOLockUnlock(g.lock);
+        IOSleep(5);
+        IOLockLock(g.lock);
+    }
+    IOLockUnlock(g.lock);
+    return false;
+}
+/* `again`: the power was off in between and the GPU was started anew. */
+extern "C" void native_adreno_release(bool again)
+{
+    if(again && pong_gpu_state()==5)
+        if(const IOReturn status=g.submit->resumed()) {diag("GPU resumed",status);pong_gpu_held_failed();}
+    publishSharedStatus();
+    IOLockUnlock(g.lock);
+}
 /* For the display's direct scanout (NativeLegacyDisplay): the newest fence handed out and the newest one the CP has written. The compositor
  * submits a frame's swap when its command buffer is scheduled, not when the GPU finished it; a display that reads the surface itself waits
  * for the fences handed out before the swap arrived. False before the GPU is published. */

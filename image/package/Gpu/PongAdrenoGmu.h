@@ -54,6 +54,8 @@ typedef struct {
     unsigned attempted,poisoned,fw_ready,hfi_ready,power_attempted,power_started;
     unsigned gpu_held;  /* OOB_GPU was answered. From then on PongGpuIfpc.h owns it, and may give it back for a while. */
     unsigned ifpc;      /* 0 don't, 1 tell the firmware of IFPC at its start, 2 it took it, 3 it refused */
+    unsigned again;     /* not the first start: words of the session before may still be there */
+    unsigned rsc_loaded,rsc_asleep;     /* the RSC has its program; PongAdrenoGmuSleepRsc put it to sleep */
 } PongGpuGmuDevice;
 typedef struct {
     unsigned phase,writes,fw_ready,hfi_ready,resources_must_retain;
@@ -71,6 +73,11 @@ typedef struct {
  * backing. Only a later hardware quiesce can authorize release.
  */
 PongGpuStatus PongAdrenoGmuStart(PongGpuGmuDevice *,const PongGpuGmuConfig *,PongGpuGmuResult *);
+/* gen7_rscc_sleep_sequence: CM3 in reset, then the RSC gives back what it holds of the GPU at the RPMh. The next start wakes it again. */
+PongGpuStatus PongAdrenoGmuSleepRsc(PongGpuGmuDevice *);
+/* CX was turned off, nothing of the session is left: ready for the next PongAdrenoGmuStart. `reload`: that did not work before, so trust
+ * nothing of the RSC and write its program anew. */
+void PongAdrenoGmuForget(PongGpuGmuDevice *,int reload);
 typedef struct {
     unsigned phase,published,acknowledged,polls,resources_must_retain;
     uint32_t command,header,firmware_error;

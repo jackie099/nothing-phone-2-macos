@@ -39,6 +39,18 @@ IOReturn NativeAdrenoSmmuContext::attach(const ArmSmmu4KStream *routes,size_t co
     attached_=true;
     return kIOReturnSuccess;
 }
+IOReturn NativeAdrenoSmmuContext::again()
+{
+    if(!attached_ || poisoned_)return kIOReturnBadArgument;
+    const ArmSmmu4KStreamState before=streams_;
+    program_status_=ArmSmmu4KProgramDisabledContext(&io_,bank_,&config_,poll_budget_,&program_);
+    if(program_status_!=ArmSmmu4KSuccess)return kIOReturnIOError;
+    streams_={};
+    attach_status_=ArmSmmu4KAttachStreams(&io_,&streams_,before.streams,before.count,bank_,&config_,&routes_);
+    if(attach_status_==ArmSmmu4KSuccess)return kIOReturnSuccess;
+    streams_=before;
+    return kIOReturnIOError;
+}
 IOReturn NativeAdrenoSmmuContext::observe() const
 {
     if(!programmed_ || poisoned_)return kIOReturnBadArgument;

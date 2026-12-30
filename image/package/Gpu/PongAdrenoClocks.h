@@ -55,6 +55,9 @@ PongClockStatus PongAdrenoWaitCxBranch(const PongClockOps *,unsigned,PongClockRe
  * while a partially started master may still issue traffic.
  */
 PongClockStatus PongAdrenoEnableCxClocks(const PongClockOps *,PongClockState *,PongClockResult *);
+/* The way back, for a start that follows with a cleared state. The GMU is in reset, GX is off and nothing of CX is touched from here on.
+ * CFG_AHB stays on, as the vendor's driver leaves it: without it the GPUCC itself cannot be read. Takes a half finished start too. */
+PongClockStatus PongAdrenoDisableCxClocks(const PongClockOps *,PongClockState *,PongClockResult *);
 #ifdef __cplusplus
 }
 #endif

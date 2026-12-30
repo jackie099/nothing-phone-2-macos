@@ -33,6 +33,7 @@ extern "C" int get_preemption_level(void);
 // PongGpuIfpc.inc: whether the GPU's core (GX) may sleep, and the right to touch it
 extern "C" {
 unsigned pong_gx_enter(uint32_t);
+unsigned pong_cx_enter(uint32_t);       // while the GPU has power at all (PongGpuPark.h), whether GX sleeps or not
 void pong_gx_leave(unsigned);
 bool pong_gx_may_sleep(void);
 bool pong_gx_irq_enter(void);
@@ -70,6 +71,7 @@ struct Device {
     OSSharedPtr<IOMemoryMap> zap_map;
     PongZapState zap{};
     size_t bank_offset = 0;
+    unsigned slots[gpu_stream_count] = {};      // the SMMU's places for gpu_sids
     unsigned input_bits = 0, output_bits = 0;
     bool prepared = false, started = false, poisoned = false, irq_attached = false;
     bool ifpc = false;      // the GMU was told of IFPC (pong-gpu-ifpc)
@@ -248,6 +250,11 @@ static bool faulted(bool stalled=false,bool preserve=false)
 static thread_call_t rescue_call;
 static void rescue(thread_call_param_t,thread_call_param_t)
 {
+    struct Powered {
+        const unsigned right=pong_cx_enter(GEN7_RBBM_INT_0_STATUS);
+        ~Powered() {pong_gx_leave(right);}
+    } powered;
+    if (!powered.right) return;     // Parked: nothing is left to handle, and the way back lets the interrupt in again
     const Awake up;
     if (!up.right || pong_gx_irq_blocked()>=4) {
         __atomic_fetch_or(&gpu->irq_fatal, 0x80000000u, __ATOMIC_RELEASE);
@@ -575,6 +582,34 @@ extern "C" int pong_iris_scm(unsigned call,uint64_t metadata,int64_t *answer)
     return rc || transport || secure!=(call==0);
 }
 
+// The GPU's four routes, each refused until its bank is ready.
+static bool fault_routes(bool ex)
+{
+    for (unsigned i = 0; i < gpu_stream_count; i++)
+        if (!sw(0xc00 + gpu->slots[i] * 4, 0x20000) ||
+            !sw(0x800 + gpu->slots[i] * 4, (ex ? 0 : 0x80000000u) | gpu_sids[i]) ||
+            !sw(0xc00 + gpu->slots[i] * 4, 0x20000 | (ex ? 1024 : 0)))
+            return cp_failed("FAIL GPU program route",i,gpu->slots[i]);
+    return true;
+}
+static bool flush_bank()
+{
+    const size_t bank = gpu->bank_offset;
+    if (!sw(bank + 0x618, 0) || !sw(bank + 0x7f0, 0)) return cp_failed("FAIL GPU bank TLB invalidate");
+    const uint64_t b = now(nullptr);
+    while (sr(bank + 0x7f4) & 1u) {
+        if (now(nullptr) - b >= 2000) return cp_failed("FAIL GPU bank TLB timeout");
+        IODelay(1);
+    }
+    return !gpu->poisoned || cp_failed("FAIL GPU bank TLB status");
+}
+/* SM8475 qcom,qsmmu-v500 ACTLR = 0x32b. */
+static bool set_actlr()
+{
+    constexpr uint32_t actlr = 0x32b;
+    return sw(gpu->bank_offset + 4, actlr) && sr(gpu->bank_offset + 4) == actlr;
+}
+
 IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
 {
     if (gpu || !ops || !ops->record) return kIOReturnBadArgument;
@@ -627,30 +662,17 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
     const size_t bank = size_t(pages) * 4096;
     gpu->bank_offset = bank;
     if (!sw(bank, 0) || sr(bank) || gpu->poisoned) return cp_error("FAIL GPU bank disable");
-    /* SM8475 qcom,qsmmu-v500 ACTLR = 0x32b. */
-    constexpr uint32_t actlr = 0x32b;
-    if (!sw(bank + 4, actlr) || sr(bank + 4) != actlr) return cp_error("FAIL GPU bank ACTLR");
+    if (!set_actlr()) return cp_error("FAIL GPU bank ACTLR");
     if ((sr(bank + 0x58) & SmmuContextFaultMask) || gpu->poisoned) return cp_error("FAIL GPU bank FSR");
-    for (unsigned i = 0; i < gpu_stream_count; i++) {
-        if (!sw(0xc00 + slots[i] * 4, 0x20000) ||
-            !sw(0x800 + slots[i] * 4, (ex ? 0 : 0x80000000u) | gpu_sids[i]) ||
-            !sw(0xc00 + slots[i] * 4, 0x20000 | (ex ? 1024 : 0)))
-            return cp_error("FAIL GPU program route",kIOReturnIOError,i,slots[i]);
-    }
+    for (unsigned i = 0; i < gpu_stream_count; i++) gpu->slots[i] = slots[i];
+    if (!fault_routes(ex)) return kIOReturnIOError;
     IOReturn status = NativeAdrenoGpuContextBringupStreams(
         &ops->smmu, 0, 2, slots, gpu_sids, gpu_stream_count, nullptr, &gpu->ctx_report);
     if (status) return cp_error("FAIL GPU context streams",status,gpu->ctx_report.step,gpu->ctx_report.routes_verified);
-    if (sr(bank + 4) != actlr) {
+    if (sr(bank + 4) != 0x32b) {
         if (gpu->poisoned) return cp_error("FAIL GPU bank ACTLR read");
-        if (!sw(bank + 4, actlr) || sr(bank + 4) != actlr)
-            return cp_error("FAIL GPU bank ACTLR restore");
-        if (!sw(bank + 0x618, 0) || !sw(bank + 0x7f0, 0)) return cp_error("FAIL GPU bank TLB invalidate");
-        const uint64_t b = now(nullptr);
-        while (sr(bank + 0x7f4) & 1u) {
-            if (now(nullptr) - b >= 2000) return cp_error("FAIL GPU bank TLB timeout");
-            IODelay(1);
-        }
-        if (gpu->poisoned) return cp_error("FAIL GPU bank TLB status");
+        if (!set_actlr()) return cp_error("FAIL GPU bank ACTLR restore");
+        if (!flush_bank()) return kIOReturnIOError;
     }
     gpu->input_bits = NativeAdrenoGpuContextInputBits();
     if (gpu->ctx_report.output_bits) gpu->output_bits = gpu->ctx_report.output_bits;
@@ -677,10 +699,9 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
     return status;
 }
 
-IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
+// OOB_GPU and START, after which GX is up and its clocks run.
+static IOReturn hold_core(PongGpuGmuDevice *gmu)
 {
-    if (!gpu) return kIOReturnNotReady;
-    if (!gpu->prepared || gpu->started || !gmu) return cp_error("FAIL CP start state",kIOReturnNotReady);
     PongGpuPowerResult power = {};
     const auto held = PongAdrenoGmuHoldGpu(gmu, &power);
     note("GX OOB/START", held, power.phase, power.firmware_error);
@@ -693,6 +714,14 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
     }
     note("GX clocks active",0);
     gpu->ifpc = gmu->ifpc==2;
+    return kIOReturnSuccess;
+}
+
+IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
+{
+    if (!gpu) return kIOReturnNotReady;
+    if (!gpu->prepared || gpu->started || !gmu) return cp_error("FAIL CP start state",kIOReturnNotReady);
+    if (const auto held = hold_core(gmu)) return held;
     if (!hardware_init()) {
         note("CP hw_init failed", 1);
         return kIOReturnIOError;
@@ -791,10 +820,9 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
     return kIOReturnSuccess;
 }
 
-bool PongAdrenoCpQuiesce()
+// No interrupt from here on, no handler still inside, and the ring read to its end.
+static bool quiet()
 {
-    if (!gpu) return false; // caller reports failure even without a record callback
-    if (gpu->publishing || !gpu->prepared || !gpu->started || gpu->ring.outstanding()) return cp_failed("FAIL CP quiesce state");
     if (!wr(GEN7_RBBM_INT_0_MASK,0) || rd(GEN7_RBBM_INT_0_MASK)) return cp_failed("FAIL CP IRQ disable");
     __atomic_fetch_or(&gpu->irq_gate,0x80000000u,__ATOMIC_SEQ_CST);
     const uint64_t begin=now(nullptr);
@@ -806,6 +834,13 @@ bool PongAdrenoCpQuiesce()
     const auto rptr=rd(GEN7_CP_RB_RPTR), wptr=gpu->ring.writePointer();
     if (rptr!=wptr || gpu->poisoned) return cp_failed("FAIL CP quiesce pointers",rptr,wptr);
     return true;
+}
+
+bool PongAdrenoCpQuiesce()
+{
+    if (!gpu) return false; // caller reports failure even without a record callback
+    if (gpu->publishing || !gpu->prepared || !gpu->started || gpu->ring.outstanding()) return cp_failed("FAIL CP quiesce state");
+    return quiet();
 }
 
 bool PongAdrenoCpStopContext()
@@ -935,6 +970,43 @@ static void openCpAperture()
     if(rc || transport || !result)return;
     rc=scm4(0x42000c1bu,4,0xffff0000u,0xffffffffu,0xffffffffu,0xffffffffu,&transport,&result);
     native_adreno_cp_aperture[1]=rc?0xfffffffeu:uint32_t(transport);
+}
+
+// The five of PongGpuPark.inc, on the thread that holds the service lock. GX is held, but for PongAdrenoCpTranslate.
+bool PongAdrenoCpPark()
+{
+    uint32_t fence=0;
+    if(!gpu || !gpu->started || !gpu->publishing || !gpu->irq_attached || gpu->poisoned || pong_gpu_irq_failed())
+        return gpu && cp_failed("FAIL park CP state");
+    if(gpu->ring.preemption() || gpu->ring.poisoned() || gpu->ring.idle(&gpu->clock,100000) ||
+       gpu->ring.fenceValue(&fence) || fence!=gpu->ring.lastSubmitted())return cp_failed("FAIL park CP at work",fence,gpu->ring.lastSubmitted());
+    return quiet();
+}
+void PongAdrenoCpPassIrq(bool on) {(void)armcpu_spi_mask(332,!on);}
+bool PongAdrenoCpUnpark()
+{
+    __atomic_fetch_and(&gpu->irq_gate,0x7fffffffu,__ATOMIC_SEQ_CST);
+    return !gpu->irq.programMask(nullptr) || cp_failed("FAIL park CP IRQ mask");
+}
+bool PongAdrenoCpTranslate()
+{
+    gpu->poisoned=false;        // The failures of the try before went with the power
+    const size_t bank=gpu->bank_offset;
+    auto *context=NativeAdrenoGpuContextObject();
+    // As at the first start: the bank off, its routes refused, nothing old in the TLB, and only then the tables.
+    if(!context || !sw(bank,0) || sr(bank) || !fault_routes(sr(0x20)>>8&1) || !sw(bank+0x58,~0u) || !flush_bank() || !set_actlr())
+        return cp_failed("FAIL resume GPU bank");
+    if(const auto status=context->powerBack())return cp_failed("FAIL resume GPU context",unsigned(status));
+    return set_actlr() || cp_failed("FAIL resume GPU bank ACTLR");
+}
+bool PongAdrenoCpResume(PongGpuGmuDevice *gmu)
+{
+    if(hold_core(gmu))return false;
+    // As adreno_hw_init() after each time without power. The CP switches the page tables only with it.
+    openCpAperture();
+    if(gpu->submit->tableMode()==2 && (native_adreno_cp_aperture[1] || !native_adreno_cp_aperture[0]))
+        return cp_failed("FAIL resume CP aperture",native_adreno_cp_aperture[0],native_adreno_cp_aperture[1]);
+    return !pongStartCp(&gpu->ring,gpu->ring.lastSubmitted());
 }
 IOReturn PongAdrenoCpPublishOffscreen()
 {

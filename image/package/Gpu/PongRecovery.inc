@@ -18,33 +18,10 @@ static bool pongHalt(uint32_t reg,uint32_t ack,uint32_t value)
     return false;
 }
 
-static IOReturn pongRestartLocked(NativeAdrenoRing *ring,uint32_t completed)
+// The CP on a core that forgot everything: after a reset (below), and when it had no power (PongAdrenoCpResume). The ring starts empty
+// after the fence `completed`. Lets interrupts in again at the end.
+static IOReturn pongStartCp(NativeAdrenoRing *ring,uint32_t completed)
 {
-    if(!gpu || ring!=&gpu->ring || !gpu->started || !gpu->irq_attached ||
-       !pong_gpu_held_power() || faulted())return kIOReturnNotReady;
-    if(!wr(GEN7_RBBM_INT_0_MASK,0) || rd(GEN7_RBBM_INT_0_MASK))return cp_error("reset mask");
-    __atomic_fetch_or(&gpu->irq_gate,0x80000000u,__ATOMIC_SEQ_CST);
-    const uint64_t start=now(nullptr);
-    while(__atomic_load_n(&gpu->irq_gate,__ATOMIC_SEQ_CST)!=0x80000000u) {
-        if(now(nullptr)-start>=100000)return cp_error("reset IRQ drain");
-        IOSleep(1);
-    }
-    // gen7_gmu_pwrctrl_suspend's AHB fence and GX halt. Keep the live
-    // CM3/HFI and CX fabric up. Do not power-cycle under a CPU-switched VM.
-    const uint32_t fenceCtrl=rd(GEN7_GMU_AO_AHB_FENCE_CTRL);
-    if(faulted() || !wr(GEN7_GMU_AHB_FENCE_STATUS_CLR,7) ||
-       !wr(GEN7_GMU_AO_AHB_FENCE_CTRL,0) ||
-       gpu->ops.registers.barrier(gpu->ops.registers.cookie) ||
-       !pongHalt(GEN7_RBBM_GBIF_HALT,GEN7_RBBM_GBIF_HALT_ACK,1))
-        return cp_error("reset GX halt");
-    if(!wr(GEN7_RBBM_SW_RESET_CMD,1))return cp_error("reset assert");
-    (void)rd(GEN7_RBBM_SW_RESET_CMD);
-    IODelay(100);
-    // Reads as 0xdeafbead whatever was written, so it says nothing. The read only orders the write.
-    if(gpu->poisoned || !wr(GEN7_RBBM_SW_RESET_CMD,0) || ((void)rd(GEN7_RBBM_SW_RESET_CMD),gpu->poisoned) ||
-       !pongHalt(GEN7_RBBM_GBIF_HALT,GEN7_RBBM_GBIF_HALT_ACK,0) ||
-       !wr(GEN7_GMU_AO_AHB_FENCE_CTRL,fenceCtrl) || !pong_gpu_held_power())
-        return cp_error("reset release");
     if(!hardware_init() || rd(GEN7_CP_PROTECT_CNTL)!=11 || rd(GEN7_CP_RB_RPTR)!=0 ||
        rd(GEN7_CP_RB_WPTR)!=0 || faulted())return cp_error("reset hw init");
     // Firmware came from the pinned board input and passed the cold size checks.
@@ -80,6 +57,36 @@ static IOReturn pongRestartLocked(NativeAdrenoRing *ring,uint32_t completed)
     if(gpu->irq.programMask(nullptr) || faulted())return cp_error("reset unmask");
     note("reset GX ready",0,completed);
     return kIOReturnSuccess;
+}
+
+static IOReturn pongRestartLocked(NativeAdrenoRing *ring,uint32_t completed)
+{
+    if(!gpu || ring!=&gpu->ring || !gpu->started || !gpu->irq_attached ||
+       !pong_gpu_held_power() || faulted())return kIOReturnNotReady;
+    if(!wr(GEN7_RBBM_INT_0_MASK,0) || rd(GEN7_RBBM_INT_0_MASK))return cp_error("reset mask");
+    __atomic_fetch_or(&gpu->irq_gate,0x80000000u,__ATOMIC_SEQ_CST);
+    const uint64_t start=now(nullptr);
+    while(__atomic_load_n(&gpu->irq_gate,__ATOMIC_SEQ_CST)!=0x80000000u) {
+        if(now(nullptr)-start>=100000)return cp_error("reset IRQ drain");
+        IOSleep(1);
+    }
+    // gen7_gmu_pwrctrl_suspend's AHB fence and GX halt. Keep the live
+    // CM3/HFI and CX fabric up. Do not power-cycle under a CPU-switched VM.
+    const uint32_t fenceCtrl=rd(GEN7_GMU_AO_AHB_FENCE_CTRL);
+    if(faulted() || !wr(GEN7_GMU_AHB_FENCE_STATUS_CLR,7) ||
+       !wr(GEN7_GMU_AO_AHB_FENCE_CTRL,0) ||
+       gpu->ops.registers.barrier(gpu->ops.registers.cookie) ||
+       !pongHalt(GEN7_RBBM_GBIF_HALT,GEN7_RBBM_GBIF_HALT_ACK,1))
+        return cp_error("reset GX halt");
+    if(!wr(GEN7_RBBM_SW_RESET_CMD,1))return cp_error("reset assert");
+    (void)rd(GEN7_RBBM_SW_RESET_CMD);
+    IODelay(100);
+    // Reads as 0xdeafbead whatever was written, so it says nothing. The read only orders the write.
+    if(gpu->poisoned || !wr(GEN7_RBBM_SW_RESET_CMD,0) || ((void)rd(GEN7_RBBM_SW_RESET_CMD),gpu->poisoned) ||
+       !pongHalt(GEN7_RBBM_GBIF_HALT,GEN7_RBBM_GBIF_HALT_ACK,0) ||
+       !wr(GEN7_GMU_AO_AHB_FENCE_CTRL,fenceCtrl) || !pong_gpu_held_power())
+        return cp_error("reset release");
+    return pongStartCp(ring,completed);
 }
 
 static IOReturn pongRestart(void *,NativeAdrenoRing *ring,uint32_t completed)
