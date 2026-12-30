@@ -49,6 +49,7 @@ int fake_sysctl(const char *name, void *old, size_t *old_bytes, void *new_value,
 {
     (void)new_bytes;
     if (!strcmp(name, "kern.pong_finger_light")) {note("light %d\n", *(int *)new_value); return 0;}
+    if (!strcmp(name, "kern.pong_haptic")) {note("tick\n"); return 0;}
     static int dark = -1;                       /* $FAKE_DARK: so many looks at the panel find it dark */
     if (dark < 0) dark = getenv("FAKE_DARK") ? atoi(getenv("FAKE_DARK")) : 0;
     if (!strcmp(name, "kern.pong_panel_state")) {*(int *)old = 2; return 0;}

@@ -320,6 +320,7 @@ int sheng_fpc_enroll_step(sheng_fpc_client *c, uint32_t *remaining, int32_t *ta_
     const int r = goodix_enroll_step(&b.sensor, &left, &b.group, &b.finger);
     if (r < 0) return unload();
     if (r == GoodixDuplicateFinger) {goodix_say("this finger is enrolled already"); errno = EEXIST; return -1;}
+    if (!r) pong_finger_tick();
     if (ta_status) *ta_status = !r ? 0 : r == GoodixDirty ? -2 : -1;
     if (remaining) *remaining = (left < GoodixStages ? left : GoodixStages) * SHENG_FPC_ENROLL_STEPS / GoodixStages;
     return 0;
@@ -365,6 +366,7 @@ int sheng_fpc_identify(sheng_fpc_client *c, uint32_t *matched_fid, uint32_t *mat
 {
     if (!c || c->fd < 0 || b.doing != GoodixMatch) return -1;
     if (ta_status) *ta_status = 0;
+    if (b.matched) pong_finger_tick();
     if (matched) *matched = b.matched;
     if (matched_fid) *matched_fid = b.matched ? b.finger : 0;
     return 0;

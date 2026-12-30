@@ -9,5 +9,6 @@ int pong_finger_dark(void);                             /* 1 unless the panel is
 /* 0, or -1 with errno: EAGAIN the panel is dark, ENXIO nobody is logged in, ENOENT the program is missing. The disc lasts 3 s at most.
  * Only for one thread. */
 int pong_finger_light(int mode);
+void pong_finger_tick(void);                            /* a short push of the vibration motor: the picture was taken */
 void pong_finger_light_guard(void);                     /* from now on the light goes out however this process ends */
 #endif

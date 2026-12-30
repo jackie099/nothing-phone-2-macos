@@ -130,6 +130,7 @@ static int show(int mode)
 /* ---- the light ---- */
 static int bright(int ms) {return SCREEN_SYSCTL("kern.pong_finger_light", NULL, NULL, &ms, sizeof ms);}
 
+void pong_finger_tick(void) {int ms = 18; SCREEN_SYSCTL("kern.pong_haptic", NULL, NULL, &ms, sizeof ms);}   /* an older kernel has none */
 int pong_finger_light(int mode)
 {
     if (mode == PongLightDisc) {            /* first the disc, then the brightness, or the whole desktop would flash */

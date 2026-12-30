@@ -148,6 +148,7 @@ def commands():
     need(log[0] == "open" and log[1] == "power 1 3" and log[-2:] == ["power 0 0", "close"], f"power {log[:2]} {log[-2:]}")
     lights = [x for x in log if x.startswith("light")]
     need(lights == ["light draw 1", "light draw 2", "light 3000", "light 0", "light draw 0"] * 5, f"lights {lights}")
+    need(log.count("tick") == 4, f"{log.count('tick')} ticks for 4 good pictures")
     r, log = by_c(home, "match")
     need(r.returncode == 0 and "match: 0x1234abcd" in r.stdout and "no match" in r.stdout and "bad picture 0x3f6" in r.stdout, "match\n" + r.stdout + r.stderr)
     same("match", log, by_python(home / "fs", match))
