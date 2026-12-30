@@ -10,6 +10,8 @@ enum {
     AwdlVisits, AwdlVisitErrors, AwdlSent, AwdlSendErrors, AwdlNotAllowed, AwdlLate, AwdlHeld, AwdlYields,
     AwdlDevice, AwdlVisitFrequency,
     AwdlCountryKnown, AwdlCountrySeen, /* which one is nobody's business; how it was found out: Join.inc */
+    AwdlHeard, AwdlHeardAction, AwdlHeardApple, AwdlHeardBad,   /* management frames during visits, whoever sent them */
+    AwdlAny, AwdlAnyLast=AwdlAny+3,                             /* data frames during visits, as AwdlGood to AwdlUnknown */
     AwdlNumbers
 };
 /* 1 when this start of the radio has not seen AWDL yet: events and settings have to be given to nw_wifi_awdl_*() again. */

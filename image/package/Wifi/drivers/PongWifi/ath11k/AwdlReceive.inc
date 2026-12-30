@@ -7,7 +7,7 @@ int nw_awdl_mgmt_rx_hook(const u8 *, size_t, u32, s8, u64);
 int nw_awdl_is_data_frame(const u8 *, size_t);
 int nw_awdl_data_rx_hook(const u8 *, size_t, u32, s8);
 u64 PongWifiNs(void);
-unsigned pong_awdl_ways[4], pong_awdl_decaps[4];
+unsigned pong_awdl_ways[4], pong_awdl_decaps[4], pong_awdl_any[4];
 /* The frame as it was in the air, without its checksum, into `out`. 0: not AWDL's, or damaged. */
 static size_t pong_awdl_frame(struct ath11k_base *ab, struct hal_rx_desc *desc, u8 *out, size_t room)
 {
@@ -46,7 +46,9 @@ static bool pong_awdl_take(struct ath11k *ar, struct hal_rx_desc *desc, unsigned
 	struct ieee80211_rx_status st = {};
 	size_t len;
 
-	if (!nw_awdl_bridge_is_active() || !(len = pong_awdl_frame(ar->ab, desc, frame, sizeof(frame)))) return false;
+	if (!nw_awdl_bridge_is_active()) return false;
+	if (ar->scan.is_roc && ar->scan.state == ATH11K_SCAN_RUNNING) pong_awdl_any[way]++;
+	if (!(len = pong_awdl_frame(ar->ab, desc, frame, sizeof(frame)))) return false;
 	pong_awdl_ways[way]++;
 	ath11k_dp_rx_h_ppdu(ar, desc, &st);
 	/* The strength is not in the descriptor. -50 dBm as on ath12k: the senders' action frames bring the real one. */

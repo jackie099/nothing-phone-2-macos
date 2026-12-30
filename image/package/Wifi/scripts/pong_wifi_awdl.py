@@ -157,7 +157,23 @@ static void pong_awdl_visit_over(struct ath11k *ar, int failed)
 \tif (ar->scan.is_roc && ar->scan.state != ATH11K_SCAN_IDLE) nw_awdl_scan_event_hook(ar->scan.roc_freq, 0, 1, failed);
 }
 
+/* Which management frames arrive during a visit at all: every one, action frames, Apple's of those, damaged ones. */
+unsigned pong_awdl_heard[4];
+static void pong_awdl_listen(const struct ath11k *ar, const struct sk_buff *skb, bool bad)
+{
+\tconst struct ieee80211_hdr *hdr = (const void *)skb->data;
+
+\tif (!nw_awdl_bridge_is_active() || !ar->scan.is_roc || ar->scan.state != ATH11K_SCAN_RUNNING || skb->len < sizeof(struct ieee80211_hdr_3addr)) return;
+\tpong_awdl_heard[0]++;
+\tif (bad) pong_awdl_heard[3]++;
+\tif (!ieee80211_is_action(hdr->frame_control)) return;
+\tpong_awdl_heard[1]++;
+\tif (skb->len > 28 && skb->data[24] == 127 && !memcmp(skb->data + 25, "\\x00\\x17\\xf2", 3)) pong_awdl_heard[2]++;
+}
+
 static void ath11k_wmi_event_scan_start_failed('''),
+         ('\tif ((test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags)) ||\n\t    (rx_ev.status',
+          '\tpong_awdl_listen(ar, skb, rx_ev.status & (WMI_RX_STATUS_ERR_DECRYPT | WMI_RX_STATUS_ERR_KEY_CACHE_MISS | WMI_RX_STATUS_ERR_CRC));\n\tif ((test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags)) ||\n\t    (rx_ev.status'),
          ('static void ath11k_mgmt_tx_compl_event(', '''/* As a management frame, or its buffer and number would never come back. */
 static void pong_awdl_data_sent(struct ath11k_base *ab, struct sk_buff *skb)
 {
@@ -183,6 +199,7 @@ static void ath11k_mgmt_tx_compl_event('''))
     (gen / 'wmi.c').write_text('''#include <linux/types.h>
 void nw_awdl_mgmt_tx_compl_hook(u32, const u8 *, u32);
 int nw_awdl_mgmt_rx_hook(const u8 *, size_t, u32, s8, u64);
+int nw_awdl_bridge_is_active(void);
 void nw_awdl_scan_event_hook(u32, int, int, int);
 u64 PongWifiNs(void);
 ''' + text)

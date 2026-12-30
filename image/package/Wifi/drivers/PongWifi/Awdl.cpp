@@ -239,11 +239,13 @@ extern "C" int pong_awdl_text(char *text,unsigned size){
   "sent: psf=%u mif=%u data=%u to the radio=%u late=%u held back=%u not allowed=%u errors=%u\n"
   "received: psf=%u mif=%u data=%u dropped=%u; data ways good=%u reo=%u wbm=%u rxdma=%u, form raw=%u native=%u dix=%u 802.3=%u\n"
   "visits=%u errors=%u yields=%u; turns=%u starts=%u rests=%u; queue dropped=%u settings refused=%u; channels allowed=%u of %u; on channel 6=%u\n"
+  "heard on visits: management=%u action=%u apple=%u damaged=%u; data good=%u reo=%u wbm=%u rxdma=%u\n"
   "country known=%u seen=%#x",
   load(&pong_awdl),load(&resting)?"resting":"on",n[AwdlDevice],s.enabled,s.sync_enabled,s.is_master,s.oper_mode,s.peer_count,s.current_freq_mhz,n[AwdlVisitFrequency],
   s.tx_psf,s.tx_mif,s.tx_data,n[AwdlSent],n[AwdlLate],n[AwdlHeld],n[AwdlNotAllowed],n[AwdlSendErrors],
   s.rx_psf,s.rx_mif,s.rx_data,s.rx_dropped,n[AwdlGood],n[AwdlRefused],n[AwdlLost],n[AwdlUnknown],n[AwdlRaw],n[AwdlNative],n[AwdlDix],n[AwdlEther],
   n[AwdlVisits],n[AwdlVisitErrors],n[AwdlYields],turns,starts,rests,dropped,refusals,
   unsigned(__builtin_popcount(load(&allowed))),unsigned(sizeof Offered/sizeof *Offered),load(&bluetooth),
+  n[AwdlHeard],n[AwdlHeardAction],n[AwdlHeardApple],n[AwdlHeardBad],n[AwdlAny],n[AwdlAny+1],n[AwdlAny+2],n[AwdlAny+3],
   n[AwdlCountryKnown],n[AwdlCountrySeen]);
 }

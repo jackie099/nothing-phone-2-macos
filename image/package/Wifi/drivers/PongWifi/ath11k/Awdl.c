@@ -13,7 +13,7 @@
 #include "AwdlRadio.h"
 
 unsigned nw_sta_air(unsigned *mhz, unsigned *frames);
-extern unsigned pong_awdl_ways[4], pong_awdl_decaps[4], nw_wifi_data_acked, nw_wifi_data_unacked;
+extern unsigned pong_awdl_ways[4], pong_awdl_decaps[4], pong_awdl_heard[4], pong_awdl_any[4], nw_wifi_data_acked, nw_wifi_data_unacked;
 int nw_wifi_may_say(const void *);
 
 static int begun;
@@ -263,6 +263,8 @@ void nw_wifi_awdl_numbers(u32 out[AwdlNumbers])
 
 	memcpy(numbers + AwdlGood, pong_awdl_ways, sizeof(pong_awdl_ways));
 	memcpy(numbers + AwdlRaw, pong_awdl_decaps, sizeof(pong_awdl_decaps));
+	memcpy(numbers + AwdlHeard, pong_awdl_heard, sizeof(pong_awdl_heard));
+	memcpy(numbers + AwdlAny, pong_awdl_any, sizeof(pong_awdl_any));
 	numbers[AwdlDevice] = !!second;
 	numbers[AwdlCountryKnown] = ar && ar->ab->new_alpha2[0];
 	numbers[AwdlCountrySeen] = nw_wifi_country_seen;
