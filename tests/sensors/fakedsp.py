@@ -45,9 +45,10 @@ def parse(b):
 
 SUID = (0xabababababababab,)*2
 SENSORS = {
-    'registry': (1, 11), 'accel': (2, 22), 'ambient_light': (3, 33), 'proximity': (4, 44), 'gyro': (5, 55)}
+    'registry': (1, 11), 'accel': (2, 22), 'ambient_light': (3, 33), 'proximity': (4, 44), 'gyro': (5, 55),
+    'rgb': (6, 66)}
 ATTRS = {'accel': ('lsm6dso', 'STMicro', 0), 'ambient_light': ('stk3bcx', 'SensorTek', 1), 'proximity': ('stk3bcx', 'SensorTek', 1),
-         'gyro': ('lsm6dso', 'STMicro', 0), 'registry': ('registry', 'QTI', 1)}
+         'gyro': ('lsm6dso', 'STMicro', 0), 'rgb': ('stk3bcx', 'SensorTek', 1), 'registry': ('registry', 'QTI', 1)}
 
 class Dsp:
     def __init__(self, work, root, args=(), v2=False, attach_error=0, wire_answer=True):
@@ -208,6 +209,7 @@ class Dsp:
         tlv = b'\x01'+struct.pack('<HQ', 8, 77)+b'\x02'+struct.pack('<HH', len(p)+2, len(p))+p
         self.route(1, struct.pack('<BHHH', 4, 1, 0x22 if large else 0x21, len(tlv))+tlv, self.port, self.user, confirm)
     def light(self, lux): self.report(SENSORS['ambient_light'], [(1025, pb(1, struct.pack('<ff', lux, 900.0))+pb(2, 3))])
+    def colour(self, kelvin, clear=535.0): self.report(SENSORS['rgb'], [(1025, pb(1, struct.pack('<6f', 115, 197, 235, clear, kelvin, clear))+pb(2, 3))])
     def qmi(self, q):
         kind, txn, msg, ln = struct.unpack('<BHHH', q[:7])
         check(kind == 0 and msg == 0x20 and ln == len(q)-7, 'QMI header')
@@ -248,6 +250,7 @@ class Dsp:
             check(ATTRS[name][2] == 1 and body is None, 'on-change request has no payload')
             self.streams[name] = True
             if name == 'ambient_light': self.light(123.5)                      # packed
+            elif name == 'rgb': self.colour(4971.3)
             else: self.report(uid, [(769, pb(1, 1)+pb(2, 40)+pb(3, 3))])
         elif mid == 10: self.disabled.append(name); self.streams.pop(name, None)
         else: check(False, f'message {mid}')
@@ -364,6 +367,10 @@ def test_light():
         check(d.until(lambda: d.streams.get('ambient_light')), 'bit 32 alone starts the light sensor')
         check(d.until(lambda: given() == '123500'), 'macOS gets the reading'); d.run(1.2)
         check('bright=macos' in status(), 'says so')
+        colour = lambda: d.get('kern.pong_kelvin')
+        check(d.until(lambda: colour() == '4971') and 'kelvin=4971' in d.get('kern.pong_light'), 'and its colour')
+        for kelvin, clear in ((2700.0, 5.0), (float('nan'), 535.0), (0.0, 535.0), (40000.0, 535.0)): d.colour(kelvin, clear); d.run(0.3); check(colour() == '4971', f'no colour out of {kelvin} at {clear}')
+        d.colour(2856.0); check(d.until(lambda: colour() == '2856'), 'a lamp')
         d.light(0.0); check(d.until(lambda: given() == '0'), 'darkness is a reading'); d.light(1e30); check(d.until(lambda: given() == '100000000'), 'not more than 100000 lux')
         d.light(float('nan')); d.run(0.6); d.light(-1.0); d.run(0.6); check(given() == '100000000', 'no reading that is not a number')
         d.put('kern.pong_panel_state', '4'); d.run(0.3); d.light(5.0); d.run(1.3)
@@ -371,11 +378,11 @@ def test_light():
         d.put('kern.pong_panel_state', '2'); check(d.until(lambda: given() == '5000'), 'the latest one when it is lit')
         d.put('kern.pong_sensors_mode', '36'); check(d.until(lambda: d.streams.get('accel')), 'rotation too')
         for name, off, on in (('kern.pong_panel_state', '3', '2'), ('kern.pong_panel_dark', '1', '0')):
-            d.put(name, off); check(d.until(lambda: not d.streams, 1), 'both sensors rest with a dark screen: '+name); d.run(1.2)
+            d.put(name, off); check(d.until(lambda: not d.streams, 1), 'all sensors rest with a dark screen: '+name); d.run(1.2)
             check(not d.streams and given() != '123500' and 'mode=36' in status(), 'and stay so')
-            d.put(name, on); check(d.until(lambda: len(d.streams) == 2 and given() == '123500', 1), 'both at once when it is lit'); d.light(5.0)
+            d.put(name, on); check(d.until(lambda: len(d.streams) == 3 and given() == '123500', 1), 'all at once when it is lit'); d.light(5.0)
             check(d.until(lambda: given() == '5000'), 'and go on')
-        d.put('kern.pong_sensors_mode', '10'); d.put('kern.pong_panel_state', '3'); d.run(1); check(len(d.streams) == 2, 'who asks for the raw readings gets them in the dark')
+        d.put('kern.pong_sensors_mode', '10'); d.put('kern.pong_panel_state', '3'); d.run(1); check(len(d.streams) == 3, 'who asks for the raw readings gets them in the dark')
         check(d.get('kern.pong_brightness') == '957', 'never sets the brightness itself')
         check(d.stop() == 0, 'clean exit')
         if failures: print((work/'daemon.log').read_text()[-3000:])
@@ -392,8 +399,8 @@ def main():
             check(d.lookups == 0 and not d.streams, 'mode 0 asks for nothing')
             check('mode=0' in d.get('kern.pong_sensors') and 'rpc=serving' in d.get('kern.pong_sensors'), 'status line')
             d.put('kern.pong_sensors_mode', '1')
-            check(d.until(lambda: 'sensors=5/5' in d.get('kern.pong_sensors'), 15), 'lists the sensors')
-            check('types=registry,accel,ambient_light,proximity,gyro' in d.get('kern.pong_sensors'), 'types in the status')
+            check(d.until(lambda: 'sensors=6/6' in d.get('kern.pong_sensors'), 15), 'lists the sensors')
+            check('types=registry,accel,ambient_light,proximity,gyro,rgb' in d.get('kern.pong_sensors'), 'types in the status')
             d.put('kern.pong_sensors_mode', '2')
             check(d.until(lambda: 'x=0.00 y=9.80 z=0.00' in d.get('kern.pong_accel')), 'accelerometer sample')
             check(d.resumed > 0, 'confirms receipt when asked')
@@ -410,9 +417,9 @@ def main():
             check(d.until(lambda: 'lux=123.5 raw=900.0' in d.get('kern.pong_light') and 'near=1 distance=40' in d.get('kern.pong_light')), 'light and proximity')
             check(d.until(lambda: d.disabled == ['accel']), 'accelerometer switched off')
             check(d.stop() == 0, 'clean exit')
-            check(d.released == [d.client] and sorted(d.disabled) == ['accel', 'ambient_light', 'proximity'], 'lets go of the DSP')
+            check(d.released == [d.client] and sorted(d.disabled) == ['accel', 'ambient_light', 'proximity', 'rgb'], 'lets go of the DSP')
             check(d.get('kern.pong_sensors') == 'daemon stopped', 'says so')
-            check(len((root/'sensors.txt').read_text().splitlines()) == 5, 'sensor list file')
+            check(len((root/'sensors.txt').read_text().splitlines()) == 6, 'sensor list file')
             # A second daemon in the same boot hears no announcement and must use the saved service.
             e = Dsp(work, root, v2=v2); e.announce = False; e.registry_after = 0
             e.put('kern.pong_sensors_mode', '2')

@@ -31,12 +31,13 @@ struct stream {
     uint64_t next;
     unsigned tries;
 };
-struct sample ssc_accel, ssc_light, ssc_near;
+struct sample ssc_accel, ssc_light, ssc_near, ssc_colour;
 void (*ssc_on_accel)(void);
 static struct stream streams[] = {
     {.type = "accel", .modes = MODE_ACCEL | MODE_ROTATE, .rate = 10, .sample = &ssc_accel},
     {.type = "ambient_light", .modes = MODE_LIGHT | MODE_BRIGHT, .rate = 5, .sample = &ssc_light},
     {.type = "proximity", .modes = MODE_NEAR, .rate = 5, .sample = &ssc_near},
+    {.type = "rgb", .modes = MODE_LIGHT | MODE_BRIGHT, .rate = 5, .sample = &ssc_colour},
 };
 #define STREAMS (sizeof streams / sizeof *streams)
 #define MAX_SENSORS 192
@@ -204,9 +205,9 @@ static void read_sample(struct stream *st, uint32_t message, struct in i)
             s.v[t.field - 1] = (float)t.v;
             if (s.count < t.field) s.count = t.field;
         } else if (message == PROXIMITY_EVENT && !t.wire && t.field == 3) s.accuracy = (unsigned)t.v;
-        else if (t.field == 1 && t.wire == 5 && s.count < 3) s.v[s.count++] = as_float(t.v);
+        else if (t.field == 1 && t.wire == 5 && s.count < VALUES) s.v[s.count++] = as_float(t.v);
         else if (t.field == 1 && t.wire == 2)
-            for (; t.sub.end - t.sub.p >= 4 && s.count < 3; t.sub.p += 4) s.v[s.count++] = as_float(get32(t.sub.p));
+            for (; t.sub.end - t.sub.p >= 4 && s.count < VALUES; t.sub.p += 4) s.v[s.count++] = as_float(get32(t.sub.p));
         else if (t.field == 2 && !t.wire) s.accuracy = (unsigned)t.v;
     }
     if (!s.count) return;

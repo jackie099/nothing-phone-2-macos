@@ -59,8 +59,9 @@ extern unsigned files_opened, files_missing, files_refused;
 
 // ssc.c
 enum {MODE_LIST = 1, MODE_ACCEL = 2, MODE_ROTATE = 4, MODE_LIGHT = 8, MODE_NEAR = 16, MODE_BRIGHT = 32};
-struct sample {float v[3]; unsigned count, accuracy; uint64_t at;};
-extern struct sample ssc_accel, ssc_light, ssc_near;
+enum {VALUES = 8};
+struct sample {float v[VALUES]; unsigned count, accuracy; uint64_t at;};
+extern struct sample ssc_accel, ssc_light, ssc_near, ssc_colour;
 void ssc_start(uint32_t port, uint32_t old_port, uint32_t saved_node, uint32_t saved_port);
 void ssc_receive(const uint8_t *data, size_t length);
 void ssc_tick(unsigned mode);

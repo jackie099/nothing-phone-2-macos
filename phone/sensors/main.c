@@ -186,11 +186,29 @@ static void on_accel(void)
 
 // --- the light, for the automatic brightness of macOS ---
 // The kernel makes a sensor of macOS out of the first reading. Curve, fading and what the user prefers are macOS's own.
+// The colour goes first, so that macOS gets the two together. In the dark the sensor counts too little to tell a colour: the last one stays.
 static char bright_text[24] = "off";
+static int kelvin(void)
+{
+    enum {CLEAR = 3, KELVIN = 4, ENOUGH = 20};         // the sensor's six numbers: red, green, blue, clear, kelvin, clear
+    const float *v = ssc_colour.v;
+    return ssc_colour.at && ssc_colour.count > KELVIN && v[CLEAR] >= ENOUGH && v[KELVIN] >= 1000 && v[KELVIN] <= 15000 ? (int)v[KELVIN] : 0;
+}
+static void give_colour(void)
+{
+    static uint64_t seen;
+    static bool refused;                                // an older kernel has no kern.pong_kelvin
+    const int k = kelvin();
+    if (!k || refused || ssc_colour.at == seen) return;
+    seen = ssc_colour.at;
+    refused = !set_number("kern.pong_kelvin", k);
+    if (refused) note("light for macOS: without its colour");
+}
 static void give_light(void)
 {
     static uint64_t sent;
     const char *state = "off";
+    give_colour();
     if (!(mode & MODE_BRIGHT)) sent = 0;
     else if (get_number("kern.pong_panel_state") != 2 || get_number("kern.pong_panel_dark")) state = "screen-off", sent = 0;   // the latest one again on waking
     else if (!ssc_light.at || !(ssc_light.v[0] >= 0)) state = "waiting-for-light";      // also for "not a number"
@@ -382,13 +400,14 @@ int main(int argc, char **argv)
                 save(&mine);
             }
         }
-        static uint64_t light_at, near_at;
-        if (ssc_light.at != light_at || ssc_near.at != near_at) {
+        static uint64_t light_at, near_at, colour_at;
+        if (ssc_light.at != light_at || ssc_near.at != near_at || ssc_colour.at != colour_at) {
             char text[200] = "";
             light_at = ssc_light.at;
             near_at = ssc_near.at;
+            colour_at = ssc_colour.at;
             int w = 0;
-            if (light_at) w = snprintf(text, sizeof text, "lux=%.1f raw=%.1f accuracy=%u ", (double)ssc_light.v[0], (double)ssc_light.v[1], ssc_light.accuracy);
+            if (light_at) w = snprintf(text, sizeof text, "lux=%.1f raw=%.1f accuracy=%u kelvin=%d ", (double)ssc_light.v[0], (double)ssc_light.v[1], ssc_light.accuracy, kelvin());
             if (near_at) snprintf(text + w, sizeof text - (size_t)w, "near=%.0f distance=%.0f", (double)ssc_near.v[0], (double)ssc_near.v[1]);
             if (*text) publish("kern.pong_light", text);
         }
