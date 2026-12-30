@@ -8,6 +8,7 @@
 //   kern.pong_sensors_mode  what the daemon should do: 1 list, 2 accelerometer, 4 rotate, 8 light, 16 proximity,
 //                          32 the light goes to macOS for its automatic brightness
 //   kern.pong_lux           a reading for macOS in thousandths of a lux (../Light), shown: the last one, -1 before the first
+//   kern.pong_kelvin        its colour, to be written before the reading it belongs to (True Tone)
 //   kern.pong_sensors, kern.pong_accel, kern.pong_light   lines the daemon publishes, shown with their age
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -321,6 +322,20 @@ static int lux_control SYSCTL_HANDLER_ARGS
     if (!(rc=pong_als_report((unsigned)val))) __atomic_store_n(&last,val,__ATOMIC_RELAXED);
     return rc;
 }
+extern void pong_als_colour(unsigned kelvin);
+static int kelvin_control SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    static int last;
+    if (!root()) return EPERM;
+    int val=__atomic_load_n(&last,__ATOMIC_RELAXED);
+    int rc=sysctl_handle_int(oidp,&val,0,req);
+    if (rc || !req->newptr) return rc;
+    if (val<1000 || val>15000) return EINVAL;
+    __atomic_store_n(&last,val,__ATOMIC_RELAXED);
+    pong_als_colour((unsigned)val);
+    return 0;
+}
 // A line the daemon leaves for everyone else. The age shows whether it is still being refreshed.
 static struct board {char text[1000]; uint64_t at;} boards[3];
 static int board_control SYSCTL_HANDLER_ARGS
@@ -362,6 +377,8 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_dsp_sleep,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCK
     NULL,0,sleeps,"A","Pong how long the audio, sensor and compute DSP have slept");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,mode_control,"I","Pong sensors 1 list 2 accel 4 rotate 8 light 16 proximity 32 brightness");
+SYSCTL_PROC(_kern,OID_AUTO,pong_kelvin,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
+    NULL,0,kelvin_control,"I","Colour of the light for macOS in kelvin, 1000..15000; shown: the last one, 0 before the first");
 SYSCTL_PROC(_kern,OID_AUTO,pong_lux,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,
     NULL,0,lux_control,"I","Pong light sensor reading for macOS, thousandths of a lux");
 SYSCTL_PROC(_kern,OID_AUTO,pong_sensors,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,

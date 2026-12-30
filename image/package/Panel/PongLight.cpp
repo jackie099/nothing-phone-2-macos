@@ -18,6 +18,7 @@ extern "C" void pong_als_classes() __asm__("__GLOBAL__sub_I_ShengAlsHidService.c
 extern "C" IOService *sheng_als_hid_allocate(void);
 extern "C" int sheng_als_hid_active(void);
 extern "C" void sheng_als_hid_report_lux(uint32_t);
+extern "C" void sheng_als_hid_report_cct(uint32_t);
 extern const uint64_t eventServiceClass[] __asm__("__ZN17IOHIDEventService10gMetaClassE");
 
 class AppleARMBacklight : public IOService {
@@ -255,6 +256,12 @@ extern "C" bool pong_light_start(unsigned v) {
     return ok;
 }
 
+static unsigned colour;                                 // of the light, in kelvin; 0 until the sensor has said
+extern "C" void pong_als_colour(unsigned kelvin) {
+    __atomic_store_n(&colour,kelvin,__ATOMIC_RELAXED);
+    sheng_als_hid_report_cct(kelvin);                   // nothing before the service exists
+}
+
 // The daemon has a reading of the light sensor. The first one makes it a sensor of macOS, built into this display: from then on macOS has its own
 // automatic brightness, and the slider and HDR go by the same value. One attempt per start.
 extern "C" int pong_als_report(unsigned millilux) {
@@ -274,6 +281,7 @@ extern "C" int pong_als_report(unsigned millilux) {
         OSSafeReleaseNULL(resource);
         IOLog("pong-panel: light sensor attached=%u started=%u\n",unsigned(linked),unsigned(started));
         if (!started) return ENXIO;
+        sheng_als_hid_report_cct(__atomic_load_n(&colour,__ATOMIC_RELAXED));
     }
     sheng_als_hid_report_lux(millilux);
     return 0;

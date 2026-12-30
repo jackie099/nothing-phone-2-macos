@@ -12,7 +12,7 @@ from kernel_target import TRIPLE, check_object
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 SOURCE = TREE / 'kits/pong/Light/ShengAlsHidService.cpp'
-FIXTURE = '8050c199b273c98fbdb1835e8072435c33e53ca0c5da9ba8a9eb864017ef01ce'
+FIXTURE = 'c97faaef96595e5b349ab6f6c94b37a4641f68354892b688fd492a0f14522392'
 NAME = '18ShengAlsHidService'
 INIT = '__GLOBAL__sub_I_ShengAlsHidService.cpp'
 # The published IOHIDFamily leaves this header out. The types are Apple's ABI (from UniXNU-sheng's build-gop-legacy-display-27.py); the table checks them.
@@ -20,10 +20,29 @@ TYPES = '''#pragma once
 #include <stdint.h>
 typedef uint32_t IOHIDEventType, IOHIDEventField, IOHIDEventOptionBits, IOHIDEventTimestampType, IOHIDBiometricEventType, IOHIDDigitizerTransducerType;
 typedef uint32_t IOHIDUnicodeEncodingType, IOHIDGenericGestureType, IOHIDMotionType, IOHIDMotionPath, IOHIDPowerType, IOHIDPowerSubType, IOHIDProximityDetectionMask;
-typedef uint8_t IOHIDEventPhaseBits;
+typedef uint8_t IOHIDEventPhaseBits, IOHIDEventColorSpace;
 typedef double IOHIDDouble, IOHIDFloat;
 enum {kIOHIDEventTypeNULL = 0, kIOHIDEventTypeAmbientLightSensor = 12};
 enum {kIOHIDEventOptionNone = 0, kIOHIDEventOptionContinuousTime = 1u << 23};
+'''
+# The kernel's C++ has no floating point registers, two functions of IOHIDEvent want them (UniXNU-sheng pull request 377): the numbers come in ready-made.
+COLOUR = ('__ZN10IOHIDEvent23ambientLightSensorEventEyjhdddj', '__ZN10IOHIDEvent14setDoubleValueEjdj')
+BRIDGE = f'''.text
+.p2align 2
+.globl _sheng_als_ambient_event_color
+_sheng_als_ambient_event_color:
+  bti c
+  fmov d0, x3
+  fmov d1, x4
+  fmov d2, x5
+  mov x3, x6
+  b {COLOUR[0]}
+.globl _sheng_als_event_set_double
+_sheng_als_event_set_double:
+  bti c
+  fmov d0, x2
+  mov w2, w3
+  b {COLOUR[1]}
 '''
 SIZE = '#include <IOKit/hid/IOHIDEventService.h>\nstatic_assert(sizeof(IOHIDEventService) == 0xc8);\n'
 
@@ -51,8 +70,9 @@ def build(out):
     subprocess.run([os.environ.get('LLVM_OBJCOPY') or 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=' + INIT, obj, late], check=True)
     symbols, sections = macho(late.read_bytes())
     require(not any(s[0] in ('__mod_init_func', '__init_offsets') for s in sections) and any(n == INIT and k & 1 for n, k, _ in symbols), 'light initializer not deferred')
+    targets.update({name: int(abi['bindings'][name], 16) + int(abi['collection_slide'], 16) for name in COLOUR})
     objects = [late]
-    for stem, source in assembly(targets).items():
+    for stem, source in {**assembly(targets), 'light-colour': BRIDGE}.items():
         path = include / (stem.replace('aes-', 'light-') + '.S')
         path.write_text(source)
         dest = path.with_suffix('.o')

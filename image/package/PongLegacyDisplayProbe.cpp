@@ -443,19 +443,19 @@ void scheduleSummaries() {
     if (summaryCall && mach_absolute_time() < first) thread_call_enter_delayed(summaryCall, first);
 }
 
-// The light sensor (stk3bcx) measures brightness, not colour. Without this entry CoreBrightness takes the machine for one with a
-// colour sensor and leaves True Tone on, which tints the panel warm for good. As the entry arm-io.aop.iop-aop-nub.als in gop.toml of
-// UniXNU's ports for the OnePlus Pad 2 Pro and the Legion Y700; UniXNU's builder at our version has no nodes inside arm-io.
+// The light sensor (stk3bcx) measures colour too, so macOS may offer True Tone. The place is where Apple's machines have this entry (UniXNU's
+// ports for the OnePlus Pad 2 Pro and the Legion Y700 have it in gop.toml as arm-io.aop.iop-aop-nub.als); UniXNU's builder at our version has no
+// nodes inside arm-io.
 void describeLightSensor(IORegistryEntry *armIo) {
     static const char *const path[] = {"aop", "iop-aop-nub", "als"};
-    const uint32_t no = 0;
+    const uint32_t yes = 1;
     IORegistryEntry *at = armIo; at->retain();
     for (const char *name : path) {
         IORegistryEntry *next = new IORegistryEntry;
         const bool ok = next && next->init() && (next->setName(name), next->attachToParent(at, gIODTPlane));
         at->release(); at = next;
         if (!ok) break;
-        if (name == path[2]) at->setProperty("als-supports-color", (void *)(uintptr_t)&no, sizeof(no));
+        if (name == path[2]) at->setProperty("als-supports-color", (void *)(uintptr_t)&yes, sizeof(yes));
     }
     OSSafeReleaseNULL(at);
 }
