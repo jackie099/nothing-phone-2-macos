@@ -14,6 +14,7 @@ unsigned nw_wifi_join_acked[2];  /* authentication, association and goodbye fram
 extern unsigned nw_wifi_full_waits,nw_wifi_rx_errors;
 unsigned nw_wifi_mgmt_rate(void);
 void nw_wifi_stale_rate(int);
+void nw_wifi_country(const u8 letters[2],int sure);
 static unsigned joins,joined,channel_moved,channel_refused,goodbyes;
 static struct {u64 begun;unsigned no,frames,data,errors,acked,unacked,rate;int ghost;} J;
 
@@ -89,10 +90,35 @@ static void join_begins(void){
   lx_log(4,"wifi: join %u on %u MHz, width %s, rate code %x%s",J.no,C.ap.freq,width_name(g_width),J.rate,
     J.ghost==2?", test: nobody's address, rate of the other band":J.ghost?", test: nobody's address":"");
 }
+/* Which country is this? The firmware finds out by itself, but not while there is a link, and here the join to a known network comes during its
+ * first scan. So as regulatory_hint_country_ie() of cfg80211 does it: the network we have joined says the country, the firmware has the rules for
+ * it. If that one does not say it, the networks around do, when three or more name one and all of them the same: many access points say "US"
+ * wherever they stand. Nothing else is taken from the element. Without an answer it stays with the rules of the whole world, the strictest.
+ * After a join and after a scan. */
+static const u8 *country_of(const u8 *ie,unsigned len){
+  const u8 *e=find_ie(ie,len,WLAN_EID_COUNTRY);
+  return e&&e[1]>=3&&e[2]>='A'&&e[2]<='Z'&&e[3]>='A'&&e[3]<='Z'?e+2:NULL;
+}
+unsigned nw_wifi_country_seen;  /* asked << 24 | networks << 16 | with a country << 8 | the same as the first */
+void nw_wifi_tell_country(void){
+  const u8 *own=C.state==NW_STA_UP?country_of(C.ap.ie,C.ap.ie_len):NULL;
+  u8 one[2]={0,0};unsigned same=0,all=0;
+  if(own){nw_wifi_country(own,1);return;}
+  lock();
+  for(int i=0;i<g_nbss;i++){
+    const u8 *c=country_of(g_bss[i].ie,g_bss[i].ie_len);
+    if(!c)continue;
+    if(!all++)memcpy(one,c,2);
+    same+=!memcmp(one,c,2);
+  }
+  unlock();
+  nw_wifi_country_seen=((nw_wifi_country_seen>>24)+1)<<24|(unsigned)g_nbss<<16|all<<8|same;
+  if(all>=3&&same==all)nw_wifi_country(one,0);
+}
 static void join_ends(int result){
   static const char *const steps[]={"off","idle","scan","authentication","association","keys","up"};
   if(!J.no)return;
-  if(!result)joined++;
+  if(!result){joined++;nw_wifi_tell_country();}
   lx_log(4,"wifi: join %u %s in step %s after %u ms: tries %d, frames %u, data %u, receive errors %u, acknowledged %u of %u, handshake %d",
     J.no,result?"failed":"succeeded",C.state>=0&&C.state<(int)ARRAY_SIZE(steps)?steps[C.state]:"?",(unsigned)(lx_now_ms()-J.begun),C.tries<7?C.tries+1:8,
     nw_wifi_stats.frames-J.frames,J.data,nw_wifi_rx_errors-J.errors,nw_wifi_join_acked[1]-J.acked,

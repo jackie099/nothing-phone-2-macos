@@ -229,6 +229,7 @@ extern "C" int pong_awdl_set(unsigned on){
  pong_wifi_kick();
  return error;
 }
+static char letter(uint32_t c){c&=0xff;return c>' '&&c<0x7f?char(c):'-';}
 // Counts only: no addresses, names or services.
 extern "C" int pong_awdl_text(char *text,unsigned size){
  if(!guard)return snprintf(text,size,"switch=0, never on");
@@ -238,10 +239,12 @@ extern "C" int pong_awdl_text(char *text,unsigned size){
   "switch=%u radio=%s device=%u enabled=%u sync=%u master=%u mode=%u peers=%u channel=%u visit=%u\n"
   "sent: psf=%u mif=%u data=%u to the radio=%u late=%u held back=%u not allowed=%u errors=%u\n"
   "received: psf=%u mif=%u data=%u dropped=%u; data ways good=%u reo=%u wbm=%u rxdma=%u, form raw=%u native=%u dix=%u 802.3=%u\n"
-  "visits=%u errors=%u yields=%u; turns=%u starts=%u rests=%u; queue dropped=%u settings refused=%u; channels allowed=%u of %u; on channel 6=%u",
+  "visits=%u errors=%u yields=%u; turns=%u starts=%u rests=%u; queue dropped=%u settings refused=%u; channels allowed=%u of %u; on channel 6=%u\n"
+  "country: first=%c%c now=%c%c heard=%c%c scan=%#x seen=%#x",
   load(&pong_awdl),load(&resting)?"resting":"on",n[AwdlDevice],s.enabled,s.sync_enabled,s.is_master,s.oper_mode,s.peer_count,s.current_freq_mhz,n[AwdlVisitFrequency],
   s.tx_psf,s.tx_mif,s.tx_data,n[AwdlSent],n[AwdlLate],n[AwdlHeld],n[AwdlNotAllowed],n[AwdlSendErrors],
   s.rx_psf,s.rx_mif,s.rx_data,s.rx_dropped,n[AwdlGood],n[AwdlRefused],n[AwdlLost],n[AwdlUnknown],n[AwdlRaw],n[AwdlNative],n[AwdlDix],n[AwdlEther],
   n[AwdlVisits],n[AwdlVisitErrors],n[AwdlYields],turns,starts,rests,dropped,refusals,
-  unsigned(__builtin_popcount(load(&allowed))),unsigned(sizeof Offered/sizeof *Offered),load(&bluetooth));
+  unsigned(__builtin_popcount(load(&allowed))),unsigned(sizeof Offered/sizeof *Offered),load(&bluetooth),
+  letter(n[AwdlFirstCountry]>>8),letter(n[AwdlFirstCountry]),letter(n[AwdlCountry]>>8),letter(n[AwdlCountry]),letter(n[AwdlHeardCountry]>>8),letter(n[AwdlHeardCountry]),n[AwdlCountryScan],n[AwdlCountrySeen]);
 }

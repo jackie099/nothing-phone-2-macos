@@ -8,7 +8,9 @@ enum {
     AwdlGood, AwdlRefused, AwdlLost, AwdlUnknown,        /* received as: good frame, REO error, WBM error, RXDMA error */
     AwdlRaw, AwdlNative, AwdlDix, AwdlEther,             /* and in this form */
     AwdlVisits, AwdlVisitErrors, AwdlSent, AwdlSendErrors, AwdlNotAllowed, AwdlLate, AwdlHeld, AwdlYields,
-    AwdlDevice, AwdlVisitFrequency, AwdlNumbers
+    AwdlDevice, AwdlVisitFrequency,
+    AwdlFirstCountry, AwdlCountry, AwdlHeardCountry, AwdlCountryScan, AwdlCountrySeen, /* letters at the start, now, and from the access points; state << 8 | on */
+    AwdlNumbers
 };
 /* 1 when this start of the radio has not seen AWDL yet: events and settings have to be given to nw_wifi_awdl_*() again. */
 int nw_wifi_awdl_begin(void);

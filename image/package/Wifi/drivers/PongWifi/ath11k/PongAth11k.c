@@ -20,6 +20,7 @@ int nw_qrtr_mhi_register(void);
 void nw_qrtr_mhi_unregister(void);
 void nw_wifi_receive_pending(void);
 void nw_wifi_count_tick(void);
+void nw_wifi_tell_country(void);
 
 struct nw_wifi_stats nw_wifi_stats;
 static int running;
@@ -50,9 +51,20 @@ void pong_ath11k_mhi_failed(struct mhi_controller *controller, int reason)
     for (u32 i = wmi_count > ARRAY_SIZE(last_wmi) ? wmi_count - ARRAY_SIZE(last_wmi) : 0; i < wmi_count; ++i)
         lx_log(3, "WMI before firmware stop: #%u command=0x%x", i + 1, last_wmi[i % ARRAY_SIZE(last_wmi)]);
 }
+/* Join.inc has found out the country: sure, from the network we have joined, or from what the others say, which counts only once.
+ * new_alpha2 is where Linux keeps the firmware's own finding. */
+void nw_wifi_country(const u8 letters[2], int sure)
+{
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    struct ath11k *ar = hw ? hw->priv : NULL;
+    if (!ar || (!sure && ar->ab->new_alpha2[0]) || !memcmp(ar->ab->new_alpha2, letters, 2)) return;
+    memcpy(ar->ab->new_alpha2, letters, 2);
+    memcpy(&ar->alpha2, letters, 2);
+    if (ath11k_reg_set_cc(ar)) lx_log(3, "wifi: the firmware does not take the country");
+}
 static void receive(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; nw_sta_rx(skb); }
 int nw_wifi_scan_aborted;
-static void scanned(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_wifi_scan_aborted=aborted; nw_sta_scan_done(aborted); }
+static void scanned(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_wifi_scan_aborted=aborted; nw_sta_scan_done(aborted); nw_wifi_tell_country(); }
 static const struct nw_wifi_hooks hooks = {
     .registered = registered, .rx = receive, .scan_done = scanned,
     .beacon_loss = nw_sta_link_lost, .eapol_status = nw_sta_eapol_status,
