@@ -184,9 +184,10 @@ bool wifiRoute(bool enable) {
  return ok;
 }
 #include "Restart.h"
-[[noreturn]] void finish(bool failed) {
+[[noreturn]] void finish(bool failed,bool planned) {
  // Trouble with the route itself (state 2) is nothing to try again.
- bool again=failed&&counter(&phase)!=2&&mayRestart();
+ bool again=planned||(failed&&counter(&phase)!=2&&mayRestart());
+ __atomic_store_n(&planned16,planned,__ATOMIC_RELEASE);
  state(again?Restarting:9);
  if(again)Air::pause();
  else Air::shutdown();
@@ -219,7 +220,7 @@ bool wifiRoute(bool enable) {
  else log(6,"SID detached");
  // The restart looks at pins and route again and gives up if either is not as it must be.
  if(again){
-  if(startAgain()){thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();}
+  if(startAgain(planned)){thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();}
   log(3,"no thread for a restart");
  }
  Air::shutdown();
@@ -230,7 +231,7 @@ bool wifiRoute(bool enable) {
 void worker(void *automatic,wait_result_t) {
  autoJoin=automaticStart=automatic!=nullptr;
  quietBoot=autoJoin;
- if(!restarts){
+ if(!linuxFirst){
   keepLinux();
   // Before the first join: a new handshake needs the PMK of this one.
   PE_parse_boot_argn("pong-wifi-rekey",&nw_wifi_rekey,sizeof nw_wifi_rekey);
@@ -273,6 +274,7 @@ void worker(void *automatic,wait_result_t) {
  for(;;){
   if(!irqSeen&&__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED)){irqSeen=true;log(6,"MSI delivered");}
   poll();
+  if(counter(&asleep)&&canRestart())finish(false,true);
   if(__atomic_exchange_n(&stats,0u,__ATOMIC_ACQ_REL))summary();
   serviceRequests();
   if(ready)restTick();
@@ -324,7 +326,27 @@ extern "C" int pong_wifi_rest_text(char *text,unsigned size){
  return snprintf(text,size,"rest=%u link=%u awake/asleep=%u/%u radio=%u changes=%u",counter(&pong_wifi_rest),linkRests,counter(&linkAwake),counter(&linkAsleep),r&1,r>>1);
 }
 extern "C" int pong_wifi_restart_text(char *text,unsigned size){
- return snprintf(text,size,"restarts=%u allowed=%u state=%u heapLeftKB=%u",restarts,counter(&pong_wifi_restart),counter(&phase),unsigned(heapLeft/1024));
+ return snprintf(text,size,"restarts=%u allowed=%u state=%u sleeps=%u heapKB=%u",restarts,counter(&pong_wifi_restart),counter(&phase),sleeps,unsigned(heapBytes/1024));
+}
+// Before and after a deep sleep (Sleep/PongSleep.cpp). First as with the switch in the settings, so the access point hears that we go and takes us again
+// at once. Then the chip is switched off, Bluetooth's half too, which ends its session at state 16. Waits for that, some 0.3 s, during a start up to 5.
+// After the wake it starts as after a fault of its firmware, and macOS joins again by itself.
+// True: the chip has no power, so there is nobody who could write to the memory. The last core asks as well: no locks.
+extern "C" bool pong_wifi_rests(void){
+ const unsigned v=counter(&phase);
+ return !tlmm.v||((!v||(v>=9&&v<=11)||v==Restarting)&&dark());
+}
+extern "C" bool pong_wifi_sleep(bool down){
+ if(down){
+  Air::systemSleep(true);
+  signalWorker();
+  for(unsigned ms=0;ms<1500&&!Air::left();ms+=10)IOSleep(10);
+ }
+ __atomic_store_n(&asleep,down,__ATOMIC_RELEASE);
+ if(!down)Air::systemSleep(false);
+ signalWorker();
+ for(unsigned ms=0;down&&ms<5000&&!pong_wifi_rests();ms+=10)IOSleep(10);
+ return pong_wifi_rests();
 }
 extern "C" unsigned pong_wifi_state(void){return __atomic_load_n(&phase,__ATOMIC_ACQUIRE);}
 static int requestWifi(unsigned command,bool automatic) {

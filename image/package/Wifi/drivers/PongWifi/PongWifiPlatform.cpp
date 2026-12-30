@@ -321,10 +321,8 @@ void dmaFree(size_t,void *p,uint64_t) {uintptr_t off=reinterpret_cast<uintptr_t>
 uint64_t dmaMap(void *p,size_t n,int) {uintptr_t off=reinterpret_cast<uintptr_t>(p)-reinterpret_cast<uintptr_t>(arenaVa);return off<ArenaBytes&&n<=ArenaBytes-off?DmaBase+off:0;}
 void dmaSync(uint64_t bus,size_t n,int) {if(bus<DmaBase||bus-(DmaBase)>=ArenaBytes||n>ArenaBytes-(bus-(DmaBase)))return;__asm__ volatile("dsb sy":::"memory");}
 
-size_t heapBytes;
-void *alloc(size_t n) {if(n>SIZE_MAX-16)return nullptr;auto p=static_cast<uint8_t *>(IOMallocData(n+16));if(!p)return nullptr;*reinterpret_cast<size_t *>(p)=n+16;heapBytes+=n+16;return p+16;}
-void freeHeap(void *p) {if(p){auto b=static_cast<uint8_t *>(p)-16;const size_t n=*reinterpret_cast<size_t *>(b);heapBytes-=n;IOFreeData(b,n);}}
-[[noreturn]] void finish(bool failed);
+#include "Heap.h"
+[[noreturn]] void finish(bool failed,bool planned=false);
 void halt(){finish(true);}
 void poll() {
  if(cancel())finish(false);

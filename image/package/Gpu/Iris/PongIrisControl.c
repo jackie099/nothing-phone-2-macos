@@ -232,6 +232,9 @@ void vt_os_decoder_done(bool off)
     if (off) serving=false;
     lck_mtx_unlock(&iris_lock);
 }
+// For a deep sleep, by its last core: somebody's film, or a test.
+bool pong_iris_busy(void);
+bool pong_iris_busy(void) {return __atomic_load_n(&serving,__ATOMIC_RELAXED) || __atomic_load_n(&operating,__ATOMIC_RELAXED);}
 static int vt_control SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1,arg2)

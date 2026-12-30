@@ -132,7 +132,20 @@ static void workerBT(void *arg,wait_result_t) {
     if (stack) {
         Recovery recovery{};
         for (;;) {
-            if (rc) {
+            if (rc==ECANCELED && !ended() && counter(&planned16)) {
+                bt_mending(true);
+                IOLog("PongBT: off for a sleep\n");
+                if (bt_pause()) {
+                    publish(14);
+                    while (!ended() && (counter(&asleep) || !wifiRuns(pong_wifi_state()) || autoGate()!=AutoGate::OptIn)) IOSleep(50);
+                    bt_mending(false);
+                    if (ended() || !pong_bt_flag()) { rc=ECANCELED; break; }
+                    publish(1);
+                    began=now();
+                    rc=cycle(false,true,attempted);
+                    continue;
+                }
+            } else if (rc) {
                 // ECANCELED without an end: the Wi-Fi half is being started again and needs the whole chip off.
                 if (ended() || (rc!=ECANCELED && !recovery.again(rc,now()-began))) break;
                 if (rc==ECANCELED) rc=EIO;

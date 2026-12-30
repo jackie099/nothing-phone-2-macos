@@ -30,6 +30,7 @@ int slpi_launch(const uint8_t *image,bool start);
 void slpi_cancel(void);
 int slpi_summary(char *out,unsigned size);
 int slpi_sleep_stats(char *out,unsigned size);
+unsigned slpi_dsps_awake(void);
 bool slpi_channel_up(unsigned channel);
 uint8_t *slpi_arena(unsigned page);             /* null until the DSP mapping is live */
 void slpi_arena_sync(const uint8_t *at,unsigned length);

@@ -14,6 +14,7 @@ void pong_usb_host_report(unsigned role,bool source,unsigned mode,bool hosting,c
 void pong_usb_cable(int there);                         // the charger firmware's answer: 1 a cable, 0 none, -1 it does not answer
 int pong_usb_cable_seen(unsigned *number);              // the last one, and how many there have been
 unsigned pong_usb_rest_asked(bool *automatic);          // a test: 1 the controller stops, 2 and its clocks (Usb/PongUsbRest.h)
+bool pong_usb_sleep(bool down),pong_usb_rests(void);     // for a system sleep
 void pong_usb_rest_report(unsigned depth,unsigned count,uint64_t ms);
 #ifdef __cplusplus
 }

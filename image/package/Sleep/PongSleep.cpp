@@ -48,6 +48,11 @@ extern volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2];
 extern volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
 int pong_sleep_votes_write(unsigned may);
 void pong_sleep_votes_drop(void);
+bool pong_sleep_votes_wanted(void);
+bool pong_wifi_sleep(bool down), pong_wifi_rests(void);   // Wifi/drivers/PongWifi/Worker.h
+bool pong_usb_sleep(bool down), pong_usb_rests(void);     // Adsp/PongUsbRole.c
+bool pong_iris_busy(void), pong_camera_busy(void);
+unsigned slpi_dsps_awake(void);
 int pong_ufs_park_ready(void), pong_ufs_park(int stop), pong_ufs_unpark(void);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
@@ -282,6 +287,17 @@ void back() {
     status.unparked = pong_ufs_unpark();
     if (status.unparked < 0) panic("the flash did not come back from a deep sleep: %d (parked %d)", status.unparked, status.parked);
 }
+// The last core asks. The two DSPs wake for a moment several times a second.
+uint32_t whoIsBusy() {
+    uint32_t busy = (pong_wifi_rests() ? 0 : PongBusyWifi) | (pong_usb_rests() ? 0 : PongBusyUsb) | (pong_iris_busy() ? PongBusyVideo : 0) |
+                    (pong_camera_busy() ? PongBusyCamera : 0) | (status.parked ? PongBusyFlash : 0);
+    unsigned dsps = 3;
+    for (unsigned ms = 0; dsps && ms < 1500; ++ms) {
+        dsps = slpi_dsps_awake();
+        if (dsps) IODelay(1000);
+    }
+    return busy | (dsps & 1 ? PongBusyAudio : 0) | (dsps & 2 ? PongBusySensors : 0);
+}
 int suspendTick() {
     if (!pong_sleep_deep_allowed(status.alarm, status.dogRests, canRing) || (status.alarm && !setRing(status.alarm))) {
         count(status.refused);
@@ -290,9 +306,8 @@ int suspendTick() {
     status.parked = -8;   // not asked
     if (armcpu_sleep_psci_control(0, 0) == 0x4100c344) {   // the only state in which anybody applies votes
         if (status.flash) status.parked = pong_ufs_park(status.flash > 1);
-        // The display's rail stands on the main rail (Linux: mmcx_w_cx_parent), so all of them go or none, and only without their users.
-        const bool all = status.flash > 1 && !status.parked && !status.gpuAnswer && pong_dispcold_off();
-        status.votes = pong_sleep_votes_write(PongMayBuses | (all ? PongMayRails | PongMayDisplay : 0));
+        status.busy = whoIsBusy();
+        status.votes = pong_sleep_votes_write(pong_sleep_may(status.busy, status.flash > 1 && !status.parked, !status.gpuAnswer, pong_dispcold_off()));
     }
     feed();
     if (!status.dogRests) return 0;
@@ -361,6 +376,9 @@ void displayUp() {
     if (rc) IOLog("pong-sleep: display on again %d\n", rc);
 }
 
+// The only state in which our requests go. Wi-Fi and the USB port, with whatever hangs on them, are gone for as long as it lasts.
+bool deepest() {return armcpu_sleep_psci_control(0, 0) == 0x4100c344 && pong_sleep_votes_wanted();}
+
 // Root domain's messages to drivers. Every change of what the system can do comes as a capability change; a dark wake (only for housekeeping,
 // macOS sleeps again soon) sends nothing else. macOS decides on a full wake itself, but it has to hear that there is a user.
 IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argument, vm_size_t) {
@@ -374,6 +392,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
         setAlarm();
         count(status.sleeps);
         IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
+        if (deepest()) (void)pong_wifi_sleep(true);
         // The programs have agreed to the sleep already, so little or nothing is left for the GPU to do.
         status.gpuAnswer = -8;
         if (status.gpuRests && &pong_gpu_park != nullptr) {
@@ -381,6 +400,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
             IOLog("pong-sleep: GPU %s\n", status.gpuAnswer ? "stays on" : "off");
         }
         displayDown();
+        if (deepest()) (void)pong_usb_sleep(true);
     }
     // Registering brings a first message about what the system can do already: that is no wake.
     if (!to || from || !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
@@ -389,6 +409,8 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
     if (&pong_gpu_park != nullptr) (void)pong_gpu_park(0, 0);   // on its own thread, beside the rest of the wake; nothing if it was not off
     if (will) {
         displayUp();
+        (void)pong_usb_sleep(false);
+        (void)pong_wifi_sleep(false);
         // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
         if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
         else if (pong_sleep_by_clock(reason, source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");

@@ -143,6 +143,21 @@ void again(){
  notices=0;
  notifyAt=lastScan=linkAt=sampleAt=fallbackAt=backgroundUntil=0;
 }
+// A system sleep does what the switch in the settings does. The wake undoes it, unless macOS has said something else since.
+void systemSleep(bool down){
+ if(!lock)return;
+ Guard guard;
+ if(down?!view.on:!view.slept)return;
+ uint32_t power[3]={1,1,!down};unsigned cursor=0;
+ (void)submit(Power,sizeof power,reinterpret_cast<uint8_t *>(power),&cursor);
+ view.slept=down;
+}
+// The goodbye has gone out, or there is nobody to say it to.
+bool left(){
+ const unsigned v=counter(&phase);
+ const bool works=(v>=5&&v<=8)||(v>=12&&v<=15);
+ return !lock||!works||!(view.powerEvent||view.disconnect||view.up);
+}
 void activated(){
  nw_bss_info current={};nw_wifi_current(&current);
  if(valid(current))completed(1,&current);

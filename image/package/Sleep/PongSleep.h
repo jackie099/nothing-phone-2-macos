@@ -14,6 +14,15 @@
 enum pong_wake {PongWakeNone, PongWakeKey, PongWakeKeySeen, PongWakeClock};   // Seen: not by its interrupt, but by looking once a second
 enum pong_alarm {PongAlarmRelative, PongAlarmUser, PongAlarmMaintenance, PongAlarmService, PongAlarms};   // macOS's wake-ups, by setting
 enum {PongMayBuses = 1, PongMayRails = 2, PongMayDisplay = 4};   // PongSleepVotes.h
+// Others that reach the memory by our requests. While one of them is at work none of these may go (OPPO-Pad-Mini-macOS-Release, votesMayGo: their audio
+// processor hung for good). The main rail also feeds the flash controller, the GPU and the display side, and the display's rail stands on it (Linux:
+// mmcx_w_cx_parent): all rails go or none.
+enum {PongBusyWifi = 1, PongBusyUsb = 2, PongBusyAudio = 4, PongBusySensors = 8, PongBusyVideo = 16, PongBusyCamera = 32, PongBusyFlash = 64};
+static inline unsigned pong_sleep_may(unsigned busy, bool flash_off, bool gpu_off, bool display_off)
+{
+    if (busy) return 0;
+    return PongMayBuses | (flash_off && gpu_off && display_off ? PongMayRails | PongMayDisplay : 0);
+}
 enum {PongArmWakeTimer = 2, PongArmWakeStorm = 3, PongArmWakePowerdown = 4};   // ArmCpuSleep.h, armcpu_wake_reason
 
 struct pong_sleep_status {
@@ -31,6 +40,7 @@ struct pong_sleep_status {
     int parked, unparked;      // the answers (PongUfsPark.cpp)
     int dogBack;               // the hypervisor's answer when the watchdog was started again
     int gpuRests, gpuAnswer;   // whether the GPU's power goes too, and what pong_gpu_park() said to it last
+    uint32_t busy;             // PongBusy...: who was at work when the last deep sleep began
     uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
     int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE
 };

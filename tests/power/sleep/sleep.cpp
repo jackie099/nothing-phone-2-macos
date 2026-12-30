@@ -144,6 +144,20 @@ extern "C" int pong_dispcold_restore(void) {
     if (screen.failures) {--screen.failures; return -1;}
     screen.off = false; return 1;
 }
+// The others on the memory: Wi-Fi, the USB port, the two DSPs, the decoder and the cameras. dsps: what they say in turn, the last answer for good.
+static struct {
+    bool wants = true, wifi = false, usb = false, wifiStays = false, usbStays = false, film = false, picture = false;
+    std::vector<unsigned> dsps{0}; unsigned asked = 0, downs = 0, ups = 0;
+} others;
+static void IODelay(unsigned us) {CHECK(us == 1000);}
+extern "C" bool pong_sleep_votes_wanted(void) {return others.wants;}
+extern "C" bool pong_wifi_rests(void) {return others.wifi;}
+extern "C" bool pong_usb_rests(void) {return others.usb;}
+extern "C" bool pong_wifi_sleep(bool down) {++(down ? others.downs : others.ups); others.wifi = down && !others.wifiStays; return others.wifi;}
+extern "C" bool pong_usb_sleep(bool down) {++(down ? others.downs : others.ups); others.usb = down && !others.usbStays; return others.usb;}
+extern "C" bool pong_iris_busy(void) {return others.film;}
+extern "C" bool pong_camera_busy(void) {return others.picture;}
+extern "C" unsigned slpi_dsps_awake(void) {const unsigned n = others.asked++; return others.dsps[n < others.dsps.size() ? n : others.dsps.size() - 1];}
 typedef int boolean_t;
 static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
@@ -256,14 +270,14 @@ static void deep() {
     sleep(20); CHECK(!before() && votesWritten == 1 && now().votes == 7 && votesDropped == dropped); after(); CHECK(votesDropped == dropped + 1); wake();
     hound.deaf = true; pong_sleep_dog(1, 0); sleep(20); CHECK(before() && votesWritten == 2 && votesDropped == dropped + 2); after(); wake(); hound.deaf = false;
     // The flash: parked before the votes, back after them; the rails go only when it is, its clocks are off, and the display side and the GPU are off too.
-    CHECK(!parks && !unparks && may == PongMayBuses);
+    CHECK(!parks && !unparks && !may && now().busy == PongBusyFlash);   // it was not asked to rest
     noFlash = -1; CHECK(pong_sleep_flash(1, 2) == -1 && !pong_sleep_flash(0, 0)); noFlash = 0;
     pong_sleep_dog(1, 1);
     auto one = [&](int how, int says, int refused, const char *want, unsigned rails) {
         CHECK(pong_sleep_flash(1, how) == how); parkSays = says; unparkSays = says ? 1 : 0; order.clear();
         if (refused) {hound.deaf = true; pong_sleep_dog(1, 0);}
         sleep(20); CHECK(!!before() == !!refused); if (!refused) after(); wake();
-        CHECK(order == want && may == (PongMayBuses | (rails ? PongMayRails | PongMayDisplay : 0u)) && now().parked == (how ? says : -8) && !panics);
+        CHECK(order == want && may == (!how || says ? 0u : PongMayBuses | (rails ? PongMayRails | PongMayDisplay : 0u)) && now().parked == (how ? says : -8) && !panics);
         hound.deaf = false; pong_sleep_dog(1, 1);
     };
     one(0, 0, 0, "votes drop ", 0);
@@ -278,6 +292,21 @@ static void deep() {
     one(2, -11, 0, "stop votes drop unpark ", 0);
     one(2, 0, 1, "stop votes drop unpark ", 1);
     screen.save = -2; one(2, 0, 0, "stop votes drop unpark ", 0); screen.save = 0;
+    // Whoever is still at work on the memory keeps it, and everything it stands on.
+    auto with = [&](uint32_t busy) {
+        order.clear(); others.asked = 0; sleep(20); CHECK(!before() && now().busy == busy && may == (busy ? 0u : 7u) && order == "stop votes "); after(); wake();
+        CHECK(!others.wifi && !others.usb);
+    };
+    unparkSays = 0; with(0); CHECK(others.asked == 1);
+    others.wifiStays = true; with(PongBusyWifi); others.wifiStays = false; others.usbStays = true; with(PongBusyUsb); others.usbStays = false;
+    others.film = true; with(PongBusyVideo); others.film = false; others.picture = true; with(PongBusyCamera); others.picture = false;
+    others.dsps = {1, 3, 2, 0}; with(0); CHECK(others.asked == 4);   // they are waited for, but not for ever
+    others.dsps = {3, 1}; with(PongBusyAudio); CHECK(others.asked == 1500); others.dsps = {2}; with(PongBusySensors); others.dsps = {0}; with(0);
+    // In any other sleep Wi-Fi and the port stay as they are.
+    const unsigned downs = others.downs;
+    others.wants = false; sleep(20); CHECK(!before() && others.downs == downs && !others.wifi); after(); wake(); others.wants = true;
+    pong_sleep_deep(1, 0x40000004); sleep(20); CHECK(!before() && others.downs == downs); after(); wake(); pong_sleep_deep(1, 0x4100c344); with(0);
+    CHECK(others.downs == downs + 2);
     CHECK(!pong_sleep_display(1, 0) && !pong_sleep_gpu(1, 0)); screen.saves = 0;
     parkSays = 0; unparkSays = -2; sleep(20); CHECK(!before()); after(); CHECK(panics == 1); wake(); unparkSays = 0;   // the disk is gone
     CHECK(!pong_sleep_flash(1, 0));

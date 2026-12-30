@@ -163,8 +163,14 @@ int pong_usb_cable_seen(unsigned *number)
     *number=__atomic_load_n(&cable_number,__ATOMIC_ACQUIRE);
     return __atomic_load_n(&cable_there,__ATOMIC_RELAXED);
 }
+extern void IOSleep(unsigned ms);
+static unsigned rest_asleep;
 unsigned pong_usb_rest_asked(bool *automatic)
 {
+    if (__atomic_load_n(&rest_asleep,__ATOMIC_ACQUIRE)) {
+        *automatic=false;
+        return 2;
+    }
     const uint64_t end=__atomic_load_n(&rest_until,__ATOMIC_ACQUIRE);
     *automatic=__atomic_load_n(&rest_automatic,__ATOMIC_RELAXED)!=0;
     return end && mach_absolute_time()<end ? __atomic_load_n(&rest_how,__ATOMIC_RELAXED) : 0;
@@ -174,6 +180,15 @@ void pong_usb_rest_report(unsigned depth,unsigned count,uint64_t ms)
     __atomic_store_n(&rest_depth,depth,__ATOMIC_RELAXED);
     __atomic_store_n(&rest_count,count,__ATOMIC_RELAXED);
     __atomic_store_n(&rest_ms,ms,__ATOMIC_RELAXED);
+}
+/* A system sleep (Sleep/PongSleep.cpp): the port rests, a cable or not. The computer at its other end sees the phone go and come. True: at rest, which
+ * is waited for, 1 s at most. A keyboard on the port (host mode) keeps it awake. */
+bool pong_usb_rests(void) {return __atomic_load_n(&rest_depth,__ATOMIC_RELAXED)==2;}
+bool pong_usb_sleep(bool down)
+{
+    __atomic_store_n(&rest_asleep,down,__ATOMIC_RELEASE);
+    for (unsigned ms=0;down && ms<1000 && !pong_usb_rests();ms+=10) IOSleep(10);
+    return pong_usb_rests();
 }
 static int rest_control SYSCTL_HANDLER_ARGS
 {

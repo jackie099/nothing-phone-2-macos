@@ -59,6 +59,7 @@ static struct {
     void *node;
     bool open,closing,parked,opening,initial,wanted;
     bool mending;            /* the worker is bringing the radio back after a fault */
+    bool away;               /* a system sleep: the radio is off, and its client waits for it */
     unsigned early,timeouts,held;
     unsigned session;
     bool rsel_used,wsel_used;
@@ -170,7 +171,7 @@ static int bt_tty_close(dev_t dev __unused,int flags __unused,int devtype __unus
     bt_tty.closing=true;
     bt_tty_wake_readers();bt_tty_wake_writers();
     bzero(bt_tty.rx,sizeof(bt_tty.rx));bzero(bt_tty.tx,sizeof(bt_tty.tx));
-    bt_tty.open=bt_tty.closing=false;
+    bt_tty.open=bt_tty.closing=bt_tty.away=false;
     bt_tty.rx_head=bt_tty.rx_len=bt_tty.tx_head=bt_tty.tx_len=0;
     lck_mtx_unlock(&bt_tty_lock);
     bt_ring();
@@ -216,7 +217,7 @@ static int bt_tty_write(dev_t dev __unused,struct uio *uio,int ioflag)
         uint32_t n=(uint32_t)MIN((user_ssize_t)sizeof(chunk),uio_resid(uio));
         lck_mtx_lock(&bt_tty_lock);
         /* Whole chunks only, so a failed wait leaves the client's data untouched. */
-        while(!(error=bt_tty_io_status()) && n>BT_TTY_FIFO-bt_tty.tx_len) {
+        while(!bt_tty.away && !(error=bt_tty_io_status()) && n>BT_TTY_FIFO-bt_tty.tx_len) {
             if(ioflag&IO_NDELAY){error=EAGAIN;break;}
             error=msleep(&bt_tty.tx_len,&bt_tty_lock,PZERO|PCATCH,"btwrite",NULL);
             if(error) break;
@@ -226,10 +227,11 @@ static int bt_tty_write(dev_t dev __unused,struct uio *uio,int ioflag)
         error=uiomove((char *)chunk,(int)n,uio);
         if(error) break;
         lck_mtx_lock(&bt_tty_lock);
-        error=bt_tty_io_status();
+        const bool off=bt_tty.away;   /* a radio that is off hears nothing */
+        error=off?0:bt_tty_io_status();
         /* This device has one writer (the daemon's HCI thread); another writer that took the room is reported, not interleaved. */
-        if(!error && n>BT_TTY_FIFO-bt_tty.tx_len) error=EIO;
-        if(!error) bt_tty_fifo_put(bt_tty.tx,bt_tty.tx_head,&bt_tty.tx_len,chunk,n);
+        if(!off && !error && n>BT_TTY_FIFO-bt_tty.tx_len) error=EIO;
+        if(!off && !error) bt_tty_fifo_put(bt_tty.tx,bt_tty.tx_head,&bt_tty.tx_len,chunk,n);
         lck_mtx_unlock(&bt_tty_lock);
         bt_ring();
     }
@@ -352,10 +354,31 @@ bool bt_rearm(void)
     lck_mtx_unlock(&bt_tty_lock);
     return ready;
 }
+/* A system sleep. The client keeps the device open. Once the radio is back it reads the one event that tells it to begin anew: Hardware Error, as after
+ * any restart of a controller (OPPO-Pad-Mini-macOS-Release bt_hw_recover). With EIO bluetoothd did nothing until its own watchdog ended it after a minute.
+ * False: there is no client, the radio is in standby now. */
+bool bt_pause(void)
+{
+    lck_mtx_lock(&bt_tty_lock);
+    const bool client=bt_tty.open;
+    bt_tty.boot=client?-1:ENETDOWN; bt_tty.away=client;
+    bt_tty.parked=!client; bt_tty.initial=bt_tty.wanted=false;
+    bt_tty.rx_head=bt_tty.rx_len=bt_tty.tx_head=bt_tty.tx_len=0;
+    bzero(bt_tty.rx,sizeof(bt_tty.rx));bzero(bt_tty.tx,sizeof(bt_tty.tx));
+    bt_tty_wake_writers();
+    lck_mtx_unlock(&bt_tty_lock);
+    return client;
+}
 int bt_online(void)
 {
+    static const uint8_t anew[4]={4,0x10,1,1};
     if(!bt_tty_make_node())return ENXIO;
     lck_mtx_lock(&bt_tty_lock);
+    if(bt_tty.away) {
+        bt_tty.away=false;
+        bt_tty_fifo_put(bt_tty.rx,bt_tty.rx_head,&bt_tty.rx_len,anew,sizeof(anew));
+        bt_tty_wake_readers();
+    }
     bt_tty.boot=0; bt_tty.initial=bt_tty.parked=bt_tty.wanted=false; wakeup(&bt_tty.parked);
     lck_mtx_unlock(&bt_tty_lock);
     return 0;
@@ -364,7 +387,7 @@ void bt_offline(int error)
 {
     lck_mtx_lock(&bt_tty_lock);
     bt_tty.boot=error?error:ENETDOWN; bt_tty.initial=bt_tty.wanted=bt_tty.mending=false;
-    bt_tty.parked=false; wakeup(&bt_tty.parked);
+    bt_tty.parked=bt_tty.away=false; wakeup(&bt_tty.parked);
     bt_tty.rx_head=bt_tty.rx_len=bt_tty.tx_head=bt_tty.tx_len=0;
     bzero(bt_tty.rx,sizeof(bt_tty.rx));bzero(bt_tty.tx,sizeof(bt_tty.tx));
     bt_tty_wake_readers();bt_tty_wake_writers();

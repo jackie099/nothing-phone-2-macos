@@ -17,6 +17,7 @@ extern vm_offset_t ml_io_map(vm_offset_t,vm_size_t),ml_io_map_with_prot(vm_offse
 extern int pong_memvote_held(const uint32_t *address,uint32_t *value,unsigned count,bool alone);   // PongMemVote.c
 int pong_sleep_votes_write(unsigned may);
 void pong_sleep_votes_drop(void);
+bool pong_sleep_votes_wanted(void);
 
 static LCK_GRP_DECLARE(votes_group,"pong sleep votes");
 static LCK_MTX_DECLARE(votes_lock,&votes_group);
@@ -28,6 +29,7 @@ static unsigned parts;
 static int last;
 static bool refused;
 
+bool pong_sleep_votes_wanted(void) {return parts!=0;}
 uint32_t pong_set_load(uint32_t at)
 {
     uint32_t v=~0u;

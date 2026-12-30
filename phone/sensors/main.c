@@ -201,6 +201,14 @@ static void give_light(void)
     snprintf(bright_text, sizeof bright_text, "%s", state);
 }
 
+// Rotation and brightness serve the screen. While it is dark their sensors rest, and the sensor DSP with them: 15 readings a second kept the
+// whole chip from its deepest state (kern.pong_soc_sleep).
+static unsigned wanted(void)
+{
+    const bool dark = get_number("kern.pong_panel_state") == 3 || get_number("kern.pong_panel_dark") == 1;
+    return dark ? mode & ~(unsigned)(MODE_ROTATE | MODE_BRIGHT) : mode;
+}
+
 // --- what survives a restart of the daemon, valid for one boot ---
 struct saved {char boot[40]; unsigned client, port, node, service_port; int clean;};
 static void boot_id(char *out, size_t size) {if (!get_text("kern.bootsessionuuid", out, size)) snprintf(out, size, "unknown");}
@@ -364,7 +372,7 @@ int main(int argc, char **argv)
                 if (!((unsigned)m & MODE_ROTATE)) turning.failures = 0;
                 mode = (unsigned)m;
             }
-            if (router) ssc_tick(mode);
+            if (router) ssc_tick(wanted());
             give_light();
             uint32_t node, port;
             if (ssc_service(&node, &port) && (node != mine.node || port != mine.service_port)) {

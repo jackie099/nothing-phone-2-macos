@@ -35,6 +35,9 @@ sysctl -w kern.pong_gpu_ifpc=1 >/dev/null 2>&1
 # System sleep (package/Sleep): the power key may end it, but macOS is not allowed to begin it until a real press has been counted (kern.pong_sleep_stats).
 sysctl -n kern.bootargs | grep -q "pong-active=1" && pmset -a disablesleep 1 >/dev/null 2>&1
 sysctl -w kern.pong_sleep=1 >/dev/null 2>&1
+# What such a sleep is: all cores and the system cache off, the flash controller, the GPU and the display side too, Wi-Fi and the USB port at rest, and none of our
+# requests left at the power controller. Who is still at work keeps what it needs ("at work" in kern.pong_sleep_stats). The hypervisor stops its watchdog itself.
+sysctl kern.pong_sleep_osi=1 kern.pong_sleep_deep=0x4100c344 kern.pong_sleep_dog=0 kern.pong_sleep_ufs=2 kern.pong_sleep_display=1 kern.pong_sleep_gpu=1 kern.pong_sleep_votes=7 >/dev/null 2>&1
 # There is no Update volume here, so macOS never puts its restore log away and reads all of it twice at each start (10 s of processor time at 1.8 MB)
 L=/System/Volumes/Data/MobileSoftwareUpdate/restore.log; [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 200000 ] && : > $L
 # Screen buffers compressed, same pixels: 2 to 3 % more frames in Maps and window drags (notes/ubwc).

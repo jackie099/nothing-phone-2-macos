@@ -428,6 +428,21 @@ extern "C" int slpi_summary(char *out,unsigned size) {
     __atomic_store_n(&summaryLock,0,__ATOMIC_RELEASE);
     return 0;
 }
+// Which of the audio (1) and the sensor processor (2) are at work. What cannot be read counts as at work. Takes no lock: the last core before a deep
+// sleep asks too.
+extern "C" unsigned slpi_dsps_awake(void) {
+    unsigned awake=3;
+    for (unsigned k=0;smem.base && k<2;k++) {
+        QcomSmemPartition p;
+        const uint16_t host=k?3:2,item=k?608:606;
+        unsigned off=0,n=0,v[6];
+        if (qcom_smem_partition(&smem,QCOM_SMEM_HOST_APPS,host,&p) || qcom_smem_find(&smem,&p,item,&off,&n) || n<sizeof v || (off&3) ||
+            off>=smemBytes || n>smemBytes-off) continue;
+        for (unsigned i=0;i<6;i++) v[i]=slpiRead((volatile uint32_t *)(smem.base+off)+i);
+        if ((v[2]|(uint64_t)v[3]<<32)>(v[4]|(uint64_t)v[5]<<32)) awake&=~(1u<<k);
+    }
+    return awake;
+}
 // How often and how long each processor has slept, kept by the power controller in shared memory (Linux: qcom_stats.c). Reads only.
 extern "C" int slpi_sleep_stats(char *out,unsigned size) {
     static const struct {const char *name;uint16_t host,item;} who[]={{"adsp",2,606},{"adsp-island",2,613},{"slpi",3,608},{"slpi-island",3,613},{"cdsp",5,607},{"modem",1,605},{"processor",QCOM_SMEM_HOST_GLOBAL,631}};

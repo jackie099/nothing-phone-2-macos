@@ -38,7 +38,7 @@ static void thread_block(int){}
 static char logged[1<<20];
 static void IOLog(const char *f,...){char b[600];va_list a;va_start(a,f);vsnprintf(b,sizeof b,f,a);va_end(a);strlcat(logged,b,sizeof logged);if(getenv("V"))printf("[%7llu] %s",(unsigned long long)ms,b);}
 static void *IOMallocData(size_t n){return malloc(n);}
-static void IOFreeData(void *p,size_t){free(p);}
+static void IOFreeData(void *p,size_t n){memset(p,0xdd,n);free(p);}
 struct IOLock{bool held;};static IOLock *IOLockAlloc(){return new IOLock{};}
 static void IOLockLock(IOLock *l){while(l->held)IOSleep(1);l->held=true;}static void IOLockUnlock(IOLock *l){l->held=false;}
 static int PE_parse_boot_argn(const char *n,void *v,size_t){if(strcmp(n,"pong-wifi"))return 0;*static_cast<unsigned *>(v)=1;return 1;}
@@ -89,10 +89,9 @@ static bool coldLink();static bool survey(bool,bool){return true;}static bool im
 static int msiTarget(uint32_t *,uint32_t *,uint32_t *){return 0;}static void *mapPhys(uint64_t,size_t){return nullptr;}
 static bool armMsi(){CHECK(!armed,"interrupts twice");armed=true;return true;}static void disarmMsi(){armed=false;}
 namespace {
-size_t heapBytes;
-void *alloc(size_t n){heapBytes+=n;return malloc(n);}void freeHeap(void *p){free(p);}
+#include "Heap.h"
 void *dmaAlloc(size_t,uint64_t *){return nullptr;}void dmaFree(size_t,void *,uint64_t){}uint64_t dmaMap(void *,size_t,int){return 0;}void dmaSync(uint64_t,size_t,int){}int fwGet(const char *,const uint8_t **,size_t *){return -1;}
-[[noreturn]] void finish(bool);
+[[noreturn]] void finish(bool,bool=false);
 }
 extern "C" int nw_wifi_firmware_error(void);
 static void halt(){finish(true);}
@@ -105,7 +104,7 @@ LINUX int nw_wifi_scan_aborted=0;LINUX unsigned nw_wifi_rekey=0,nw_wifi_rekey_te
 LINUX unsigned nw_wifi_reused=0,nw_wifi_allocated=0,nw_wifi_peak_rx=0,nw_wifi_step_busy=0,nw_wifi_step_idle=0,nw_wifi_refilled=0,nw_wifi_short=0,nw_wifi_rx_path[4]={},nw_wifi_tx_path[4]={};
 }
 LINUX static int running=0,firmwareError=0,secret=0;LINUX static unsigned sta=0,scanning=0;LINUX static uint64_t due=0;LINUX static const nw_wifi_events *ev=nullptr;LINUX static void *ring=nullptr;LINUX static int lockHeld=0;
-static unsigned connects,scansAsked;static uint8_t lastSwitches[4];
+static unsigned connects,scansAsked,goodbyes;static uint8_t lastSwitches[4];
 extern "C" {
 int nw_wifi_firmware_error(void){return firmwareError;}
 int nw_wifi_rekey_text(char *t,unsigned n){return snprintf(t,n,"rekey");}int nw_wifi_agg_text(char *t,unsigned n){return snprintf(t,n,"agg");}int nw_wifi_link_text(unsigned,char *,unsigned){return 0;}int nw_wifi_join_text(char *t,unsigned n){return snprintf(t,n,"join");}
@@ -114,14 +113,14 @@ void nw_wifi_set_events(const nw_wifi_events *e){ev=e;}
 int nw_wifi_start(const lx_platform *p,const nw_board *){
  CHECK(!running&&!firmwareError&&!secret&&!sta&&!scanning&&!ring&&!lockHeld&&!nw_wifi_stats.stage&&!nw_wifi_break,"Linux starts as after a boot");
  CHECK(liveRoute&&level[80]&&level[94]&&blockCount==1&&!blocks[0].used&&blocks[0].bytes==ArenaBytes,"after the power, with the whole memory free");
- starts++;lifeOfArena=++lives;running=1;ring=p->alloc(100000);nw_wifi_stats.stage=1;p->sleep_ms(1500);if(failStart){failStart--;nw_wifi_stats.last_err=-5;return -5;}nw_wifi_stats.stage=2;return 0;}
+ starts++;lifeOfArena=++lives;running=1;ring=p->alloc(100000);p->free(p->alloc(5000));memset(p->alloc(300),1,300);CHECK(heapBytes==100364,"the old heap is gone: %zu",heapBytes);nw_wifi_stats.stage=1;p->sleep_ms(1500);if(failStart){failStart--;nw_wifi_stats.last_err=-5;return -5;}nw_wifi_stats.stage=2;return 0;}
 int nw_wifi_scan(const uint8_t *,size_t){if(!running||scanning)return -1;scanning=1;scansAsked++;due=ms+3000;nw_wifi_stats.scans++;return 0;}
 int nw_wifi_bss_count(void){return running?1:0;}
 int nw_wifi_bss_get(int i,struct nw_bss_info *b){if(i)return -1;memset(b,0,sizeof *b);b->ssid_len=4;memcpy(b->ssid,"test",4);b->freq_mhz=5765;b->bssid[0]=2;return 0;}
 static int connect(){if(!running||firmwareError)return -1;connects++;secret=1;sta=NW_STA_AUTH;due=ms+400;return 0;}
 int nw_wifi_connect(const uint8_t *,size_t,const uint8_t *,const char *,size_t){return connect();}
 int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *){return connect();}
-void nw_wifi_disconnect(void){sta=NW_STA_IDLE;}
+void nw_wifi_disconnect(void){if(sta==NW_STA_UP)goodbyes++;sta=NW_STA_IDLE;}
 void nw_wifi_status_get(struct nw_wifi_status *s){memset(s,0,sizeof *s);s->state=sta;s->channels=running&&nw_wifi_stats.stage>=4?38:0;s->bssid[0]=2;}
 unsigned nw_wifi_channels(uint16_t *c,unsigned){c[0]=5765;return 1;}
 void nw_wifi_current(struct nw_bss_info *b){nw_wifi_bss_get(0,b);}
@@ -155,7 +154,7 @@ extern "C" {unsigned pong_air_boot_counts[AirMetricCount];}
 static unsigned btSessions,btDelay=150,btFault,btPark;static bool btHangs;
 namespace {void bell(){}}
 static int bt_offlineSeen;static bool mending;static void bt_offline(int e){CHECK(e,"an error for the client");bt_offlineSeen=e;mending=false;}
-static void bt_mending(bool on){CHECK(!on||!mending,"told twice");mending=on;}static bool bt_rearm(){return true;}static bool bt_needed(){return true;}static bool pong_bt_flag(){return true;}
+static void bt_mending(bool on){CHECK(!on||!mending,"told twice");mending=on;}static bool bt_rearm(){return true;}static bool bt_needed(){return true;}static bool pong_bt_flag(){return true;}static unsigned pauses;static bool bt_pause(){pauses++;return true;}
 namespace bt {
 #include "BtStop_test.inc"
 static void record(int,int){}enum{Result,Faults,Overlay};static void bump(int){}static unsigned romOnly,native;static bool unclean;
@@ -197,7 +196,7 @@ static void stops(){
  nw_wifi_fix=29;nw_wifi_agg=8;nw_wifi_rekey=3;nw_wifi_band=5;nw_wifi_ghost=0;naps.allow(false);
  unsigned down=heard.down;stopIt(2);CHECK(heard.down==down+1,"macOS hears that the link is lost");CHECK(associate()==EBUSY&&scan()==EBUSY,"nothing is accepted meanwhile");CHECK(powerIs(),"power stays on");
  for(unsigned c=1;c<=12;c++)if(c!=10)CHECK(requestWifi(c,false)==EBUSY,"request %u",c);
- backAgain(5,1);CHECK(nw_wifi_fix==29&&nw_wifi_agg==8&&nw_wifi_rekey==3&&nw_wifi_band==5&&!naps.allowed,"switches stay");CHECK(heapLeft>=100000&&heapLeft<200000,"heap %zu",heapLeft);
+ backAgain(5,1);CHECK(nw_wifi_fix==29&&nw_wifi_agg==8&&nw_wifi_rekey==3&&nw_wifi_band==5&&!naps.allowed,"switches stay");
  IOSleep(40000);CHECK(btSessions==2&&level[81],"Bluetooth is back");
  stopIt(1);backAgain(30,2);IOSleep(40000);CHECK(btSessions==3,"Bluetooth again");CHECK(!requestWifi(11,false),"by request");stopAt=ms;IOSleep(400);backAgain(120,3);IOSleep(40000);CHECK(btSessions==4,"and again");
  stopIt(1);IOSleep(2000);CHECK(phase==11&&!level[80]&&!level[81]&&!liveRoute&&!carrier,"the fourth stays off: state %u",phase);IOSleep(400000);CHECK(phase==11&&starts==4&&bt::phaseBT==11,"for good, Bluetooth %u",bt::phaseBT);CHECK(associate()==ENXIO,"macOS is told so");}
@@ -216,13 +215,27 @@ static void btParked(){up();bluetooth();IOSleep(10000);btPark=1;IOSleep(1500);bt
 static void btOwnFault(){up();bluetooth();IOSleep(10000);btFault=1;IOSleep(30000);CHECK(btSessions==2,"its own fault as before");CHECK(phase==15&&starts==1,"Wi-Fi does not care");bt::stopBT=1;IOSleep(1000);CHECK(bt::phaseBT==11&&!level[81],"ends");}
 static void powerOff(){up();stopIt(1);CHECK(!power(0),"off in the pause");CHECK(until(6,60000),"starts all the same, state %u",phase);IOSleep(120000);CHECK(!powerIs()&&phase==6&&connects==1&&heard.power,"but does not join");CHECK(!power(1),"on");IOSleep(500);CHECK(!associate(),"macOS joins");CHECK(until(15,10000),"state %u",phase);}
 static void powerTwice(){up();stopIt(1);CHECK(!power(0)&&!power(1),"off and on in the pause");CHECK(until(15,60000)&&powerIs(),"state %u",phase);}
+static void systemSleeps(){up();bluetooth();IOSleep(20000);CHECK(!pong_wifi_rests()&&btSessions==1&&level[81],"at work");
+ auto down=[](const char *what,unsigned most){const uint64_t t=ms;CHECK(pong_wifi_sleep(true)&&pong_wifi_rests()&&ms-t<most,"%s: at rest after %llu ms",what,(unsigned long long)(ms-t));
+  CHECK(phase==Restarting&&!alive()&&!level[94]&&!level[204]&&!carrier,"%s: the chip is off",what);};
+ auto on=[](const char *what){(void)pong_wifi_sleep(false);CHECK(until(6,8000),"%s: runs again, state %u",what,phase);};
+ for(int n=1;n<=5;n++){const auto was=heard;const unsigned joins=connects;const int first=starts;touch=100;down("night",1500);CHECK(heard.down==was.down+1&&goodbyes==unsigned(n),"the link is closed once, and the access point knows");
+  IOSleep(60000);CHECK(phase==Restarting&&starts==first&&!powerIs()&&pong_wifi_rests(),"nobody starts it meanwhile");CHECK(scan()==ENETDOWN&&associate()==ENETDOWN,"nor looks around");
+  (void)pong_wifi_sleep(false);IOSleep(5000);CHECK(starts==first,"it waits for the screen");touch=208;CHECK(powerIs(),"on again");CHECK(until(15,8000)&&carrier&&connects==joins+1&&heard.up==was.up+1,"macOS joins, state %u",phase);
+  CHECK(restarts==0&&sleeps==unsigned(n)&&heapBytes==100364,"no fault: %u %u, heap %zu",restarts,sleeps,heapBytes);IOSleep(8000);CHECK(btSessions==unsigned(n)+1&&level[81]&&pauses==unsigned(n)&&!bt_offlineSeen,"Bluetooth is back, its client saw no fault");IOSleep(20000);}
+ CHECK(!scan(),"scan");IOSleep(200);const unsigned scans=heard.scanDone;down("in a scan",3000);CHECK(heard.scanDone>scans,"it is answered");on("scan");
+ CHECK(!power(0),"off by the owner");IOSleep(300);down("off",1000);on("off");IOSleep(20000);CHECK(!powerIs()&&phase==6,"stays off");
+ CHECK(!power(1),"on");IOSleep(300);down("again",1000);CHECK(!power(0),"off by macOS in the middle");on("again");IOSleep(1000);CHECK(!powerIs(),"that counts");CHECK(!power(1),"on");
+ IOSleep(100);stopNow=1;IOSleep(400);CHECK(phase==Restarting&&restarts==1,"a fault");CHECK(pong_wifi_sleep(true),"it has no power already");IOSleep(60000);CHECK(phase==Restarting,"no start in a sleep");on("fault");
+ IOSleep(5000);down("start",1500);(void)pong_wifi_sleep(false);IOSleep(700);CHECK(phase&&phase<5,"in the middle of a start");down("start",5000);on("start");
+ stuck[80]=true;CHECK(!pong_wifi_sleep(true)&&phase==11&&!pong_wifi_rests(),"a chip that keeps its power is no rest, state %u",phase);(void)pong_wifi_sleep(false);}
 static void askedBefore(){up();IOSleep(30000);CHECK(!associate(),"another join");CHECK(until(12,5000)||true,"");const unsigned failed=heard.failed;stopIt(1);CHECK(heard.failed==failed+1,"it gets its answer");CHECK(until(15,60000),"state %u",phase);
  IOSleep(30000);const unsigned scans=heard.scanDone;CHECK(!scan(),"scan");IOSleep(200);stopIt(1);CHECK(heard.scanDone==scans+1,"a scan under way is answered");}
 static void profile(){native=false;thread_t t;(void)t;CHECK(!requestWifi(1,true),"start");CHECK(until(15,90000)&&connects==1,"by the profile");stopIt(1);CHECK(until(15,120000)&&connects==2&&starts==2,"again by the profile, state %u",phase);}
 static void noneLeft(){up();noThread=1;stopIt(1);CHECK(phase==11&&associate()==ENXIO,"no thread: state %u",phase);}
 int main(int,char **argv){
  setvbuf(stdout,nullptr,_IOLBF,0);th[0].c=PTHREAD_COND_INITIALIZER;pthread_mutex_lock(&big);level[95]=level[96]=true;
- static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
+ static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
  if(!argv[1]){for(auto &a:all)puts(a.name);return 0;}
  for(auto &a:all)if(!strcmp(a.name,argv[1])){a.f();printf("PASS %s %d checks, %llu s\n",a.name,checks,(unsigned long long)(ms/1000));fflush(stdout);_exit(0);}
  return 2;}

@@ -12,6 +12,7 @@ bool bt_give(unsigned, const uint8_t *, unsigned);
 bool bt_prepare(void);
 void bt_unprepare(void);
 int bt_online(void);
+bool bt_pause(void);
 void bt_offline(int);
 bool bt_park(void);
 bool bt_needed(void);

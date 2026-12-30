@@ -79,6 +79,7 @@ struct View {
  bool on,stopped,up,scanning,powerEvent,resume,disconnect,scan,afterLeave;
  bool queued,started,modern,client;
  bool away; // the radio is being started again (Restart.h)
+ bool slept; // switched off by a system sleep, not by the owner
  unsigned result,connection,rows,generation,channelCount;
  uint64_t captured,submitted;
  uint16_t channels[128];
@@ -117,6 +118,7 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(type==Power){
   if(n<12 || word(p+8)>1)return EINVAL;
   v.on=word(p+8)!=0;
+  v.slept=false;
   note(v.on?AirPowerOn:AirPowerOff);
   if(!v.on && !v.away){
    // An idle power cycle suspends discovery. Only a real peer or

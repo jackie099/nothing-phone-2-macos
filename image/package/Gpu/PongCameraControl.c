@@ -40,6 +40,13 @@ static unsigned chosen_sensor;          // kern.pong_camera_sensor, changed with
 static unsigned sensor_now(void) {return __atomic_load_n(&chosen_sensor,__ATOMIC_RELAXED);}
 #include "PongCameraDevice.h"
 
+// For a deep sleep, by its last core.
+bool pong_camera_busy(void);
+bool pong_camera_busy(void)
+{
+    for (unsigned i=0;i<CamSensors;i++) if (camera[i].running) return true;
+    return false;
+}
 static int camera_control SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1,arg2)
