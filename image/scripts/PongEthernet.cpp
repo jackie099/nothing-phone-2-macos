@@ -73,6 +73,10 @@ uint64_t uptimeMs()
 
 extern "C" int pong_wifi_output(mbuf_t);
 extern "C" void pong_wifi_admin(bool);
+extern "C" void sheng_wifi_awdl_radio_power(int);
+extern "C" unsigned pong_awdl;
+static int (*awdlOutput)(mbuf_t);
+static void awdlEnabled(bool);
 constexpr unsigned kStationRate = 100000000; // nominal Ethernet medium, not PHY telemetry
 
 #include "PongAirPort.h"
@@ -83,6 +87,7 @@ class PongEthernet : public IOEthernetController {
 public:
     IONetworkInterface *netif = nullptr;
     bool station = false;
+    bool awdl = false;       // AirDrop's second interface on the same radio, a station's in all but name
     uint8_t stationAddress[6] = {};
     bool forced = false;
     volatile uint32_t txPackets = 0;
@@ -92,6 +97,7 @@ public:
     IONetworkInterface *createInterface() override {
         if (!station) return IOEthernetController::createInterface();
         auto iface = OSTypeAlloc(PongAirInterface);
+        if (iface) iface->awdl = awdl;
         if (iface && !iface->init(this)) OSSafeReleaseNULL(iface);
         return iface;
     }
@@ -117,6 +123,7 @@ public:
     }
     IOReturn enable(IONetworkInterface *) override
     {
+        if (awdl) { awdlEnabled(true); return kIOReturnSuccess; }
         if (station) { pong_wifi_admin(true); return kIOReturnSuccess; }
         PongNet::change(PongNet::kEnabled, PongNet::kEnabled);
         pong_usbnet_ring();
@@ -125,6 +132,7 @@ public:
     }
     IOReturn disable(IONetworkInterface *) override
     {
+        if (awdl) { awdlEnabled(false); return kIOReturnSuccess; }
         if (station) { pong_wifi_admin(false); return kIOReturnSuccess; }
         PongNet::change(PongNet::kEnabled, 0);
         pong_usbnet_ring();
@@ -136,7 +144,8 @@ public:
     UInt32 outputPacket(mbuf_t packet, void *) override
     {
         using namespace PongNet;
-        if (station) return UInt32(pong_wifi_output(packet));
+        if (awdl && !awdlOutput) { freePacket(packet); return UInt32(ENETDOWN); }
+        if (station) return UInt32(awdl ? awdlOutput(packet) : pong_wifi_output(packet));
         __atomic_fetch_add(&txPackets, 1u, __ATOMIC_RELAXED);
         int result = 0;
         uint64_t epoch = current();
@@ -198,11 +207,14 @@ bool PongEthernet::start(IOService *provider)
     if (ok && medium && setSelectedMedium(medium) && setLinkStatus(kIONetworkLinkValid, nullptr) &&
         attachInterface(&netif, !station)) {
         if (station) {
-            netif->setProperty("IO80211InterfaceRole","Infrastructure");
+            if (awdl) {
+                netif->setProperty("IOClassNameOverride","IO80211P2PInterface");
+                netif->setProperty("IO80211VirtualInterfaceRole","AirLink");
+            } else netif->setProperty("IO80211InterfaceRole","Infrastructure");
             // UniXNU's existing per-service IOKit policy. Only the stock
             // macOS broker needs to open this interface. Check root again
             // on open and on every Apple80211 request.
-            netif->setProperty("NativeSandboxGrantProcess","airportd");
+            netif->setProperty("NativeSandboxGrantProcess",awdl ? "airportd,wifip2pd" : "airportd");
             netif->registerService();
         }
         return true;
@@ -670,3 +682,62 @@ extern "C" bool pong_wifi_input(mbuf_t m, unsigned length)
 {
     return wifiController->netif->inputPacket(m, length, 0, nullptr) != 0;
 }
+
+// kern.pong_awdl=1 (Wifi/drivers/PongWifi/Awdl.cpp): awdl0 as in UniXNU's ShengEthernet.cpp, but made only now. It stays until the next
+// reboot, so nothing here is ever taken back.
+static PongEthernet *awdlController;
+static bool awdlOn, awdlLinked;
+static void awdlLink() { if (awdlController) awdlController->link(awdlOn && awdlLinked ? kStationRate : 0); }
+static void awdlEnabled(bool on)
+{
+    awdlOn = on;
+    if (__atomic_load_n(&pong_awdl, __ATOMIC_ACQUIRE)) sheng_wifi_awdl_radio_power(on);
+    awdlLink();
+}
+
+extern "C" bool pong_awdl_port(uint8_t address[6])
+{
+    if (!wifiController) return false;
+    memcpy(address, wifiController->stationAddress, 6);
+    if (awdlController) return true;
+    IOService *resources = IOService::getResourceService();
+    auto c = OSTypeAlloc(PongEthernet);
+    if (resources && c && c->init(nullptr)) {
+        c->station = c->awdl = true;
+        memcpy(c->stationAddress, address, 6);
+        c->stationAddress[0] = uint8_t(((address[0] ^ 4) & 0xfc) | 2);   // nw_p2p_derive_mac(address, 1)
+        if (c->attach(resources)) {
+            if (c->start(resources)) {
+                awdlController = c;
+                c->registerService();
+                return true;
+            }
+            c->detach(resources);
+        }
+    }
+    OSSafeReleaseNULL(c);
+    return false;
+}
+
+// Apple's daemon for AWDL looks at en1 too. It may while the switch is on.
+extern "C" void pong_awdl_port_grant(bool on)
+{
+    if (wifiController) wifiController->netif->setProperty("NativeSandboxGrantProcess", on ? "airportd,wifip2pd" : "airportd");
+}
+
+extern "C" bool pong_awdl_port_attach(int (*output)(mbuf_t), int (*)(unsigned long, void *), AirAnswer answer)
+{
+    if (!awdlController || !output) return false;
+    awdlAnswer = answer;
+    awdlOutput = output;
+    return true;
+}
+extern "C" void pong_awdl_port_link(bool up) { awdlLinked = up; awdlLink(); }
+extern "C" ifnet_t pong_awdl_port_ifnet(void) { return awdlController ? awdlController->netif->getIfnet() : nullptr; }
+extern "C" bool pong_awdl_port_mac(uint8_t out[6])
+{
+    if (!awdlController) return false;
+    memcpy(out, awdlController->stationAddress, 6);
+    return true;
+}
+extern "C" void pong_awdl_port_post_event(uint32_t code, const void *data, size_t length) { AwdlPipe::tell(code, data, length); }

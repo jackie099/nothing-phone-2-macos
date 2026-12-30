@@ -17,7 +17,8 @@ struct AirFrame {
 static_assert(sizeof(AirFrame)==0x3c30 && __builtin_offsetof(AirFrame,request)==0x3c08);
 static_assert(sizeof(AirRequest)==40 && __builtin_offsetof(AirRequest,address)==32);
 extern "C" int pong_air_dispatch(bool, int32_t, int32_t *, uint32_t *, uint8_t *, unsigned *);
-static int airFrame(AirFrame &f, uint32_t room, unsigned *cursor, uint32_t &written)
+typedef int (*AirAnswer)(unsigned long, void *, void *, uint32_t);   // awdl0's requests go to Wifi's WifiAwdl.cpp
+static int airFrame(AirFrame &f, uint32_t room, unsigned *cursor, uint32_t &written, AirAnswer awdl = nullptr)
 {
     written = 0;
     bool set = f.op == AirSet;
@@ -28,11 +29,12 @@ static int airFrame(AirFrame &f, uint32_t room, unsigned *cursor, uint32_t &writ
         q.length = f.sent;
     } else {
         if (!q.length) q.length = f.sent ? f.sent : room > 4 ? room : 0;
+        if (awdl && q.length > room) q.length = room;   // asks for more than it takes
         if (q.length > room || q.length > AirMax || room < 1) return EINVAL;
         memset(f.data, 0, AirMax);
     }
     const unsigned capacity = q.length;
-    int e = pong_air_dispatch(set,q.type,&q.value,&q.length,f.data,cursor);
+    int e = awdl ? awdl(f.op,&q,f.data,q.length) : pong_air_dispatch(set,q.type,&q.value,&q.length,f.data,cursor);
     if (e || set) return e;
     if (q.length > capacity) return EOVERFLOW;
     written = q.length;

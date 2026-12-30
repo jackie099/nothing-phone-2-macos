@@ -103,6 +103,32 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
     &pong_wifi_rest, 7, sysctl_pong_wifi_join, "I", "Wi-Fi rests: 1 the link between transfers 2 the radio between beacons with the screen dark 4 always");
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_restart, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &pong_wifi_restart, 3, sysctl_pong_wifi_join, "I", "Wi-Fi: restarts after a stop of the firmware until the next reboot, 0-3");
+/* 1: awdl0 for AirDrop (Awdl.cpp). 0, as after each start: there is none, or it stays idle after it was on. */
+extern unsigned pong_awdl;
+extern int pong_awdl_set(unsigned), pong_awdl_text(char *,unsigned);
+static int
+sysctl_pong_awdl SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = (int)__atomic_load_n(&pong_awdl,__ATOMIC_RELAXED);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    return error || !req->newptr ? error : pong_awdl_set((unsigned)value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_awdl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_awdl, "I", "AirDrop's radio link awdl0: 0 off, 1 on, without Apple's daemon: 2 listens, 3 sends too");
+static int
+sysctl_pong_awdl_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char text[1024];
+    pong_awdl_text(text,sizeof text);
+    return SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_awdl_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_awdl_status, "A", "AWDL: state and counts");
+
 /* Counts only: no names, no addresses. */
 static int
 sysctl_pong_wifi_link SYSCTL_HANDLER_ARGS

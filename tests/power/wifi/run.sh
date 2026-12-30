@@ -1,6 +1,6 @@
 #!/bin/bash
 # wifi/run.sh: joins and leaves, mixed WPA/WPA2 networks, received aggregates, waits under load, link counters, key renewal, and the restart after a dead firmware with
-# Bluetooth's part in it. The driver as its build makes it, made-up networks and keys only. After each test, mistakes that it has to notice.
+# Bluetooth's part in it, and AWDL (kern.pong_awdl) from the worker's calls to the radio's commands. The driver as its build makes it, made-up networks and keys only. After each test, mistakes that it has to notice.
 # V=1: with the log of every test.
 # The driver is built from an older Linux port that is not in this repository (the build host has it in the track's folders legacy and linux).
 # PONG_WIFI_REF is the folder with both, by default notes/astra-wifi2/ref beside the main checkout of this repository.
@@ -8,7 +8,7 @@ set -uo pipefail; renice -n 15 $$ >/dev/null
 here=$(cd "$(dirname "$0")" && pwd); wifi=$(cd "$here/../../../image/package/Wifi" && pwd)
 common=$(cd "$here" && cd "$(git rev-parse --git-common-dir)" && pwd)
 ref=${PONG_WIFI_REF:-$common/../../notes/astra-wifi2/ref}; l=$ref/legacy; i=$ref/linux/include
-[[ -f $l/src/nw_sta.c && -f $i/net/mac80211.h ]] || { echo "FAILED  no Linux sources in $ref (PONG_WIFI_REF)"; exit 1; }
+[[ -f $l/src/nw_sta.c && -f $l/awdl/src/nw_awdl_bridge.c && -f $i/net/mac80211.h ]] || { echo "FAILED  no Linux sources in $ref (PONG_WIFI_REF)"; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/pong-wifi.XXXXXX"); trap 'rm -rf "$work"' EXIT; bad=0
 mkdir -p "$work"/jobs "$work"/pinned/{net,linux/soc/qcom,uapi/linux}; cp -R "$wifi" "$work/wifi"
 
@@ -50,6 +50,22 @@ second() { local o; for o in "$here/second_life.c" "$here/stubs.c" "$l"/src/{nw_
   python3 -I "$here/section.py" "$work/wifi/scripts/build-pong-ath11k.py" "$1"/{second_life,stubs,nw_crypto,nw_mac80211,nw_net,lx_rt_pong}.o || return 1
   clang -g -O1 $2 "$here/second_main.c" "$1"/{second_life,stubs,nw_crypto,nw_mac80211,nw_net,lx_rt_pong}.o -o "$1/second"; }
 
+# AWDL. first: ath11k and the bridge as the build makes them, every object. again FILE: only that one, for a mistake in it.
+awdl_first() { mkdir -p "$1/gen" "$1/o"; python3 -I "$here/sources.py" "$1/wifi/scripts/build-pong-ath11k.py" "$ref/linux" "$l" "$1/gen" || return 1; local f
+  for f in "$here/awdl_test.c" "$1"/gen/ath11k/{core,mac,wmi,hw,hal,hal_rx,reg,dp,peer,p2p,dbring}.c "$1"/gen/{nw_awdl_bridge_pong,nw_mac80211_pong,lx_rt_pong}.c "$l"/awdl/src/{nw_awdl_proto,nw_p2p_awdl}.c "$l/src/nw_net.c" "$1"/wifi/drivers/PongWifi/{ath11k/Awdl.c,Awdl.cpp}; do awdl_one "$1" "$f" || return 1; done
+  awdl_link "$1"; }
+awdl_one() { local d=$1/wifi/drivers/PongWifi a=$l/awdl s="-g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+  if [[ $2 == *.cpp ]]; then clang++ -std=gnu++20 -Wall -Wextra -Werror $s -I "$here/awdl" -iquote "$d" -iquote "$a/include" -iquote "$a/board" -c "$2" -o "$1/o/$(basename "$2").o"
+  else clang -std=gnu11 -w $s -iquote "$a/include" -iquote "$d/ath11k" -iquote "$d" -include PongCompat.h -I "$d/ath11k/compat" -I "$l/shim/include" -I "$l/include" -I "$1/gen/pinned" -I "$l/src" -I "$1/gen/ath11k" -I "$1/gen" -I "$ref/linux/drivers/net/wireless/ath" -c "$2" -o "$1/o/$(basename "$2").o"; fi; }
+# What of ath11k the test does not make up stops it when it is called.
+awdl_link() { (printf '#include <stdio.h>\n#include <stdlib.h>\n'; comm -23 <(nm -ju "$1"/o/*.o | grep '^_\(ath11k\|nw\|pong\)_' | sort -u) <(nm -jgU "$1"/o/*.o | sort -u) | sed 's/^_\(.*\)/void \1(void) { puts("FAIL \1() is not made up"); abort(); }/') >"$1/rest.c"
+  clang -w -c "$1/rest.c" -o "$1/rest.o" && clang++ -fsanitize=address,undefined "$1"/o/*.o "$1/rest.o" -o "$1/awdl"; }
+shared() { clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -I "$l/awdl/include" "$l/awdl/tests/$1_test.c" "$l"/awdl/src/{nw_p2p_awdl,nw_awdl_proto}.c -o "$dir/t" && "$dir/t"; }
+# spoiled FILE CHANGE: AWDL with a mistake
+spoiled() { cp -R "$work/first/." "$dir/"; local f=$dir/$1; [[ -f $f ]] || return 1; perl -0pi -e "$2" "$f"; changed "$work/first/$1" "$f" || return 1; [[ $1 != */dp_rx.c ]] || f=$here/awdl_test.c
+  awdl_one "$dir" "$f" && awdl_link "$dir" || return 1
+  if timed 100 "$dir/awdl" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR\|runtime error' "$dir/log" | head -1)"; fi; }
+
 # wrong TEST CHANGE: the station with a mistake. stuck: the dispatcher. broken SCENARIO FILE CHANGE: the restart. The change is for perl.
 wrong() { local t=${1:-agg}; cp "$work"/{nw_sta_pong.c,harness.inc,join.inc} "$dir/"; perl -0pi -e "$2" "$dir/nw_sta_pong.c"
   changed "$work/nw_sta_pong.c" "$dir/nw_sta_pong.c" && station "$dir" $t || return 1
@@ -61,13 +77,15 @@ broken() { local f=wifi/drivers/PongWifi/$2; cp -R "$work/wifi" "$dir/wifi"; per
 lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; head -1 "$dir/lives"; grep -q "PASS .* lives" "$dir/lives"; }
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work l i; export -f one timed unnoticed changed compile station runtime counters restart second wrong stuck broken lives forgetful stray
+export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong stuck broken lives forgetful stray
 
 job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey
 job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
+mkdir "$work/first" && cp -R "$wifi" "$work/first/wifi"; job "AWDL, build" awdl_first "$work/first"
 go; [[ $bad == 0 ]] || exit 1
 job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits under load" timed 100 "$work/wait"; job "key renewal" "$work/rekey"
 job "counters" "$work/count"; job "second life" lives 24
+job "AWDL" timed 100 "$work/first/awdl"; job "AWDL, shared interface tests" shared p2p_awdl; job "AWDL, shared protocol tests" shared awdl_proto
 for t in $("$work/restart"); do job "$t" timed 60 "$work/restart" $t; done
 job "wrong: rates after the interface starts" wrong join 's/  tell_rates\(\); join_begins\(\);\n  r = add_station\(\);/  join_begins();\n  r = add_station(); tell_rates();/'
 job "wrong: rates not told" wrong join 's/  tell_rates\(\);/ /'
@@ -121,5 +139,25 @@ job "wrong: power comes back by itself" broken powerOff AirWorker.h 's/if\(first
 job "wrong: off in the pause drops the next link" broken powerTwice Air.h 's/ && !v\.away//'
 job "wrong: a scan without an answer" broken askedBefore AirWorker.h 's/ if\(waiting\)post\(10\);//'
 job "wrong: no news for macOS" broken stops AirWorker.h 's/background=nativeJoin=selectionClosed=false;\n notices=0;/background=nativeJoin=false;/'
+job "wrong: the radio rests under AWDL" broken awdl Worker.h 's/ if\(rest\)pong_awdl_turn\(false\);//'
+job "wrong: AWDL in a dark room" broken awdl Worker.h 's/pong_awdl_turn\(!counter\(&nw_wifi_rest\)&&/pong_awdl_turn(/'
+job "wrong: AWDL with Wi-Fi off" broken awdl Worker.h 's/&&__atomic_load_n\(&Air::view\.on,__ATOMIC_RELAXED\)\);/);/'
+job "wrong: AWDL stays while it rests" spoiled wifi/drivers/PongWifi/Awdl.cpp 's/nw_wifi_awdl_rest\(\);//'
+job "wrong: AWDL's settings once only" spoiled wifi/drivers/PongWifi/Awdl.cpp 's/all\?Settings\|Channels\|Services:wanted/wanted/'
+job "wrong: AWDL's queue without an end" spoiled wifi/drivers/PongWifi/Awdl.cpp 's/tail-head>=Depth/false/'
+job "wrong: AWDL sends anywhere" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/ \|\| ar->scan\.state != ATH11K_SCAN_RUNNING \|\| ar->scan\.roc_freq != what->chan->center_freq//'
+job "wrong: AWDL sends where it only listens" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/pong_awdl\) == 2/pong_awdl) == 9/'
+job "wrong: AWDL on any channel" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/ && nw_wifi_awdl_allowed\(mhz\)\) return channel/) return channel/'
+job "wrong: AWDL where only listening is allowed" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/NL80211_RRF_DFS \| NL80211_RRF_NO_IR/NL80211_RRF_DFS/'
+job "wrong: AWDL before the station's scan" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/else nw_awdl_bridge_preempt_roc\(NW_ROC_END_PREEMPT_SCAN\);//'
+job "wrong: AWDL asks without a pause" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c 's/lx_now_ms\(\) \+ 500/0/'
+job "wrong: AWDL's messages with names" spoiled wifi/drivers/PongWifi/ath11k/Awdl.c "s/ && \\*c != '%'\\) return;/) continue;/"
+job "wrong: AWDL does not hear of its frames" spoiled gen/ath11k/wmi.c 's/nw_awdl_mgmt_tx_compl_hook\(tx_compl_param/(void)(tx_compl_param/;s/\(void\)\(([^,]*),[^;]*;/(void)($1);/'
+job "wrong: AWDL's data without its answer" spoiled gen/ath11k/wmi.c 's/\t\tpong_awdl_data_sent\(ab, skb\);\n//'
+job "wrong: AWDL's end of a visit not told" spoiled gen/ath11k/wmi.c 's/(int failed\)\n\{\n)[^\n]*/$1/'
+job "wrong: AWDL's visit without its frames" spoiled gen/ath11k/mac.c 's/\t\targ->scan_f_promisc_mode = 1;\n//'
+job "wrong: AWDL takes damaged frames" spoiled gen/ath11k/dp_rx.c 's/!ath11k_dp_rx_h_attn_msdu_done\(seen\) \|\| //'
+job "wrong: AWDL takes any length" spoiled gen/ath11k/dp_rx.c 's/ \|\| len < ETH_HLEN \|\| at \+ len > DP_RX_BUFFER_SIZE//;s/ \|\| own \+ len - ETH_HLEN > room//;s/ \|\| len > room\)/)/'
+job "wrong: AWDL takes the station's frames" spoiled gen/ath11k/dp_rx.c 's/!ether_addr_equal\(hdr->addr3, bssid\) \|\| //'
 job "wrong: nothing put back" forgetful; job "wrong: variables outside the section" stray
 go; exit $bad

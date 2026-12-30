@@ -7,7 +7,7 @@
 extern "C" {
 int pong_air_event(unsigned,void *,unsigned);
 #include "AirBoot.h"
-extern unsigned pong_air_counts[7];
+extern unsigned pong_air_counts[7],pong_awdl;
 int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *);
 unsigned nw_wifi_channels(uint16_t *,unsigned);
 void nw_wifi_current(nw_bss_info *);
@@ -18,7 +18,7 @@ enum : int {
  State=13,Phy=14,Mode=15,Rssi=16,Noise=17,Power=19,Associate=20,Result=21,
  Leave=22,Channels=27,Deauth=29,Driver=43,Hardware=44,Country=51,Multiple=86,
  Clear=90,Current=103,ChannelsInfo=207,HardwareChannels=254,Abort=382,
- Allow=552,Cleanup=560,Connection=563
+ More=94,NoMore=95,Gateway=450,Allow=552,Cleanup=560,Connection=563
 };
 struct Target {
  uint32_t length;
@@ -216,6 +216,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   // 1 is TKIP: without it macOS refuses a mixed WPA/WPA2 network by itself (-3903). 13, WPA, stays off: no network that has only that.
   const unsigned bits[]={1,2,3,9,10,14,17,19,22,46};
   for(unsigned bit:bits)caps[bit/8]|=uint8_t(1u<<(bit%8));
+  if(counter(&pong_awdl)==1)caps[4]|=1;       // 32: there is an awdl0
   return bytes(caps,sizeof caps);
  }
  case Country:return bytes("XX",3); // firmware regulatory policy is authoritative
@@ -275,6 +276,11 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  default:return EOPNOTSUPP;
  }
 }
+// Apple's daemon wants to make its interface itself, by its role (6: AWDL). It is there already.
+bool awdlAnswers(int type,int32_t value,uint32_t n,const uint8_t *data){
+ if(counter(&pong_awdl)!=1)return false;
+ return type==NoMore||type==Gateway||(type==More&&(n<16?uint32_t(value):word(data+12))==6);
+}
 } // namespace Air
 
 extern "C" int pong_air_dispatch(bool set,int32_t type,int32_t *value,uint32_t *n,uint8_t *data,unsigned *cursor){
@@ -283,7 +289,7 @@ extern "C" int pong_air_dispatch(bool set,int32_t type,int32_t *value,uint32_t *
  {
   Air::Guard guard;
   if(Air::view.stopped)return ENXIO;
-  error=set?Air::submit(type,*n,data,cursor):Air::get(type,*value,*n,data,cursor);
+  error=set&&Air::awdlAnswers(type,*value,*n,data)?0:set?Air::submit(type,*n,data,cursor):Air::get(type,*value,*n,data,cursor);
   if(!error)Air::view.client=true;
   if(error && set && type==Air::Associate){
    Air::note(AirRejected);
