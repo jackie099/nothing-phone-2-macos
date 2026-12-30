@@ -33,8 +33,13 @@ the same jump (`IOEventSource::checkForWork_vfpthunk_`, seen in our `IOWorkLoop.
 - In our kernel the same holds for `IOCommandQueue`, `IOPMPowerStateQueue`, `IO80211EventSource`, `IOWorkQueue` (Bluetooth),
   `IOHIDAsyncReportQueue`, `IOSkywalk*Queue`, `IOUserNetwork*Queue`, `IOAVIISAudioDMAEventSource`. Whether one of them explains a problem we have
   (Bluetooth nudge, Wi-Fi rejoin) is not known.
-- Why it is off: with power management alive macOS can sleep the whole system, and `arm64_prepare_for_sleep` has no way back here. S has a hook for
-  that (`sheng-platform-sleep.patch`, C carries it too), we do not. Test it alone, with `pmset -a disablesleep 1` set before.
+- With power management alive macOS can sleep the whole system. Since 30 December the way back exists: S's hook (`sheng-platform-sleep.patch`) and
+  our wake sources (`image/package/Sleep`: the power key's interrupt through PDC and arbiter, an alarm for tests). `kern.pong_sleep=1` arms them;
+  macOS is still told not to sleep (`pmset -a disablesleep 1`) until a real press of the key has been seen to wake the phone.
+- Three things S does not have, all needed here: `IOService::PMinit` asks the same compiler question about `powerChangeDone`, so the root domain
+  never heard that its own change was done and hung half asleep (`fPCDFunctionOverride`); `PSCI CPU_ON` for a core that went off by itself; the
+  clock over a sleep, which comes from the counter (`osfmk/kern/clock.c`), not from an RTC read.
+- The same compiler question in `IOPMrootDomain.cpp` keeps drivers' own `systemWillShutdown` from being called at a shutdown. Not changed.
 
 ## Kernel sources in `image/xnu`
 
