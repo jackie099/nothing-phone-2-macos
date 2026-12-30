@@ -4,3 +4,18 @@ __pycache__/
 /out/
 /driver/
 /.work/
+# What belongs to one phone: mine.py lays mine/values.patch over a copy of image/ (docs/your-own-phone.md)
+/mine/
+/driver.path
+# Made from the phone maker's files by phone/camera/make_tables.py
+/image/package/Gpu/PongCameraFront.h
+/image/package/Gpu/PongCameraMain.h
+/image/package/Gpu/PongCameraSensor.h
+/phone/camera/tables.h
+# Left over from the board's first version. The build host still has them and compares, nothing uses them.
+/image/AGENTS.md
+/image/porting.toml
+/image/package/Adsp/Battery.h.bak-sign
+/image/package/Ufs/PmosFutureData.h
+/image/scripts/ram-root/
+/image/scripts/verify-pong-image.py.pre-md0

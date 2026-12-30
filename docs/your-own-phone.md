@@ -2,6 +2,10 @@
 
 These places had the values of our phone. They are empty, off or locked here.
 
+Do not write yours into these files, or they end up in your next commit. Put them into `mine/values.patch`: `mine.py` lays it over a copy of `image/`
+before each build, and git ignores the folder. To make it, change a copy of the files and compare: `diff -ru a/image b/image`. The camera tables and
+`driver.path` (which graphics driver goes into the image) are files of their own that git ignores too.
+
 | Place | What | How to get yours |
 |---|---|---|
 | `image/package/Ufs/PmosGate.h` | block numbers of the partition for macOS and of its data part; size of the flash | `sgdisk -p` on `/dev/block/sda` (4096-byte blocks). The data part starts 24 GiB after the partition's first block and ends with its last complete 128 MiB. `end` is the last block plus one. The `static_assert`s below have our sizes in them, so they stop you until you have worked out yours as well, but **nobody checks that the partition is yours** |

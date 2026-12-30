@@ -131,11 +131,11 @@ def main():
     if not rows:
         sys.exit(f'image/ is the same as {a.since}')
     print(f'{len(rows)} files differ from {a.since}', flush=True)
-    image = HERE / 'image'
+    image = board = runpy.run_path(str(HERE / 'mine.py'))['board']()
     if a.lines:
         image = Path(tempfile.mkdtemp(prefix='pong-lines-'))
         atexit.register(shutil.rmtree, image)
-        shutil.copytree(HERE / 'image', image, dirs_exist_ok=True)
+        shutil.copytree(board, image, dirs_exist_ok=True)
         for state, name in rows:
             if state == 'M' and name.endswith(COMPILED):
                 (image / name).write_text(same_lines(git('show', f'{a.since}:image/{name}'), (image / name).read_text(), name.endswith('.patch')))

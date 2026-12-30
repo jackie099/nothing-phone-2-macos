@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """build.py [--list | --base | --track] [--bundle NativeAdrenoMetalV2.bundle]: the phone's macOS image from the files in port/image.
 
- 1  base    image/ is the whole board (a path there is the path on the board, xnu/PATH is a kernel source). What differs from the build host's
+ 1  base    image/ is the whole board (a path there is the path on the board, xnu/PATH is a kernel source), mine.py adds the values of this phone. What differs from the build host's
             starting point base45d (build/base.sha256) and the graphics driver go to the build host and are built in the workspace src45d, without a
             patch door. This build must pass every check on its own.
  2  track   build/make.py on the build host makes the track desk45d from that workspace, adds image/package/Ufs (storage), renews all pins and runs the
@@ -138,11 +138,13 @@ def build_track(loop, base):
 
 
 def main():
+    global IMAGE
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--bundle', type=Path, default=ROOT / (HERE / 'driver.path').read_text().strip())
     for flag in ('--list', '--base', '--track'):
         p.add_argument(flag, action='store_true')
     a = p.parse_args()
+    IMAGE = runpy.run_path(str(HERE / 'mine.py'))['board']()
     files = sources()
     if a.list:
         for path, f in [*files.items(), *((STORAGE + f.name, f) for f in sorted((IMAGE / STORAGE).iterdir()))]:
