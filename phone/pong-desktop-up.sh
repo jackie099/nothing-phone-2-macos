@@ -97,7 +97,14 @@ fi
 # Cameras for apps: three devices appear, a camera has power only while an app uses it, and macOS asks the user before an app gets a picture.
 cam=none; C=/Library/PongCamera
 if [ -x $C/PongCamera.systemextension/Contents/MacOS/PongCamera ] && [ "$(sysctl -n kern.pong_camera_main_auto 2>/dev/null)" = 0 ] && [ ! -f /private/var/tmp/pong-camera.pause ]; then
+  # Each driver step adds one thing and needs those before it. An app would wait 3 to 5 s for them at its first picture, so they go here, with the
+  # sensors' own colour bars instead of a picture. What a camera has not done here, it does then. The devices appear afterwards.
+  cam=$( for s in 0 1 2; do
+      sysctl -w kern.pong_camera_sensor=$s >/dev/null 2>&1; was=$(sysctl -n kern.pong_camera_pattern); sysctl -w kern.pong_camera_pattern=2 >/dev/null
+      for i in 1 2 3 4 6 7 8 9; do sysctl -w kern.pong_camera=$i >/dev/null 2>&1 || break; done
+      printf %s $i; sysctl -w kern.pong_camera_pattern=$was >/dev/null
+    done; sysctl -w kern.pong_camera_sensor=0 >/dev/null 2>&1 )
   for i in "" front_ main_; do sysctl -w kern.pong_camera_${i}auto=1 >/dev/null 2>&1; done
-  launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$?
+  launchctl bootstrap system $C/org.unixnu.pong.camera.plist 2>/dev/null; cam=$cam/$?
 fi
 echo "$(date '+%F %T') video=$video mic=$mic cameras=$cam panel=$(sysctl -n kern.pong_panel) powerkey=$(sysctl -n kern.pong_powerkey) volkeys=$(sysctl -n kern.pong_volkeys) wifirest=$(sysctl -n kern.pong_wifi_rest) ltpo=$(sysctl -n kern.pong_ltpo) memvote=$(sysctl -n kern.pong_memvote 2>/dev/null) cpufreq=$(sysctl -n kern.pong_cpufreq 2>/dev/null) wb=$(sysctl -n kern.pong_ufs_wb_on 2>/dev/null) sensors: $sens" >> $LOG
