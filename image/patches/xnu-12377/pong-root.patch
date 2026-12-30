@@ -328,3 +328,18 @@
  			panic("%s: could not call kern.monotonicclock_usecs", __func__);
  		}
  		wake_abs = monotonic_time.mach_time;
+# The deny-exec boot argument names Apple's AWDL daemon. It starts while kern.pong_awdl is 1 (package/Wifi/drivers/PongWifi/Awdl.cpp),
+# without another boot argument. The other daemons of the list stay out.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7749,6 +7749,10 @@
+ 			}
+ 			n += l + (n[l] == ',');
+ 		}
++		extern unsigned pong_awdl;
++		if (denied && os_atomic_load(&pong_awdl, relaxed) && strcmp(path, "/usr/libexec/wifip2pd") == 0) {
++			denied = false;
++		}
+ 		if (denied && native_awdl_enable &&
+ 		    strcmp(native_deny_exec, native_deny_exec_default) == 0 &&
+ 		    strcmp(path, "/usr/libexec/wifip2pd") == 0) {

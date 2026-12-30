@@ -20,6 +20,8 @@ extern unsigned nw_wifi_fix,nw_wifi_break;
 int nw_wifi_join_text(char *,unsigned);
 int nw_wifi_dump_ready(void);
 extern unsigned pong_wifi_rest,nw_wifi_rest;
+void pong_awdl_turn(bool);
+unsigned pong_awdl_wait(unsigned);
 unsigned nw_wifi_resting(void);
 bool pong_panel_dark(void);
 void nw_wifi_dump_words(void);
@@ -158,7 +160,9 @@ void restTick(){
  const unsigned want=counter(&pong_wifi_rest);
  if(bool(want&1)!=linkRests&&!linkRest(want&1)){log(3,"the link has no rest states");__atomic_fetch_and(&pong_wifi_rest,~1u,__ATOMIC_RELAXED);}
  linkLook();
- __atomic_store_n(&nw_wifi_rest,want&4||(want&2&&pong_panel_dark()),__ATOMIC_RELAXED);
+ const bool rest=want&4||(want&2&&pong_panel_dark());
+ if(rest)pong_awdl_turn(false);       // AWDL goes before the radio rests
+ __atomic_store_n(&nw_wifi_rest,rest,__ATOMIC_RELAXED);
 }
 void scanned(){complete=true;}
 void results() {
@@ -274,13 +278,14 @@ void worker(void *automatic,wait_result_t) {
  for(;;){
   if(!irqSeen&&__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED)){irqSeen=true;log(6,"MSI delivered");}
   poll();
-  if(counter(&asleep)&&canRestart())finish(false,true);
+  if(counter(&asleep)&&canRestart()){if(ready)pong_awdl_turn(false);finish(false,true);}
   if(__atomic_exchange_n(&stats,0u,__ATOMIC_ACQ_REL))summary();
   serviceRequests();
   if(ready)restTick();
   bool more=pong_wifi_drain();
   int busy=nw_wifi_step();
   if(busy<0||nw_wifi_firmware_error())finish(true);
+  if(ready)pong_awdl_turn(!counter(&nw_wifi_rest)&&!counter(&asleep)&&__atomic_load_n(&Air::view.on,__ATOMIC_RELAXED));
   if(!ready){
    if(nw_wifi_stats.last_err&&!complete)finish(true);
    nw_wifi_status st={};nw_wifi_status_get(&st);
@@ -316,7 +321,9 @@ void worker(void *automatic,wait_result_t) {
   unsigned v=counter(&phase);
   bool fast=v==4||v==5||v==12;
   const unsigned ms=(busy||more)?1:fast?5:v==15?idleMs():50;
-  if(ms)waitWorker(ms);
+  if(!ms)continue;
+  const unsigned awdl=ready?pong_awdl_wait(ms):ms;
+  waitWorker(awdl?awdl:1);
  }
 }
 }

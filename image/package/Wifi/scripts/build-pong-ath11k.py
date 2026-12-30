@@ -403,7 +403,12 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     begin = sta.index('static void make_nonce(u8 *out) {')
     end = sta.index('static void derive_ptk(void)', begin)
     sta = sta[:begin] + 'extern void PongWifiRandom(void *, size_t);\nstatic void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n' + sta[end:]
-    (out / 'nw_sta_pong.c').write_text(sta)
+    # AirDrop's radio link, off until kern.pong_awdl=1.
+    import pong_wifi_awdl as awdl
+    link = awdl.shared_files(shared)
+    (out / 'nw_sta_pong.c').write_text(awdl.station(sta))
+    awdl.radio(gen, (overlay.parent / 'AwdlReceive.inc').read_text())
+    awdl.sources(link, out)
     runtime = dispatcher((shared / 'shim/src/lx_rt.c').read_text())
     (out / 'lx_rt_pong.c').write_text(runtime)
     pci=(shared/'src/nw_pci.c').read_text()
@@ -417,6 +422,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     jobs += [(replacements.get(n, shared / n), out / ('shared_' + Path(n).stem + '.o'), []) for n in common_sources]
     jobs += [(linux / ('drivers/soc/qcom/' + n + '.c'), out / (n + '.o'), []) for n in ('qmi_interface', 'qmi_encdec')]
     jobs += [(ROOT / ('drivers/PongWifi/ath11k/' + n + '.c'), out / (n + '.o'), []) for n in ('PongAth11k', 'LinkCount')]
+    jobs += awdl.jobs(link, out, overlay.parent)
     for f in [*gen.glob('*.h'),*(src for src,_,_ in jobs)]:
         assert not re.search(r'QFPROM|EFUSE_|VDD4BLOW',f.read_text(),re.I),f
     commands = []
@@ -437,7 +443,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     defined=symbols('--defined-only','--extern-only')
     undefined=symbols('-u')-defined
     (out / 'undefined-symbols.txt').write_text('\n'.join(undefined) + '\n')
-    allowed = {'_PongWifiPollMs','_PongWifiVectors','_nw_hmac_sha1','_nw_prf','_nw_pbkdf2_sha1','_nw_aes_unwrap','_PongWifiRandom','_bzero','_memcmp','_memcpy','_memmove','_memset','_snprintf','_strchr','_strcmp','_strlen','_strncmp','_strncpy','_strtoul','_vsnprintf'}
+    allowed = {'_PongWifiPollMs','_PongWifiVectors','_PongWifiNs','_nw_hmac_sha1','_nw_prf','_nw_pbkdf2_sha1','_nw_aes_unwrap','_PongWifiRandom','_bzero','_memcmp','_memcpy','_memmove','_memset','_snprintf','_strchr','_strcmp','_strlen','_strncmp','_strncpy','_strtoul','_vsnprintf'}
     if set(undefined) - allowed: raise RuntimeError('unimplemented ath11k imports: ' + repr(set(undefined) - allowed))
     # Export only the documented board/station boundary. Linux shims have the
     # same C names as XNU helpers, so namespace every other defined symbol.

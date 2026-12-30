@@ -1,0 +1,28 @@
+#pragma once
+/* AWDL between the worker (Worker.h, Awdl.cpp) and the Linux part (ath11k/Awdl.c). All of it on the worker's thread. */
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+enum {
+    AwdlGood, AwdlRefused, AwdlLost, AwdlUnknown,        /* received as: good frame, REO error, WBM error, RXDMA error */
+    AwdlRaw, AwdlNative, AwdlDix, AwdlEther,             /* and in this form */
+    AwdlVisits, AwdlVisitErrors, AwdlSent, AwdlSendErrors, AwdlNotAllowed, AwdlLate, AwdlYields,
+    AwdlDevice, AwdlVisitFrequency, AwdlNumbers
+};
+/* 1 when this start of the radio has not seen AWDL yet: events and settings have to be given to nw_wifi_awdl_*() again. */
+int nw_wifi_awdl_begin(void);
+void nw_wifi_awdl_turn(void);
+/* Before the radio rests: the second interface goes, the settings stay. The next turn makes it again. */
+void nw_wifi_awdl_rest(void);
+void nw_wifi_awdl_end(void);
+unsigned nw_wifi_awdl_wait(unsigned most);
+void nw_wifi_awdl_numbers(uint32_t numbers[AwdlNumbers]);
+/* Regulatory data: the country's letters, and whether this frequency may be sent on without waiting for others' beacons. */
+void nw_wifi_awdl_country(char out[3]);
+int nw_wifi_awdl_allowed(unsigned mhz);
+/* Nanoseconds of the clock that Heap.h's lx_now_ms counts. */
+uint64_t PongWifiNs(void);
+#ifdef __cplusplus
+}
+#endif

@@ -71,7 +71,11 @@ def compile_file(f,extra=()):
     check_object(dest.read_bytes(),dest.name)
     return dest
 
-objects=[compile_file(src/'PongWifiPlatform.cpp'),compile_file(src/'ScanNet.cpp'),compile_file(src/'WifiControl.c'),compile_file(src/'BtTty.c'),compile_file(src/'BtIdentity.c'),compile_file(src/'Crypto.c'),out/'Radio.o',*members]
+sys.path.insert(0,str(root/'scripts'))
+import pong_wifi_awdl as awdl
+link=awdl.shared_files(Path('/wifi/legacy'))
+objects=[compile_file(*awdl.board(link,out/'awdl')),compile_file(src/'Awdl.cpp',awdl.headers(link)),
+         compile_file(src/'PongWifiPlatform.cpp'),compile_file(src/'ScanNet.cpp'),compile_file(src/'WifiControl.c'),compile_file(src/'BtTty.c'),compile_file(src/'BtIdentity.c'),compile_file(src/'Crypto.c'),out/'Radio.o',*members]
 ar=out/'libPongWifi.a'
 ar.unlink(missing_ok=True)
 subprocess.run(['llvm-ar','rcs',ar,*objects],check=True)
