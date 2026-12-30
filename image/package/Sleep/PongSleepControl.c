@@ -35,14 +35,14 @@ SYSCTL_PROC(_kern,OID_AUTO,pong_sleep,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL
 static int sleep_status SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1,arg2)
-    char text[1000];
+    char text[1100];
     struct pong_sleep_status s;
     if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
     if (req->newptr) return EPERM;
     pong_sleep_get(&s);
     int n=scnprintf(text,sizeof text,"state %d, slept %u, woke %u, last by %s after %llu ms of %u s; cores: phase %u waits %u spurious %u last %u masked %u ticks %u unarmed %u "
-        "not off %u; key: channel %u pdc %x interrupts %u of others %u looks %u blind %u\n",s.state,s.sleeps,s.wakes,pong_sleep_woke_by(s.reason,s.source),s.ms,s.alarm,s.phase,s.entries,
-        s.spurious,s.intid,s.masked,s.ticks,s.unarmed,s.failures,s.channel,s.pdc,s.interrupts,s.foreign,s.looks,s.blind);
+        "not off %u; key: channel %u pdc %x interrupts %u of others %u looks %u blind %u, woke us %u, until then %u s at most\n",s.state,s.sleeps,s.wakes,pong_sleep_woke_by(s.reason,s.source),s.ms,s.alarm,s.phase,s.entries,
+        s.spurious,s.intid,s.masked,s.ticks,s.unarmed,s.failures,s.channel,s.pdc,s.interrupts,s.foreign,s.looks,s.blind,s.keyed,s.longest);
     n+=scnprintf(text+n,sizeof text-(size_t)n,"deep: state %x tries %u powered down %u came straight back %u errors %u last answer %x ordinary instead %u+%u source %u gic %x restored %u; "
         "psci %x suspend %x set mode %x; mode %d answer %d calls %d; clock chip %d rings %u; watchdog %s, started again %d; GPU %s, answer %d; votes %d, at work %x; flash %d parked %d back %d\n",s.deep[0],s.deep[1],s.deep[2],s.deep[3],s.deep[4],s.deep[5],
         s.deep[6],s.refused,s.deep[7],s.gic[0],s.gic[1],s.psci[0],s.psci[1],s.psci[2],s.osi[0],s.osi[1],s.osi[2],s.canRing,s.rings,s.dogRests?"rests":"runs",s.dogBack,s.gpuRests?"rests":"runs",s.gpuAnswer,s.votes,s.busy,s.flash,s.parked,s.unparked);
@@ -131,3 +131,19 @@ static int sleep_ring SYSCTL_HANDLER_ARGS
     return error;
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_ring,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,sleep_ring,"I","For tests: the power chip's clock rings after so many seconds, 0 never");
+
+static int sleep_longest SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    struct pong_sleep_status s;
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    pong_sleep_get(&s);
+    int want=(int)s.longest;
+    const int error=sysctl_handle_int(oidp,&want,0,req);
+    if (error || !req->newptr) return error;
+    if (want<0 || want>86400) return EINVAL;
+    pong_sleep_longest((uint32_t)want);
+    return 0;
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_longest,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,sleep_longest,"I",
+    "As long as the power key has not ended a sleep of this start: after so many seconds the phone wakes by itself (macOS, not the screen), 0 not. It can never get stuck then");

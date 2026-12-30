@@ -89,8 +89,9 @@ static void heat_worker(void *arg,wait_result_t result) {
 #pragma unused(arg,result)
     for(;;) {
         lck_mtx_lock(&heat_lock);
-        const unsigned ms=heat_step();
+        const unsigned ms=heat_step(),pressure=pong_heat_pressure(&heat.now);
         lck_mtx_unlock(&heat_lock);
+        if(ms)pong_thermal_hear(pressure);          // Off: 10 s without a word are "normal" for macOS
         if(ms)assert_wait_timeout((event_t)&heat.kick,THREAD_UNINT,ms,NSEC_PER_MSEC);
         else assert_wait((event_t)&heat.kick,THREAD_UNINT);     // Off: sleeps until root turns it on
         if(__atomic_exchange_n(&heat.kick,0u,__ATOMIC_SEQ_CST))clear_wait(current_thread(),THREAD_AWAKENED);
@@ -179,6 +180,10 @@ static int sysctl_pong_heat_stats SYSCTL_HANDLER_ARGS {
         heat.reads,heat.started && now>at?heat_ms(now-at):0,heat.wait,heat.stopped,heat.seen.same[0],heat.seen.same[1],test_add);
     used+=scnprintf(text+used,size-used,"case=%d.%d start=%u leaves=%u permille\n",heat.now.skin/10,tenth(heat.now.skin),skin_start,
         pong_heat_skin_share(heat.now.skin,(int)skin_start*10));
+    struct pong_thermal_seen mac;
+    pong_thermal_seen(&mac);
+    used+=scnprintf(text+used,size-used,"macOS service=\"%s\" level=%u policy=%u opens=%u refused=%u reads=%u writes=%u odd=%u\n",mac.service,mac.level,
+        pong_heat_pressure(&heat.now),mac.opens,mac.refused,mac.reads,mac.writes,mac.odd);
     for(unsigned g=0;g<PongHeatGroups;g++) {
         const uint32_t *clock=heat.clock[g];
         const unsigned top=heat.top[g],cap=heat.cap[g]<top?heat.cap[g]:top,deepest=heat.deepest[g]<top?heat.deepest[g]:top;

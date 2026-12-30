@@ -4,6 +4,10 @@
 #include "PongCpuFreq.c"
 #undef KNOB
 #include "PongHeat.c"
+// PongThermalMac.cpp has its own test, thermal.cpp
+static unsigned mac_level;
+void pong_thermal_seen(struct pong_thermal_seen *s) {*s=(struct pong_thermal_seen){.service="made-up",.level=mac_level};}
+void pong_thermal_hear(unsigned pressure) {mac_level=pressure;}
 #include "PongAdrenoPowerProfile.h"
 
 int root=1,wakeups; char out[8192]; uint64_t clock_now=1000000,pong_gpu_touch_at; uint32_t pong_edge_frames; unsigned slept;
@@ -54,7 +58,7 @@ static void heat_pass(void) {
     const unsigned l=loads,r=refuse_load;
     refuse_load=0;
     for(unsigned c=0;c<2;c++)for(unsigned i=0;i<16;i++)tsens[c][0xa0/4+i]=PongTsensValid|((unsigned)(warm+rand()%4)&0xfff);
-    lck_mtx_lock(&heat_lock);heat_due=heat_step();lck_mtx_unlock(&heat_lock);
+    lck_mtx_lock(&heat_lock);heat_due=heat_step();mac_level=pong_heat_pressure(&heat.now);lck_mtx_unlock(&heat_lock);
     heat_last=clock_now;loads=l;refuse_load=r;
 }
 static void pass(unsigned ms) {
@@ -110,16 +114,17 @@ static void limits(void) {
     for(int i=0;i<2000;i++) {pass(8);assert(row(2)==was || row(2)==was-1);moves+=row(2)!=was;was=row(2);}
     assert(row(2)==12 && moves==7 && row(1)==11 && row(0)==10 && heat_due==250);  // 90 C: 75 percent
     puts(heat_stats());
+    assert(mac_level==2 && strstr(out,"macOS service=\"made-up\" level=2 policy=2 "));
     assert(strstr(out,"X2 temp=9") && strstr(out," cap=12/19 clock=2246400/2995200 deepest=2246400 ") && strstr(out,"GPU temp=9") && strstr(out,"not controlled\n"));
     assert(pong_heat_gpu_cap()==13);        // a new customer starts at its top and comes down like the others
     for(int i=0;i<250;i++) {pass(8);pong_heat_gpu_cap();}
     const unsigned g=pong_heat_gpu_cap();assert(g==9 && PongAdrenoPowerLevels[13-g].hz==710000000);  // 79 percent, the next lower row is 71
-    warm=1100;passes(4000);assert(!row(0) && !row(1) && !row(2) && pong_heat_gpu_cap()==1 && heat_due==100);
+    warm=1100;passes(4000);assert(mac_level==3 && !row(0) && !row(1) && !row(2) && pong_heat_gpu_cap()==1 && heat_due==100);
     // Off: everything back at once. On again: starts at the top
     assert(!heat_set(0,0));pass(8);assert(row(0)==13 && row(1)==16 && row(2)==19 && pong_heat_gpu_cap()==13);
     lck_mtx_lock(&heat_lock);assert(!heat_step());lck_mtx_unlock(&heat_lock);
     passes(30000);assert(row(2)==19);       // and no reading is too old
-    warm=400;assert(!heat_set(0,1));passes(12000);assert(row(2)==19 && strstr(heat_stats(),"mode=1 error=\"none\"") && strstr(out,"limited_ms=0 "));
+    warm=400;assert(!heat_set(0,1));passes(12000);assert(!mac_level && row(2)==19 && strstr(heat_stats(),"mode=1 error=\"none\"") && strstr(out,"limited_ms=0 "));
     // The test knob warms the readings of the limiter only
     assert(!heat_set(2,50));passes(6000);assert(row(2)==12);
     assert(!heat_set(2,0));passes(8000);assert(row(2)==19);

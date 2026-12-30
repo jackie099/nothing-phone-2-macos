@@ -87,6 +87,17 @@ static inline unsigned pong_heat_next(struct pong_heat_state *s,unsigned g,const
     return s->row;
 }
 
+/* How hot the phone is in macOS's four words (PongThermalLevel.h), by what is left of the clocks that a person notices: those of the big cores and
+ * the GPU. 1 from 85 C on, 2 from 90 C or with a case far too warm, 3 above 95 C, where the hardware begins to act. Without a reading: normal. */
+static inline unsigned pong_heat_pressure(const struct pong_heat_now *n) {
+    unsigned least=pong_heat_skin_share(n->skin,n->start);
+    for(unsigned g=PongHeatA710;g<=PongHeatGpu;g++) {
+        const unsigned share=n->known[g]?pong_heat_share(n->tenths[g],pong_heat_group[g].least):1000;
+        if(share<least)least=share;
+    }
+    return least==1000?0:least>750?1:least>=500?2:3;
+}
+
 /* The two controllers, as they were read. Seen from here a controller that has stopped measuring looks like a good one, but its
  * words never change again. */
 struct pong_heat_seen { int last[PongTsensControllers][PongTsensSensors]; unsigned same[PongTsensControllers]; };

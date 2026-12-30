@@ -220,9 +220,10 @@ static void clocks() {
     }
     CHECK(!pong_sleep_seconds(0, 0, 0, 0, 0, 0) && !pong_sleep_seconds(2026, 13, 1, 0, 0, 0) && !pong_sleep_seconds(2026, 0, 1, 0, 0, 0) && !pong_sleep_seconds(1969, 12, 31, 0, 0, 0));
     const uint64_t none[PongAlarms] = {}, past[PongAlarms] = {0, 5, 100, 99}, some[PongAlarms] = {0, 500, 160, 0}, soon[PongAlarms] = {30, 500, 160, 0}, late[PongAlarms] = {90, 0, 160, 0};
-    CHECK(pong_sleep_length(none, 100) == 0 && pong_sleep_length(past, 100) == 0 && pong_sleep_length(some, 100) == 60 && pong_sleep_length(soon, 100) == 30 && pong_sleep_length(late, 100) == 60);
+    CHECK(pong_sleep_length(none, 100, 0) == 0 && pong_sleep_length(past, 100, 0) == 0 && pong_sleep_length(some, 100, 0) == 60 && pong_sleep_length(soon, 100, 0) == 30 && pong_sleep_length(late, 100, 0) == 60);
     const uint64_t far[PongAlarms] = {0, 1ull << 40, 0, 0};
-    CHECK(pong_sleep_length(far, 100) == 0x7fffffff);
+    CHECK(pong_sleep_length(far, 100, 0) == 0x7fffffff && pong_sleep_length(far, 100, 600) == 600 && pong_sleep_length(none, 100, 600) == 600);
+    CHECK(pong_sleep_length(some, 100, 600) == 60 && pong_sleep_length(some, 100, 59) == 59);
 }
 
 // A deep sleep: nothing runs but the clock in the power chip, which must have been set and must end it; or it stays an ordinary sleep.
@@ -371,6 +372,24 @@ static void calledOff() {
     pong_sleep_deep(1, 0); CHECK(!pong_sleep_gpu(1, 0) && !pong_sleep_display(1, 0));
 }
 
+// No sleep is longer than the limit until the key has ended one. A wake by the limit is the clock's, and not the user's.
+static void limit() {
+    const auto sleepFor = [] {change(Will, 9, 0); const uint32_t was = length; given->prepare(); return was;};
+    const auto end = [](uint32_t reason) {given->restore(); armcpu_sleep_stats.last_reason = reason; change(Will, 0, 9); change(Did, 0, 9);};
+    const uint32_t keyed = now().keyed;
+    CHECK(keyed);                                       // earlier parts of this test pressed it
+    pong_sleep_longest(600); CHECK(sleepFor() == 0); end(3);   // proven: no limit
+    status.keyed = 0;                                   // as after a start
+    CHECK(sleepFor() == 600);
+    const unsigned active = power.active, claimed = power.claimed;
+    end(2); CHECK(power.active == active && power.claimed == claimed + 1 && power.why == "rtc" && !now().keyed);
+    OSNumber twenty(20);
+    power.set("WakeRelativeToSleep", &twenty); CHECK(sleepFor() == 20); end(2);
+    CHECK(sleepFor() == 600); chip.press(true); CHECK(given->should_wake(513)); end(1); handler(nullptr); chip.press(false); handler(nullptr);
+    CHECK(now().keyed == 1 && sleepFor() == 0); end(3);
+    pong_sleep_longest(0);
+}
+
 int main() {
     clocks();
     const uint32_t started = 0xfffff800;   // the clock may run over while we are looking
@@ -459,7 +478,7 @@ int main() {
 
     display();
     deep();
-    gpus(); calledOff();
+    gpus(); calledOff(); limit();
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;

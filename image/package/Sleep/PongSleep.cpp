@@ -336,7 +336,7 @@ void setAlarm() {
     clock_sec_t now;
     clock_usec_t part;
     clock_get_calendar_microtime(&now, &part);
-    status.alarm = pong_sleep_length(alarms, now);
+    status.alarm = pong_sleep_length(alarms, now, status.keyed ? 0 : status.longest);
     armcpu_sleep_alarm(1, status.alarm);
 }
 IOReturn alarmChanged(OSObject *, const OSSymbol *, OSObject *value, uintptr_t which) {
@@ -409,7 +409,10 @@ void awake(IOPMrootDomain *root) {
     comeUp();
     __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
     count(status.wakes);
-    if (pong_sleep_by_user(source)) root->requestUserActive(root, "power key");
+    if (pong_sleep_by_user(source)) {
+        count(status.keyed);
+        root->requestUserActive(root, "power key");
+    }
     IOLog("pong-sleep: woke by %s after %llu ms\n", pong_sleep_woke_by(armcpu_sleep_stats.last_reason, source), armcpu_sleep_stats.asleep_ticks / 19200);
 }
 
@@ -485,6 +488,7 @@ extern "C" int pong_sleep_gpu(int set, int rests) {
     return status.gpuRests;
 }
 // For tests: the clock rings while the phone is awake (kern.pong_sleep_stats counts it), 0 takes it back.
+extern "C" void pong_sleep_longest(uint32_t most) {status.longest = most;}
 extern "C" int pong_sleep_ring(uint32_t after) {
     const boolean_t enabled = ml_set_interrupts_enabled(false);
     const bool done = status.state > 0 && canRing && setRing(after);

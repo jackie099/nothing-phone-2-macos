@@ -34,7 +34,11 @@ memvote() {
 cpu() {
   local s t
   for s in address undefined; do for t in host heat driver idle; do check "cpu, $t ($s)" host $s cpu/$t.c; done; done
+  check "cpu, heat for macOS" thermal
   mkdir "$work/irq"; check "cpu, interrupt that never ends" irq
+}
+thermal() {
+  clang++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-c99-designator -fsanitize=address,undefined -fno-sanitize-recover=all -I "$here/stub" -I "$gpu" "$here/cpu/thermal.cpp" -o "$work/t" && "$work/t"
 }
 irq() {
   python3 -I "$here/cpu/irq.py" "$image/package" "$work/irq" &&

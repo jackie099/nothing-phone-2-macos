@@ -40,6 +40,7 @@ struct pong_sleep_status {
     int parked, unparked;      // the answers (PongUfsPark.cpp)
     int dogBack;               // the hypervisor's answer when the watchdog was started again
     int gpuRests, gpuAnswer;   // whether the GPU's power goes too, and what pong_gpu_park() said to it last
+    uint32_t longest, keyed;   // no sleep is longer than that (seconds, 0 any) as long as the power key has ended none
     uint32_t busy;             // PongBusy...: who was at work when the last deep sleep began
     uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
     int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE
@@ -86,10 +87,11 @@ static inline uint64_t pong_sleep_seconds(uint32_t year, uint32_t month, uint32_
     const uint64_t days = (uint64_t)y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719468;
     return days * 86400 + hour * 3600 + minute * 60 + second;
 }
-// How long to sleep: until the first wake-up still to come, or `relative` seconds if that is sooner. 0: for ever.
-static inline uint32_t pong_sleep_length(const uint64_t at[PongAlarms], uint64_t now)
+// How long to sleep: until the first wake-up still to come, or `relative` seconds if that is sooner, and not longer than `longest`. 0: for ever.
+static inline uint32_t pong_sleep_length(const uint64_t at[PongAlarms], uint64_t now, uint32_t longest)
 {
     uint64_t least = at[PongAlarmRelative];
+    if (longest && (!least || longest < least)) least = longest;
     for (int i = PongAlarmUser; i < PongAlarms; ++i)
         if (at[i] > now && (!least || at[i] - now < least)) least = at[i] - now;
     return least > 0x7fffffff ? 0x7fffffff : (uint32_t)least;
