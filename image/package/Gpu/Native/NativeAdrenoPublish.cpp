@@ -2164,6 +2164,22 @@ extern "C" bool native_adreno_preempt_stats(uint32_t *out)
     }
     return true;
 }
+/* kern.pong_gpu_preempt: 0..3 as PreemptSetup::mode, +4: only between jobs, never halfway. Reading: the present value. */
+extern "C" int native_adreno_preempt_mode(int value)
+{
+    if(!g.published || !g.submit)return -1;
+    for(unsigned ms=0;;++ms) {
+        IOLockLock(g.lock);
+        const bool done=value<0 || g.submit->setPreemptionMode(unsigned(value)&3,!(value&4));
+        const int now=int(g.submit->preemptionMode()|(g.submit->interruptible()?0u:4u));
+        const bool on=g.submit->preemption();
+        IOLockUnlock(g.lock);
+        if(!on)return -1;
+        if(done)return now;
+        if(ms==500)return -2;
+        IOSleep(1);
+    }
+}
 /* The board's submission clock in us, for the logs written outside the submit path (0 before the GPU is published). */
 extern "C" uint64_t native_adreno_now_us(void)
 {
@@ -2172,10 +2188,9 @@ extern "C" uint64_t native_adreno_now_us(void)
 extern "C" bool native_adreno_preempt_irq()
 {
     if(!g.published || !g.submit)return false;
-    /* The interrupt's handler may run where a thread holds the lock: the switch's completion is taken here when the lock is free,
-     * and otherwise by the next submission's or retirement's pass (NativeAdrenoSubmit::driveSwitch completes a switch in flight
-     * before it starts another), so nothing waits on the lock from this path. */
-    if(!IOLockTryLock(g.lock))return false;
+    /* pong: a thread of its own calls this, so it waits for the lock. Left to the next submission, the CP would stand on the second ring
+     * and the GPU's core stay awake for as long as nobody has work. */
+    IOLockLock(g.lock);
     const bool done=g.submit->preemptIrq();
     if(g.submit->preemptDead())publishSharedStatus();
     IOLockUnlock(g.lock);
@@ -2191,8 +2206,9 @@ extern "C" bool native_adreno_hold(uint32_t ms)
     IOLockLock(g.lock);
     for(;;) {
         waitRetireIdleLocked();
-        if(stopOnFatalLocked() || pong_gpu_state()!=5 || g.submit->preemption())break;
-        const IOReturn status=g.submit->waitAll(&g.clock,20000);
+        if(stopOnFatalLocked() || pong_gpu_state()!=5)break;
+        IOReturn status=g.submit->waitAll(&g.clock,20000);
+        if(!status && !g.submit->atRest())status=kIOReturnBusy;     /* the CP is on its way back to the first ring */
         if(!status) {
             publishSharedStatus();
             (void)wakeReadyWaitersLocked();
@@ -2215,7 +2231,8 @@ extern "C" void native_adreno_release(bool again)
     publishSharedStatus();
     IOLockUnlock(g.lock);
 }
-/* For the display's direct scanout (NativeLegacyDisplay): the newest fence handed out and the newest one the CP has written. The compositor
+/* For the display (NativeLegacyDisplay): the newest fence handed out and the newest one the CP has written, of the jobs that write a shared
+ * surface. With two rings a long job of another program is still running then, and the picture has nothing to do with it. The compositor
  * submits a frame's swap when its command buffer is scheduled, not when the GPU finished it; a display that reads the surface itself waits
  * for the fences handed out before the swap arrived. False before the GPU is published. */
 extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)
@@ -2228,7 +2245,7 @@ extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retire
         if(detail)detail[2]=1;
         return false;
     }
-    const bool known=g.submit->fenceProgress(submitted,retired,detail);
+    const bool known=g.submit->displayProgress(submitted,retired,detail);
     if(detail)detail[2]=known?2:3;
     IOLockUnlock(g.lock);return known;
 }

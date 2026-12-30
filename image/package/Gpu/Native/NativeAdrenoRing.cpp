@@ -42,6 +42,9 @@ enum : uint32_t {
     RingCacheInvalidate7 = 0x33,
     RingWaitForIdle = 0x26,
     RingPrologueWords = 13,
+    RingListStart = 0x00d,    /* RM6_IB1LIST_START and _END around the user buffers: between them the CP may change rings */
+    RingListEnd = 0x00e,
+    RingListWords = 2,
     /* a6xx_set_pagetable()'s A7XX context entry: CP_RESET_CONTEXT_STATE (0x1f; CLEAR_ON_CHIP_TS, CLEAR_RESOURCE_TABLE,
      * CLEAR_BV_BR_COUNTER, RESET_GLOBAL_LOCAL_TS = bits 0..3) between thread syncs, LRZ_FLUSH_INVALIDATE (0x26), the
      * RBBM_PERFCTR_SRAM_INIT_CMD (0x050e) write and CACHE_INVALIDATE (0x31), after a CP_WAIT_TIMESTAMP on the last fence, then the
@@ -221,10 +224,11 @@ static size_t stamp(uint32_t *words,size_t at,uint64_t fence_iova,uint32_t seqno
 IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingTableSnapshotWords+RingStampWords+RingPseudoWords]={0};
+    uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingTableSnapshotWords+RingStampWords+RingPseudoWords+RingListWords]={0};
     const uint32_t br=RingSyncThreads|RingThreadBr,syncBoth=RingSyncThreads|RingThreadBoth,both=RingThreadBoth,marker=0x101;
     if(table && !reset)return poison();
-    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords:0);
+    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords:0)+
+        (interruptible_?RingListWords:0);
     /* Disable IFPC BEFORE context reset / SMMU table switch / WFI (matching Linux a7xx_submit)
      * so GMU cannot collapse GX mid-prologue and desynchronize CP/SMMU state. */
     size_t n=packet(words,0,RingThreadControl,&both,1);
@@ -269,6 +273,8 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
         if(n)n=packet(words,n,RingSetAmble,amble,3);
     }
     if(n)n=packet(words,n,RingThreadControl,&both,1);
+    const uint32_t list=RingListStart;
+    if(n && interruptible_)n=packet(words,n,RingSetMarker,&list,1);
     if(n!=count)return poison();
     for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
     *end=(at+count)&mask;return kIOReturnSuccess;
@@ -297,10 +303,13 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
 IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end,bool yield)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[RingFramedFenceWords+RingStampWords+RingYieldWords]={0};
-    const uint32_t total=RingFramedFenceWords+(stamps_?RingStampWords:0)+(yield?RingYieldWords:0);
-    if(AdrenoPM4Type4(RingScratch,1,&words[0])!=AdrenoPM4Success)return poison();
-    words[1]=seqno;
+    uint32_t words[RingFramedFenceWords+RingStampWords+RingYieldWords+RingListWords]={0};
+    const uint32_t before=interruptible_?RingListWords:0;
+    const uint32_t total=before+RingFramedFenceWords+(stamps_?RingStampWords:0)+(yield?RingYieldWords:0);
+    const uint32_t list=RingListEnd;
+    if((before && !packet(words,0,RingSetMarker,&list,1)) ||
+       AdrenoPM4Type4(RingScratch,1,&words[before])!=AdrenoPM4Success)return poison();
+    words[before+1]=seqno;
     /* The timestamp goes to +4 (msm_rbmemptrs.fence), where wait() reads it; +0 is the CP's RPTR shadow. */
     const uint64_t at4=fence_iova_+4,bv=fence_iova_+RingBvFenceOffset;
     const uint32_t br=RingThreadBr,bvThread=RingThreadBv,both=RingThreadBoth,depth=RingCcuInvalidateDepth,
@@ -308,7 +317,7 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
     const uint32_t bvWrite[4]={RingFenceEvent|RingFenceEnable,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t bvWait[4]={0,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t fence[4]={RingFenceEvent|RingFenceEnable|RingFenceIrq,(uint32_t)at4,(uint32_t)(at4>>32),seqno};
-    size_t n=packet(words,2,RingThreadControl,&br,1);
+    size_t n=packet(words,before+2,RingThreadControl,&br,1);
     if(n && stamps_)n=stamp(words,n,fence_iova_,seqno,true);
     if(n)n=packet(words,n,RingFenceOpcode,&depth,1);
     if(n)n=packet(words,n,RingFenceOpcode,&color,1);
@@ -704,7 +713,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     const bool reset=framed && reset_pending_,table=reset && table_pending_;
     /* A plain (kernel) submission cannot carry the switch: a pending table waits for the next framed one. */
     const uint32_t extra=framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
-        (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords:0):RingFenceWords;
+        (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords:0)+(interruptible_?2*RingListWords:0):RingFenceWords;
     if(word_count>size_words-extra-8)return kIOReturnNoResources;
     uint32_t rptr=0;IOReturn status=readRptr(&rptr);
     if(status)return status;

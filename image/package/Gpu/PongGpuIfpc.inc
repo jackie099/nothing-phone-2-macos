@@ -67,6 +67,10 @@ unsigned pong_gx_enter(uint32_t reg) {return enterGpu(true,reg);}
 unsigned pong_cx_enter(uint32_t reg) {return enterGpu(false,reg);}
 void pong_gx_leave(unsigned right) {leaveGpu(right);}
 bool pong_gx_may_sleep(void) {return ifpc.free();}
+// GX held over many calls, from any thread that may wait. Not a right of pong_gx_enter(): nobody waits for it to end when GX may sleep again.
+bool pong_gx_keep(void) {return ifpc.hold();}
+void pong_gx_drop(void) {ifpc.drop();}
+uint32_t pong_gx_waits(void) {return __atomic_load_n(&gx_waits,__ATOMIC_RELAXED);}     // looks in gx_live() that found the clock between two speeds
 bool pong_gx_irq_enter(void) {return ifpc.enterIrq();}
 void pong_gx_irq_leave(void) {ifpc.leaveIrq();}
 unsigned pong_gx_irq_blocked(void) {return PongIfpc::get(ifpc.blockedRow);}

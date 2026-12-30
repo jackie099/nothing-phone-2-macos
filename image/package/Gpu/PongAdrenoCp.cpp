@@ -36,6 +36,8 @@ unsigned pong_gx_enter(uint32_t);
 unsigned pong_cx_enter(uint32_t);       // while the GPU has power at all (PongGpuPark.h), whether GX sleeps or not
 void pong_gx_leave(unsigned);
 bool pong_gx_may_sleep(void);
+bool pong_gx_keep(void);                // GX stays up until pong_gx_drop(), over many calls and threads
+void pong_gx_drop(void);
 bool pong_gx_irq_enter(void);
 void pong_gx_irq_leave(void);
 unsigned pong_gx_irq_blocked(void);
@@ -51,6 +53,7 @@ constexpr unsigned gpu_stream_count = sizeof(gpu_sids) / sizeof(*gpu_sids);
 constexpr uint32_t SmmuContextFaultMask = 0xc00001feu;
 extern "C" void native_adreno_gpu_interrupt(uint32_t);
 extern "C" void native_adreno_gpu_hang();
+extern "C" bool native_adreno_preempt_irq();
 struct Device {
     NativeAdrenoSubmit *submit=nullptr;
     NativeAdrenoAbiDeviceInfo info{};
@@ -59,9 +62,9 @@ struct Device {
     PongCpOps ops{};
     NativeAdrenoGmuContextReport ctx_report{};
     NativeAdrenoGpuBuffer gpu_buffers[GpuBufferCount]{};
-    volatile uint8_t *gpu_cpu[5]{};
+    volatile uint8_t *gpu_cpu[GpuBufferCount]{};
     NativeAdrenoMemory metadata;
-    NativeAdrenoRing ring;
+    NativeAdrenoRing ring,second;       // the second is for work that lets the desktop go first (kern.pong_gpu_preempt)
     NativeAdrenoCpInit init;
     NativeAdrenoTimer timer;
     NativeAdrenoIrq irq;
@@ -267,6 +270,10 @@ static void rescue(thread_call_param_t,thread_call_param_t)
     for (unsigned ms=0;ms<10 && __atomic_load_n(&gpu->irq_count,__ATOMIC_ACQUIRE)==before;ms++) IOSleep(1);
 }
 
+// The CP changed rings (CP_SW). What is left to do takes the driver's lock, so a thread does it, as a6xx_preempt_irq() does under its own.
+static thread_call_t switch_call;
+static void switched(thread_call_param_t,thread_call_param_t) {(void)native_adreno_preempt_irq();}
+
 // ArmCpu registrations are permanent. Closing admission and draining all
 // prior admissions is required before GX is released, including on error.
 static void interrupt(void *)
@@ -302,6 +309,7 @@ static void interrupt(void *)
         gpu->ops.registers.barrier(gpu->ops.registers.cookie);
     }
     pong_gx_irq_leave();
+    if (!status && (result.flags & NativeAdrenoIrqPreempt)) (void)thread_call_enter(switch_call);
     native_adreno_gpu_interrupt(result.status);
     __atomic_fetch_sub(&gpu->irq_gate,1u,__ATOMIC_SEQ_CST);
 }
@@ -495,7 +503,7 @@ static bool hardware_init()
         !wr(GEN7_UCHE_MODE_CNTL, bank << 21) ||
         !wr(GEN7_RBBM_INTERFACE_HANG_INT_CNTL, (1u << 30) | 0xcfffff) || !wr(GEN7_UCHE_CLIENT_PF, 0x81) ||
         !wr(GEN7_RB_CMP_DBG_ECO_CNTL, rd(GEN7_RB_CMP_DBG_ECO_CNTL) | (1u << 11)) ||
-        !wr(GEN7_CP_PROTECT_CNTL, 11))
+        !wr(GEN7_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE, 1) || !wr(GEN7_CP_PROTECT_CNTL, 11))
         return cp_failed("FAIL CP bank/protect setup");
     for (uint32_t pipe = 1; pipe <= 2; pipe++)
         if (!wr(GEN7_CP_APERTURE_CNTL_HOST, pipe << 12) || !wr(GEN7_GRAS_NC_MODE_CNTL, bank << 5))
@@ -680,7 +688,7 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
         return cp_error("FAIL GPU context VA width",kIOReturnUnsupported,gpu->input_bits);
     status = NativeAdrenoGpuContextBuffers(gpu->gpu_buffers);
     if (status) return cp_error("FAIL GPU context buffers",status);
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < GpuBufferCount; ++i) {
         // Change the *whole owned CPU backing* to WC before device attach in
         // NativeAdrenoGpuContext and use that single mapping, even for 4K BOs.
         auto *ctx=NativeAdrenoGpuContextObject();
@@ -731,6 +739,13 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
                                    const_cast<uint8_t *>(gpu->gpu_cpu[1]), gpu->gpu_buffers[1].bytes, gpu->gpu_buffers[1].iova,
                                    const_cast<uint8_t *>(gpu->gpu_cpu[2]), gpu->gpu_buffers[2].bytes, gpu->gpu_buffers[2].iova);
     if (status) return cp_error("FAIL CP ring attach",kIOReturnIOError,unsigned(status));
+    // The CP has registers for one ring. It learns of the other one from that ring's record, in the switch.
+    const auto *b = gpu->gpu_buffers;
+    status = gpu->second.attachSecondary(&gpu->ops.registers, &cache, const_cast<uint8_t *>(gpu->gpu_cpu[9]), b[9].bytes, b[9].iova,
+                                         const_cast<uint8_t *>(gpu->gpu_cpu[10]), b[10].bytes, b[10].iova);
+    if (!status) status = gpu->ring.setPreempt(b[5].iova, b[7].iova, b[2].iova + 8);
+    if (!status) status = gpu->second.setPreempt(b[6].iova, b[8].iova, b[10].iova + 8);
+    if (status) return cp_error("FAIL CP second ring",kIOReturnIOError,unsigned(status));
     if (!wr64(GEN7_CP_BV_RB_RPTR_ADDR_LO, gpu->gpu_buffers[2].iova + 8) ||
         !wr64(GEN7_CP_SQE_INSTR_BASE_LO, gpu->gpu_buffers[0].iova) ||
         !wr(GEN7_CP_SQE_CNTL, 1))
@@ -771,7 +786,8 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
     uint64_t affinity = 0;
     /* SM8475 GPU IRQ: GIC_SPI 300 (architectural INTID 332), level-high. */
     rescue_call = thread_call_allocate(rescue, nullptr);
-    if (!rescue_call) return cp_error("FAIL CP IRQ rescue",kIOReturnNoMemory);
+    switch_call = thread_call_allocate_with_options(switched, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
+    if (!rescue_call || !switch_call) return cp_error("FAIL CP IRQ threads",kIOReturnNoMemory);
     if (!status) {
         irq_step="FAIL CP IRQ route";
         status = armcpu_spi_attach(332, false, interrupt, nullptr, &route, &affinity);
@@ -885,7 +901,6 @@ extern "C" const char *pong_cp_may_sleep()
 {
     if(!gpu || !gpu->started || !gpu->publishing)return "the CP does not run";
     if(gpu->poisoned || pong_gpu_irq_failed())return "the CP has failed";
-    if(gpu->ring.preemption())return "the ring is preemptible";
     const auto *shadow=reinterpret_cast<volatile uint32_t *>(gpu->gpu_cpu[2]);
     for(unsigned n=0;n<200;n++) {
         const uint32_t before=*shadow;
@@ -978,7 +993,7 @@ bool PongAdrenoCpPark()
     uint32_t fence=0;
     if(!gpu || !gpu->started || !gpu->publishing || !gpu->irq_attached || gpu->poisoned || pong_gpu_irq_failed())
         return gpu && cp_failed("FAIL park CP state");
-    if(gpu->ring.preemption() || gpu->ring.poisoned() || gpu->ring.idle(&gpu->clock,100000) ||
+    if(!gpu->submit->atRest() || gpu->ring.poisoned() || gpu->ring.idle(&gpu->clock,100000) ||
        gpu->ring.fenceValue(&fence) || fence!=gpu->ring.lastSubmitted())return cp_failed("FAIL park CP at work",fence,gpu->ring.lastSubmitted());
     return quiet();
 }
@@ -1008,6 +1023,42 @@ bool PongAdrenoCpResume(PongGpuGmuDevice *gmu)
         return cp_failed("FAIL resume CP aperture",native_adreno_cp_aperture[0],native_adreno_cp_aperture[1]);
     return !pongStartCp(&gpu->ring,gpu->ring.lastSubmitted());
 }
+// The switch's registers are in GX. The GMU drops a write to them that comes too late, as at the doorbell, and flags it with bit 1. GX is
+// held during a switch, so this should not happen, but KGSL and Linux look all the same.
+static int switchWrite(void *,uint32_t reg,uint32_t value)
+{
+    for(unsigned n=0;n<200;++n) {
+        if(!wr(reg,value) || gpu->ops.registers.barrier(gpu->ops.registers.cookie))return 1;
+        const uint32_t dropped=rd(GEN7_GMU_AHB_FENCE_STATUS)&2;
+        if(gpu->poisoned)return 1;
+        if(!dropped)return 0;
+        if(!wr(GEN7_GMU_AHB_FENCE_STATUS_CLR,2))return 1;
+        IODelay(10);
+    }
+    return 1;
+}
+static IOReturn twoRings()
+{
+    NativeAdrenoSubmit::PreemptSetup setup{};
+    const auto &io=gpu->ops.registers;
+    setup.io.cookie=setup.io.gmu_cookie=io.cookie;
+    setup.io.write32=switchWrite;
+    setup.io.read32=io.read32;
+    setup.io.barrier=io.barrier;
+    setup.io.gmu_write32=io.write32;
+    setup.io.oob_acquire=[](void *) {return pong_gx_keep();};
+    setup.io.oob_release=[](void *) {pong_gx_drop();};
+    for(unsigned i=0;i<NativeAdrenoPreemptRingCount;++i) {
+        setup.pages.record[i]=gpu->gpu_buffers[5+i].iova;
+        setup.pages.smmu_info[i]=gpu->gpu_buffers[7+i].iova;
+        setup.pages.record_cpu[i]=const_cast<uint8_t *>(gpu->gpu_cpu[5+i]);
+        setup.pages.smmu_cpu[i]=const_cast<uint8_t *>(gpu->gpu_cpu[7+i]);
+    }
+    setup.now=now;
+    if(const auto status=gpu->submit->setPreemption(&gpu->ring,&gpu->second,setup,true))return status;
+    return gpu->submit->setPreemptionMode(3,true)?kIOReturnSuccess:kIOReturnUnsupported;       // as kern.pong_gpu_preempt=3
+}
+
 IOReturn PongAdrenoCpPublishOffscreen()
 {
     uint32_t irqs=0,fence=0;
@@ -1025,6 +1076,7 @@ IOReturn PongAdrenoCpPublishOffscreen()
     if(!gpu->submit)return cp_error("FAIL held submit allocation",kIOReturnNoMemory);
     const auto attached=gpu->submit->attach(vm,&gpu->ring);
     if(attached)return cp_error("FAIL held submit attach",attached);
+    if(const auto two=twoRings())return cp_error("FAIL held second ring",two);
     gpu->publishing=true;
     native_adreno_wc_enabled=1;
     gpu->clock={nullptr,now,idle};
@@ -1107,7 +1159,7 @@ static IOReturn sampleIb(const NativeAdrenoSubmitBuffer &ib,unsigned pass)
 extern "C" IOReturn pong_gpu_publish_ib(NativeAdrenoVm *vm,const NativeAdrenoSubmitBuffer *buffers,size_t count)
 {
     // useVm completed under g.lock, the ABI already verified every range
-    // and took references. This board publishes one non-preemptible ring.
+    // and took references. The checks below are for a table that the CPU switches: then all is on the first ring.
     auto *ctx=NativeAdrenoGpuContextObject();
     uint64_t ttbr=0;
     // The GPU's own switch waits in the ring behind the jobs before it, so the bank may hold another table now.

@@ -41,11 +41,12 @@ static void pongSnapshot(uint32_t rptr,uint32_t bvRptr,uint32_t wptr,uint32_t st
     auto &h=hang;
     h.magic=0x32484750; h.version=1; h.sequence++;
     h.rptr=rptr; h.bvRptr=bvRptr; h.wptr=wptr; h.status=status;
-    h.ringVa=gpu->gpu_buffers[1].iova; h.ib1=ib1; h.ib2=ib2;
+    const unsigned b=gpu->submit->loadedRing()?9:1;             // the registers are the ring's that the CP runs
+    h.ringVa=gpu->gpu_buffers[b].iova; h.ib1=ib1; h.ib2=ib2;
     h.rem1=rem1; h.rem2=rem2; h.requested1=count;
-    h.ringWords=uint32_t(gpu->gpu_buffers[1].bytes/4);
+    h.ringWords=uint32_t(gpu->gpu_buffers[b].bytes/4);
     if(h.ringWords>8192)h.ringWords=8192;
-    const auto *ring=reinterpret_cast<const volatile uint32_t *>(gpu->gpu_cpu[1]);
+    const auto *ring=reinterpret_cast<const volatile uint32_t *>(gpu->gpu_cpu[b]);
     for(uint32_t i=0;i<h.ringWords;i++)h.data[i]=ring[i];
     auto *vm=gpu->submit->pongActiveVm();
     h.words1=pongCopyIb(vm,ib1,count && count<65536?count:65536,h.data+h.ringWords);

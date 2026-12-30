@@ -193,6 +193,55 @@ sysctl_pong_gpu_pin SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_pin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_gpu_pin, "I", "Pong HFI level 1..13, -1 automatic, throttle overrides pin");
 
+/* kern.pong_gpu_preempt: which jobs run on the second ring, where the desktop's go first. 0 none, 1 those of low priority (UniXNU's
+ * rule), 2 every app's, 3 those of apps whose jobs take long and draw nothing for others. +4: the CP leaves a job only at its end. */
+extern int native_adreno_preempt_mode(int);
+extern bool native_adreno_preempt_stats(uint32_t *);
+extern uint32_t pong_gx_waits(void);
+extern volatile uint32_t native_adreno_switch_log[16][34], native_adreno_switch_count;
+static int
+sysctl_pong_gpu_preempt SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    int value=native_adreno_preempt_mode(-1);
+    if(value<0)return ENXIO;
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if(error || !req->newptr)return error;
+    if(value<0 || value>7)return EINVAL;
+    value=native_adreno_preempt_mode(value);
+    return value>=0?0:value==-2?EBUSY:ENXIO;
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_preempt, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_preempt, "I", "Jobs that let the desktop go first: 0 none, 1 low priority, 2 all apps, 3 long ones that draw nothing for others; +4 only between jobs");
+static int
+sysctl_pong_gpu_preempt_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if(!kauth_cred_issuser(kauth_cred_get()))return EPERM;
+    uint32_t v[26]={0};
+    char msg[1400];
+    if(!req->oldptr)return SYSCTL_OUT(req,NULL,sizeof msg);
+    if(!native_adreno_preempt_stats(v))return EBUSY;
+    int n=snprintf(msg,sizeof msg,"switches=%u done=%u refused=%u failed=%u last=%uus ring=%u flight=%u cntl=%x dead=%u rescues=%u clock waits=%u | "
+        "record 0: rptr=%x wptr=%x errno=%x info=%x, 1: rptr=%x wptr=%x errno=%x info=%x",
+        v[0],v[1],v[2],v[3],v[6],v[7],v[8],v[9],v[16],v[17],pong_gx_waits(),v[18],v[19],v[20],v[21],v[22],v[23],v[24],v[25]);
+    /* The last sixteen: from>to, microseconds since the one before was done, and what it took. */
+    const uint32_t last=native_adreno_switch_count;
+    uint64_t before=0;
+    for(uint32_t i=last>16?last-16:0;i!=last && n>0 && (size_t)n<sizeof msg;++i) {
+        const volatile uint32_t *row=native_adreno_switch_log[i&15];
+        const uint64_t from=row[1]|(uint64_t)row[2]<<32,to=row[3]|(uint64_t)row[4]<<32;
+        n+=snprintf(msg+n,sizeof msg-(size_t)n,"\n%u>%u after %llu took %lld%s",row[5]&0xff,row[5]>>8&0xff,before?from-before:0ull,
+            to?(long long)(to-from):-1ll,(row[5]>>16)==1?"":" failed");
+        before=to;
+    }
+    if(n<0 || (size_t)n>=sizeof msg)return EIO;
+    return SYSCTL_OUT(req,msg,(size_t)n+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_gpu_preempt_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_gpu_preempt_stats, "A", "The GPU's switches between its two rings");
+
 extern int pong_gpu_ifpc(void);
 extern int pong_gpu_ifpc_set(int);
 extern int pong_gpu_ifpc_text(char *,size_t);

@@ -294,6 +294,7 @@ void NativeAdrenoSubmit::noteJobTime(const Job &job,uint32_t stamped,uint64_t st
     unsigned slot=0;
     for(unsigned i=1;i<8;++i)if(native_adreno_long_jobs[i][1]<native_adreno_long_jobs[slot][1])slot=i;
     if(us>native_adreno_long_jobs[slot][1])for(unsigned k=0;k<8;++k)native_adreno_long_jobs[slot][k]=row[k];
+    if(us>=PreemptLongUs && !job.shown)noteLongQueue(job.queue,now);
     if(us>8000) {
         const uint32_t m=native_adreno_job_time[7];
         for(unsigned k=0;k<8;++k)native_adreno_slow_jobs[m&15][k]=row[k];
@@ -544,7 +545,7 @@ IOReturn NativeAdrenoSubmit::useVm(NativeAdrenoVm *vm,const NativeAdrenoRingCloc
 NativeAdrenoVm *NativeAdrenoSubmit::pongActiveVm()
 {
     if(table_mode_!=2)return table_mode_?table_vm_:nullptr;
-    const Job *const job=pendingOn(0);
+    const Job *const job=pendingOn(loadedRing());
     return job?(job->vm?job->vm:vm_):table_vm_;
 }
 IOReturn NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock,uint32_t timeout_us)
@@ -618,21 +619,59 @@ NativeAdrenoRing *NativeAdrenoSubmit::ringOfFence(uint32_t fence) const
 }
 /* The ring a submission of this priority goes to: high (0), normal-high (4) and real-time (5) to the first, the rest to the second.
  * A ring alone takes everything. */
-unsigned NativeAdrenoSubmit::ringForPriority() const
+unsigned NativeAdrenoSubmit::ringForPriority(uint64_t queue,bool shown) const
 {
-    if(!preemption() || preempt_dead_ || table_mode_!=2)return 0;
+    if(!preemption() || preempt_dead_ || table_mode_!=2 || !preempt_setup_.mode)return 0;
     /* Mode 2 separates normal work from requested high priorities. */
     const int32_t p=next_priority_;
-    return p==2 || p==3 || (preempt_setup_.mode>=2 && (p==1 || p<0))?1:0;
+    if(p==0 || p>3)return 0;
+    if(preempt_setup_.mode==3)return !shown && longQueue(queue)?1:0;
+    return p==2 || p==3 || preempt_setup_.mode==2?1:0;
 }
-const NativeAdrenoSubmit::Job *NativeAdrenoSubmit::pendingOn(unsigned index)
+void NativeAdrenoSubmit::noteLongQueue(uint64_t queue,uint64_t now)
+{
+    unsigned slot=0;
+    for(unsigned i=0;i<PreemptLongQueues;++i) {
+        if(long_queues_[i].queue==queue) {slot=i;break;}
+        if(long_queues_[i].until<long_queues_[slot].until)slot=i;
+    }
+    if(long_queues_[slot].queue!=queue)long_queues_[slot]={};
+    long_queues_[slot].queue=queue;long_queues_[slot].until=now+PreemptLongKeepUs;
+}
+bool NativeAdrenoSubmit::longQueue(uint64_t queue) const
+{
+    const uint64_t now=clock_now_?clock_now_(clock_cookie_):0;
+    for(const auto &q:long_queues_)if(q.queue==queue && now<q.until)return !q.drew || now-q.drew>PreemptDrewUs;
+    return false;
+}
+bool NativeAdrenoSubmit::setPreemptionMode(unsigned mode,bool halfway)
+{
+    if(!preemption())return false;
+    if(halfway!=interruptible_) {
+        /* What the CP saved when it left the ring is read back the same way. */
+        for(const auto &job:jobs_)if(job.active && job.ring==1)return false;
+        if(preempt_.inFlight() || preempt_.loaded())return false;
+        interruptible_=halfway;
+        ring(1)->setInterruptible(halfway);preempt_.saveAll(halfway);
+    }
+    preempt_setup_.mode=mode;
+    return true;
+}
+bool NativeAdrenoSubmit::atRest()
+{
+    if(outstanding())return false;
+    if(!preemption())return true;
+    driveSwitch(nullptr);
+    return !preempt_.inFlight() && !preempt_.loaded() && !preempt_.oobHeld();
+}
+const NativeAdrenoSubmit::Job *NativeAdrenoSubmit::pendingOn(unsigned index,bool shown)
 {
     NativeAdrenoRing *const r=ring(index);
     uint32_t done=0;
     if(!r || r->fenceValue(&done))return nullptr;
     const Job *first=nullptr;
     for(const auto &job:jobs_)
-        if(job.active && job.ring==index && (int32_t)(job.fence-done)>0 && (!first || (int32_t)(job.fence-first->fence)<0))first=&job;
+        if(job.active && job.ring==index && (job.shown || !shown) && (int32_t)(job.fence-done)>0 && (!first || (int32_t)(job.fence-first->fence)<0))first=&job;
     return first;
 }
 /* Switch by requested priority. Queue FIFO is preserved at submission; explicit cross-queue waits are resolved by the client.
@@ -694,14 +733,19 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
     /* Ring 0 is the high ring: while it has work the CP does not leave it for the low ring, and it takes the CP back from the low ring as
      * soon as it has some. The low ring's work still gets the GPU when the high ring is idle, and after it has waited PreemptAgingUs. */
     const Job *const high=pendingOn(0);
+    /* pong: a queue keeps its ring while it has work there, so mode 3 may find a picture for others on the low ring. That one comes first then:
+     * who reads it is on the high ring and was handed out later, and with one ring would wait behind it. */
+    const bool owed=preempt_setup_.mode==3 && pendingOn(1,true);
     for(unsigned i=0;i<ring_count_;++i) {
-        if(i==loaded)continue;
+        if(i==loaded || (i==0 && owed))continue;
         /* When refcounted OOB is active (IFPC), return cleanly to Ring 0 once Ring 1 drains idle so OOB releases and IFPC resumes. */
         const bool idle_return=(i==0 && loaded==1 && !pendingOn(1) && preempt_.hasOob());
         /* The oldest job waiting on `i` (one the ring's CP has not finished) and whether its buffers are clear of the running ring's. */
         const Job *const first=pendingOn(i);
         if(!first && !idle_return)continue;
-        if(i!=0 && high) {
+        if(i!=0 && high && !owed) {
+            /* pong: nor before a job of the high ring that was handed out earlier: it may read what that one draws. */
+            if(preempt_setup_.mode==3 && first && (int32_t)(high->fence-first->fence)<0)continue;
             const uint64_t since=first->submit_us>low_service_us_?first->submit_us:low_service_us_;
             if(!(now && since && now>since && now-since>preempt_aging_us_))continue;
         }
@@ -787,6 +831,17 @@ bool NativeAdrenoSubmit::fenceProgress(uint32_t *submitted,uint32_t *retired,uin
         (int32_t)((job.fence-1)-prefix)<0)prefix=job.fence-1;
     if(rings){rings[0]=done[0];rings[1]=done[1];}
     *submitted=issued;*retired=prefix;return true;
+}
+bool NativeAdrenoSubmit::displayProgress(uint32_t *submitted,uint32_t *retired,uint32_t *rings)
+{
+    if(!attached_ || poisoned_ || !submitted || !retired)return false;
+    uint32_t done[2]={};
+    for(unsigned i=0;i<ring_count_;++i)if(ring(i)->fenceValue(&done[i]))return false;
+    uint32_t prefix=shown_issued_;
+    for(const auto &job:jobs_)if(job.active && job.shown && (int32_t)(job.fence-done[job.ring])>0 &&
+        (int32_t)((job.fence-1)-prefix)<0)prefix=job.fence-1;
+    if(rings){rings[0]=done[0];rings[1]=done[1];}
+    *submitted=shown_issued_;*retired=prefix;return true;
 }
 bool NativeAdrenoSubmit::softwareFenceStatus(uint32_t *submitted,uint32_t *global_retired,uint32_t ring_retired[2]) const
 {
@@ -1233,11 +1288,21 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
     }
     lap(3);
     /* The ring this job goes to (the first ring alone unless the board turned the switch on). */
-    unsigned index=preemption()?ringForPriority():0;
+    /* A surface that this job draws may be on its way to the screen before the job is done. Its readers count on the order of the jobs, so
+     * mode 3 leaves it on the first ring. */
+    bool shown=!scoped_imports && vm_->writesImports(pending_manifest_);
+    for(size_t i=0;scoped_imports && i<handle_count;++i)shown=shown || import_modes[i]==2u || import_modes[i]==3u;
+    for(auto &q:long_queues_)if(shown && q.queue==queue)q.drew=clock_now_?clock_now_(clock_cookie_):0;
+    unsigned index=preemption()?ringForPriority(queue,shown):0;
     /* A priority change cannot overtake this queue's earlier submissions. It moves
      * rings once its outstanding prefix has completed. Queue IDs are globally scoped. */
-    for(const auto &earlier:jobs_)
-        if(earlier.active && earlier.queue==queue) {index=earlier.ring;break;}
+    bool has[2]={};
+    for(const auto &earlier:jobs_)if(earlier.active && earlier.queue==queue)has[earlier.ring&1]=true;
+    /* pong: in mode 3 it may move down at once while the CP is on the high ring, or a program that never lets its queue run empty would stay
+     * there. driveSwitch() leaves that ring for this job only when all that was handed out before is done. */
+    const bool down=preempt_setup_.mode==3 && !preempt_.inFlight() && !preempt_.loaded();
+    if(has[1])index=1;
+    else if(has[0] && !down)index=0;
     NativeAdrenoRing *const target=ring(index);
     {
         const uint32_t slot=native_adreno_ib_log_count&3;uint32_t head[28]={};
@@ -1316,6 +1381,8 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
         job->writes_complete=vm_->collectWriteTargets(pending_manifest_,job->writes,Job::JobWriteMax,&job->write_count);
     }
     recordSurfaceWrites(job->writes,job->write_count,job->writes_complete);
+    job->shown=shown;
+    if(job->shown)shown_issued_=value;
     memcpy(&job->manifest,&pending_manifest_,sizeof(job->manifest));memset(&pending_manifest_,0,sizeof(pending_manifest_));
     gpuTraceEvent(GpuTraceSubmit,job->owner,value,queue,index,job->priority,job->role,job->loaded,job->flight,job->context,job->submit_us,handle_count);
     for(size_t i=0;i<word_count;++i)job->words[i]=words[i];
@@ -1939,12 +2006,27 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
 }
 IOReturn NativeAdrenoSubmit::resumed()
 {
-    if(!attached_ || poisoned_ || outstanding() || preemption())return kIOReturnNotReady;
+    if(!attached_ || poisoned_ || outstanding())return kIOReturnNotReady;
     progress_retries_=0;
-    if(!table_mode_)return kIOReturnSuccess;
-    if(!write_table_ || write_table_(table_cookie_,vm_->ttbr0()))return poison();
-    if(table_mode_==2)ring(0)->tableInstalled(vm_->ttbr0());
-    table_vm_=vm_;return kIOReturnSuccess;
+    if(table_mode_) {
+        if(!write_table_ || write_table_(table_cookie_,vm_->ttbr0()))return poison();
+        if(table_mode_==2)ring(0)->tableInstalled(vm_->ttbr0());
+        table_vm_=vm_;
+    }
+    return preemption()?restartRings(fence_issued_):kIOReturnSuccess;
+}
+/* The CP was started anew on the first ring. The second one is emptied, and both records are written as at the first start: the read
+ * pointer that the CP saved there belongs to words that are gone. */
+IOReturn NativeAdrenoSubmit::restartRings(uint32_t completed)
+{
+    preempt_.restart(0);low_service_us_=low_slice_until_=0;aging_grant_=false;preempt_nudges_=0;
+    if(ring(1)->restartSecondary(completed))return poison();
+    ring(0)->setCurrent(true);ring(1)->setCurrent(false);
+    for(unsigned i=0;i<ring_count_;++i) {
+        ring(i)->tableInstalled(vm_->ttbr0());
+        if(ring(i)->resetExecutedTable(vm_->ttbr0()) || ring(i)->writePreemptRecord(preempt_setup_.pages.record_cpu[i]))return poison();
+    }
+    return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *clock,
     NativeAdrenoRecovery *out,uint32_t fault_status)
@@ -2027,16 +2109,7 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
     }
     /* The restart's CP init ran on the first ring: it is the one the CP runs and every replayed job goes there, whatever ring it
      * came from (the words are ring-agnostic and their fence numbers are kept, so each waiter still finds its value). */
-    if(preemption()) {
-        preempt_.restart(0);low_service_us_=low_slice_until_=0;aging_grant_=false;preempt_nudges_=0;
-        ring(0)->setCurrent(true);
-        (void)ring(1)->restartSecondary(completed);
-        ring(1)->setCurrent(false);
-        for(unsigned i=0;i<ring_count_;++i) {
-            ring(i)->tableInstalled(vm_->ttbr0());
-            if(ring(i)->resetExecutedTable(vm_->ttbr0())) {native_adreno_recover_trace[0]=10;native_adreno_recover_trace[1]=i;return poison();}
-        }
-    }
+    if(preemption())if(const IOReturn again=restartRings(completed)) {native_adreno_recover_trace[0]=10;return again;}
     uint32_t nop=0;
     if(AdrenoPM4Type7(0x10,0,&nop)!=AdrenoPM4Success) {native_adreno_recover_trace[0]=4;return poison();}   /* CP_NOP */
     for(uint32_t next=completed+1;next && next<=last;++next) {

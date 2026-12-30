@@ -101,7 +101,8 @@ public:
         NativeAdrenoPreemptRings pages{};
         uint64_t (*now)(void *)=nullptr;
         void *clock=nullptr;
-        unsigned mode=1;   /* 1: only the low and disabled queues (priority 2, 3) take the second ring; 2: the normal ones (1) too */
+        unsigned mode=1;   /* 1: only the low and disabled queues (priority 2, 3) take the second ring; 2: the normal ones (1) too,
+                              * 3 (pong): beside the low ones those that keep the GPU busy for long and draw nothing that another process shows */
     };
 private:
     struct Job {
@@ -134,6 +135,7 @@ private:
         NativeAdrenoWriteTarget writes[JobWriteMax]{};
         uint8_t write_count=0;
         bool writes_complete=false;   /* OPT-E1: true iff all GPU writes captured in writes[] */
+        bool shown=false;             /* pong: it writes memory of others, a picture for the screen perhaps, or does not say what it writes */
         void reset() { memset(this,0,sizeof(*this)); priority=-1; }
     };
     static_assert(__is_trivially_copyable(Job), "Job::reset uses memset");
@@ -162,7 +164,7 @@ private:
     NativeAdrenoRing *rings_[2]={nullptr,nullptr};
     unsigned ring_count_=0;
     NativeAdrenoPreempt preempt_{};
-    bool preempt_on_=false;
+    bool preempt_on_=false,interruptible_=false;
     /* Which ring issued each fence (the two rings share one numbering): fence & (FenceMap-1) -> ring, tag -> its fence. */
     enum : uint32_t {FenceMap=8192};
     uint32_t *fence_tag_=nullptr;
@@ -186,6 +188,7 @@ private:
     bool preempt_dead_=false,stranded_=false,aging_grant_=false;
     bool defer_submit_acquire_=false; /* When IRQ fencePass is active, submit() skips dc civac jobs */
     uint64_t low_service_us_=0,low_slice_until_=0;
+    uint32_t shown_issued_=0;           /* pong: the newest fence of displayProgress() */
     uint32_t dead_reason_=0,rescues_=0,recovery_epoch_=0;
     /* M4.8 3D-4: 256-slot zero-heap GPU write generation table keyed by {first_pa, mid_pa, last_pa}.
      * overflow_gen starts at 1 and increments on slot eviction, incomplete fallback submit, or recovery/reset. */
@@ -204,13 +207,20 @@ private:
     void recordSurfaceWrites(const NativeAdrenoWriteTarget *writes,uint8_t count,bool complete);
     uint32_t preempt_aging_us_=PreemptAgingDefaultUs,preempt_min_slice_us_=PreemptMinSliceDefaultUs,preempt_nudges_=0;
     uint32_t dropped_jobs_=0;   /* jobs ended without retiring: their process's address space was out of use */
+    /* pong, mode 3: the queues with jobs of PreemptLongUs or more that draw nothing for others, until PreemptLongKeepUs after the last such
+     * job. One that drew for others too in the last PreemptDrewUs stays on the first ring. */
+    enum : uint32_t {PreemptLongUs=4000,PreemptLongKeepUs=2000000,PreemptDrewUs=10000000,PreemptLongQueues=16};
+    struct {uint64_t queue=0,until=0,drew=0;} long_queues_[PreemptLongQueues];
+    void noteLongQueue(uint64_t queue,uint64_t now);
+    bool longQueue(uint64_t queue) const;
+    IOReturn restartRings(uint32_t completed);
     void markPreemptDead(uint32_t reason);
     void checkDisplayWatch(bool forceWake=false);
     NativeAdrenoRing *ringOfFence(uint32_t fence) const;
-    unsigned ringForPriority() const;
+    unsigned ringForPriority(uint64_t queue=~UINT64_C(0),bool shown=true) const;
     bool completeSwitch();
     /* The oldest job on `index` that the ring's CP has not finished (its fence beyond what that ring last wrote); null when none. */
-    const Job *pendingOn(unsigned index);
+    const Job *pendingOn(unsigned index,bool shown=false);
     void noteFence(uint32_t fence,uint8_t ring);
     /* The ring a job ran on (the first ring when there is one only). Everything that reads or writes that ring's registers goes
      * through it. */
@@ -270,6 +280,8 @@ public:
     bool preemptIrq();
     /* Global completed prefix for scanout: later completions on another ring cannot skip pending work. */
     bool fenceProgress(uint32_t *submitted,uint32_t *retired,uint32_t *rings=nullptr);
+    /* pong: the same, but only of the jobs that write a shared surface, or that do not say what they write. */
+    bool displayProgress(uint32_t *submitted,uint32_t *retired,uint32_t *rings=nullptr);
     /* Lock-free hardware ring fence progress reader & display-watch trigger (safe from hard IRQ and before g.lock). */
     bool hwRingDoneLockFree(uint32_t done[2],uint32_t *recovery_epoch=nullptr) const;
     void checkDisplayWatchLockFree();
@@ -324,6 +336,13 @@ public:
      * table that is about to be freed). Only with no job outstanding. */
     IOReturn setTableSwitching(unsigned mode,IOReturn (*write)(void *,uint64_t),void *cookie);
     unsigned preemptionMode() const {return preempt_setup_.mode;}
+    /* pong, kern.pong_gpu_preempt: which jobs go to the second ring (PreemptSetup::mode; 0 none), and whether the CP may leave them
+     * halfway. False: jobs are under way on the second ring, try again. */
+    bool setPreemptionMode(unsigned mode,bool halfway);
+    bool interruptible() const {return interruptible_;}
+    unsigned loadedRing() const {return preemption()?preempt_.loaded():0;}
+    /* pong: no job, the CP on the first ring and no switch under way. The GPU may lose its power then. Drives what is still to do. */
+    bool atRest();
     unsigned tableMode() const {return table_mode_;}
     /* Before a VM is freed: waits for every job, and when the GPU's table is that VM's, installs the default table from the CPU. */
     IOReturn forgetVm(NativeAdrenoVm *,const NativeAdrenoRingClock *,uint32_t timeout_us);

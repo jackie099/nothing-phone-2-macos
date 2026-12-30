@@ -204,7 +204,7 @@ bool NativeAdrenoPreempt::trigger(uint32_t ring,bool uses_gmem)
         io_.write32(io_.cookie,PreemptRestoreAddr+1,(uint32_t)(record>>32)))
         {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
     if(io_.barrier(io_.cookie)) {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
-    const uint32_t cntl=CntlStop|CntlLevel1|CntlSkipSaveRestore|(uses_gmem?CntlUsesGmem:0);
+    const uint32_t cntl=CntlStop|CntlLevel1|(save_all_?0:CntlSkipSaveRestore)|(uses_gmem?CntlUsesGmem:0);
     if(io_.write32(io_.cookie,PreemptCntl,cntl)) {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
     event_[6]=native_adreno_diag?readCntl():cntl;
     next_=ring;armed_=true;
@@ -237,6 +237,7 @@ bool NativeAdrenoPreempt::rearm(uint32_t cntl)
 {
     if(!attached_ || !armed_ || next_>=NativeAdrenoPreemptRingCount)return false;
     if(!holdOob())return false;
+    if(save_all_)cntl&=~uint32_t(CntlSkipSaveRestore);
     if(io_.gmu_write32 && io_.gmu_write32(io_.gmu_cookie,GmuPreemptKeepalive,1))return false;
     keepalive_=true;
     if(io_.barrier(io_.cookie))return false;

@@ -75,6 +75,8 @@ class NativeAdrenoRing final {
      * ring->restore_wptr), which restoreWptr() does. secondary_: this ring never programs CP_RB_* (the CP has one ring register
      * set; the second ring's base, read-pointer shadow and control word reach it through its preemption record). */
     bool preempt_=false,secondary_=false,restore_wptr_=false;
+    /* pong: the CP may leave a job of this ring halfway (MSM_SUBMITQUEUE_ALLOW_PREEMPT), not only behind it. */
+    bool interruptible_=false;
     /* Whether this ring's write pointer may be written to the register now: the CP runs this ring and no switch is in flight (msm's
      * a6xx_flush writes CP_RB_WPTR only for cur_ring, and not while a6xx_in_preempt). The first ring starts as the one the CP runs. A
      * ring that is not current appends its words and leaves restore_wptr_ for the switch's arrival. */
@@ -122,6 +124,7 @@ public:
      * never carries the record packet, as before. */
     IOReturn setPreempt(uint64_t record,uint64_t smmu_info,uint64_t bv_rptr_addr);
     bool preemption() const {return preempt_;}
+    void setInterruptible(bool on) {interruptible_=on;}
     /* Initialize while idle, or read the TTBR0 the CP last installed, not the last queued table. */
     IOReturn resetExecutedTable(uint64_t ttbr0);
     IOReturn executedTable(uint64_t *ttbr0);

@@ -1717,6 +1717,15 @@ bool NativeAdrenoVm::describeSurfaceTarget(uint64_t handle,NativeAdrenoWriteTarg
     if(!m || !m->memory || !m->memory->imported() || m->mapped_spans!=m->spans)return false;
     return extractWriteTarget(m->memory,out);
 }
+bool NativeAdrenoVm::writesImports(const NativeAdrenoSubmitManifest &manifest) const
+{
+    if(!manifest.complete)return true;
+    for(uint32_t i=0;i<manifest.count;++i) {
+        const Mapping *const m=(manifest.entries[i].access&2u)?find(manifest.entries[i].vm_handle):nullptr;
+        if((manifest.entries[i].access&2u) && (!m || !m->memory || m->memory->imported()))return true;
+    }
+    return false;
+}
 bool NativeAdrenoVm::collectWriteTargets(const NativeAdrenoSubmitManifest &resolved,
     NativeAdrenoWriteTarget *out,uint8_t max_out,uint8_t *out_count) const
 {

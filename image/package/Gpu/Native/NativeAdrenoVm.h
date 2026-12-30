@@ -287,6 +287,8 @@ public:
      * caller conservatively falls back to global fence synchronization for this job. */
     bool collectWriteTargets(const NativeAdrenoSubmitManifest &resolved,
                              NativeAdrenoWriteTarget *out,uint8_t max_out,uint8_t *out_count) const;
+    /* pong: whether a job writes memory that is not its process's alone, or does not say what it writes. */
+    bool writesImports(const NativeAdrenoSubmitManifest &) const;
     /* M4.8 3D-4: extract physical page identity for a live imported mapping handle. */
     bool describeSurfaceTarget(uint64_t handle,NativeAdrenoWriteTarget *out) const;
     static bool extractSurfaceTarget(const NativeAdrenoMemory *memory,NativeAdrenoWriteTarget *out);

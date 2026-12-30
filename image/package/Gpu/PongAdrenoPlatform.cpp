@@ -310,10 +310,17 @@ static bool cx_live(CxTrace *trace=nullptr)
     return ok && !failure();
 }
 // The caller has a right to GX (PongGpuIfpc.inc), or it may be off by the time this is answered.
+static uint32_t gx_waits;
 static bool gx_live()
 {
-    return cx_live() && gmu.gpu_held &&
-        !(rd(windows[PongGpuGmu],gmOffset(0x1f8d0))&3) && !failure();
+    if(!cx_live() || !gmu.gpu_held)return false;
+    // While the GMU changes the clock, it says for some microseconds that there is none.
+    for(unsigned n=0;rd(windows[PongGpuGmu],gmOffset(0x1f8d0))&3;n++) {
+        if(n==20 || failure())return false;
+        IODelay(1);
+        __atomic_fetch_add(&gx_waits,1u,__ATOMIC_RELAXED);
+    }
+    return !failure();
 }
 
 struct Powered {

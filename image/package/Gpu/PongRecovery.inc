@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Called with the service lock, retirement drained, one ring. GMU OOB held:
+// Called with the service lock, retirement drained; the CP starts with the first ring again. GMU OOB held:
 // pong_gx_stay() takes it back for good, and GX sleeps again only when
 // kern.pong_gpu_ifpc is set again after the restart.
 // The governor owns HFI. Exclude samples/votes during the GX restart.

@@ -74,6 +74,7 @@ class NativeAdrenoPreempt final {
     uint32_t next_=0;     /* the ring a switch in flight goes to */
     bool armed_=false;    /* a switch was triggered and its STOP bit not yet seen cleared */
     bool attached_=false,keepalive_=false,oob_held_=false;
+    bool save_all_=false;
     uint64_t (*now_us_)(void *)=nullptr;
     void *clock_cookie_=nullptr;
     uint64_t trigger_us_=0;
@@ -127,6 +128,10 @@ public:
     bool rearm(uint32_t cntl);
     /* The switch in flight did not finish: the log row takes the CP's IB state (progress) and the registers, and the switch ends as timed out. */
     void noteTimeout(const uint32_t progress[6]);
+    /* pong: without SKIP_SAVE_RESTORE. With it the CP leaves out the registers that stay the same through a render pass's tiles, and
+     * CP_SET_AMBLE has to name buffers that write them again. Our Metal driver has none, so where a job is left halfway the CP
+     * saves all of it. KGSL has both ways (skipsaverestore). Only while the CP is on the first ring and nothing is in flight. */
+    void saveAll(bool on) {save_all_=on;}
     uint32_t readCntl() const;   /* CP_CONTEXT_SWITCH_CNTL as the hardware holds it (all ones when unreadable); STOP set means a switch is not done */
     uint32_t target() const {return next_;}
     /* After a GPU reset: `ring` is the one the CP runs and nothing is in flight. */
