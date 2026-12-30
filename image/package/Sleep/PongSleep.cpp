@@ -4,9 +4,11 @@
 // controller is not touched at all (GPIO 28 to 31 belong to TrustZone, looking at them resets the phone).
 // - The power key, by the interrupt of the PMIC arbiter (spmi@c400000, version 7, EE 0): PDC pin 1, SPI 481. While the phone is awake the
 //   interrupt is only acknowledged; Panel/PowerKey.h looks at the key itself. Asleep we look too, once a second, in case the interrupt is lost.
-// - The clock: macOS's planned wake-ups (alarms, housekeeping, "pmset relative wake SECONDS" for tests). There is no clock chip the kernel could
-//   set, ArmCpu's timer runs through the sleep.
-// - Once a second the hypervisor's watchdog is fed (pong-ramlog.patch arms it, 32 s). It resets a phone that does not come back.
+// - The clock: macOS's planned wake-ups (alarms, housekeeping, "pmset relative wake SECONDS" for tests). ArmCpu's timer runs through an ordinary
+//   sleep. In a deep one (kern.pong_sleep_deep: a PSCI power state) the core and its timer have no power: there the clock in the power chip rings
+//   (PMK8350, Linux: rtc-pm8xxx.c), on the same line as the key.
+// - Once a second the hypervisor's watchdog is fed (pong-ramlog.patch arms it, 32 s). It resets a phone that does not come back. Nobody can feed it
+//   in a deep sleep: that one is either shorter than the watchdog's patience, or the watchdog rests too (kern.pong_sleep_dog=0).
 // Nothing sleeps by itself: macOS decides, "pmset -a disablesleep 1" forbids it, and until root sets kern.pong_sleep=1 there is no wake source.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
@@ -38,6 +40,11 @@ static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 
 extern "C" {
 int armcpu_sleep_register(const armcpu_sleep_board *);
 uint32_t armcpu_sleep_alarm(int set, uint32_t seconds);
+int armcpu_sleep_register_deep(int (*suspend)(void), void (*resume)(void));
+int armcpu_sleep_psci_control(int set, uint32_t state);
+int armcpu_psci_osi_control(int set, int value);
+extern volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2];
+extern volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
@@ -45,9 +52,10 @@ volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system wil
 
 namespace {
 constexpr uint64_t kCore = 0xc400000, kConfig = 0xc42d000, kObserver = 0xc440000, kPending = 0xc4c0000, kChannel = 0xc500000, kPdc = 0xb220000;
-constexpr uint32_t kPon = 0x013, kMostChannels = 0x400, kObserverStep = 0x20, kChannelStep = 0x1000;
+constexpr uint32_t kPon = 0x013, kClock = 0x061, kRing = 0x062, kMostChannels = 0x400, kObserverStep = 0x20, kChannelStep = 0x1000;
 constexpr uint32_t kAccEnable = 0x100, kIrqStatus = 0x104, kIrqClear = 0x108;                                             // of a channel
 constexpr uint8_t kLevel = 0x10, kType = 0x11, kHigh = 0x12, kLow = 0x13, kLatchedClear = 0x14, kEnable = 0x15;           // of the PMIC's block
+constexpr uint8_t kClockControl = 0x46, kClockTime = 0x48, kRingTime = 0x40, kRingControl = 0x46, kRingClear = 0x48, kClockOn = 0x80, kRingBit = 2;
 constexpr uint32_t kPdcPin = 1, kPdcEnable = 0x10, kPdcConfig = 0x110, kPdcVersion = 0x1000, kPdcLevelHigh = 4, kPdcOn = 1u << 3;
 
 struct Window {
@@ -63,7 +71,8 @@ struct Window {
     void w(uint32_t offset, uint32_t value) const {va[offset / 4] = value;}
 };
 Window observers, channels, pending, pdc;
-uint32_t channelCount, key;   // key: the channel of the PON block
+uint32_t channelCount, key, clockTime, ring;   // the channels of the blocks with the key, the time and the alarm
+bool canRing, dogStopped;
 pong_sleep_status status;
 volatile int source;
 uint64_t alarms[PongAlarms];   // UTC, the relative one in seconds from the beginning of the sleep; 0 none
@@ -76,19 +85,26 @@ int finish(const Window &w, uint32_t at) {   // 0 done, 1 late, 2 refused
         if (const uint32_t s = w.r(at + 8); s & 1) return s & 0xe ? 2 : 0;
     return 1;
 }
-int read(uint8_t address, uint8_t *value) {
-    const uint32_t at = kObserverStep * key;
-    observers.w(at, 1u << 27 | uint32_t(address) << 4);
+int readWord(uint32_t channel, uint8_t address, uint32_t bytes, uint32_t *value) {
+    const uint32_t at = kObserverStep * channel;
+    observers.w(at, 1u << 27 | uint32_t(address) << 4 | (bytes - 1));
     const int error = finish(observers, at);
-    if (!error) *value = uint8_t(observers.r(at + 0x18));
+    if (!error) *value = observers.r(at + 0x18) & (bytes < 4 ? (1u << 8 * bytes) - 1 : ~0u);
     return error;
 }
-int write(uint8_t address, uint8_t value) {
-    const uint32_t at = kChannelStep * key;
+int writeWord(uint32_t channel, uint8_t address, uint32_t bytes, uint32_t value) {
+    const uint32_t at = kChannelStep * channel;
     channels.w(at + 0x10, value);
-    channels.w(at, uint32_t(address) << 4);
+    channels.w(at, uint32_t(address) << 4 | (bytes - 1));
     return finish(channels, at);
 }
+int read(uint8_t address, uint8_t *value) {
+    uint32_t word = 0;
+    const int error = readWord(key, address, 1, &word);
+    if (!error) *value = uint8_t(word);
+    return error;
+}
+int write(uint8_t address, uint8_t value) {return writeWord(key, address, 1, value);}
 // Panel/PowerKey.h reads the key's level through the same observer channel, every 12 ms at most: two equal answers in a row are ours.
 int readAlone(uint8_t address, uint8_t *value) {
     for (unsigned tries = 0; tries < 4; ++tries) {
@@ -102,14 +118,25 @@ int readAlone(uint8_t address, uint8_t *value) {
 }
 
 // Acknowledges what waits behind the arbiter's line, so that the line drops. Asleep, a pressed key stays for the interrupt handler after the
-// wake; the answer is then true. Channels of other blocks are only cleared at the arbiter (sheng: reading the registers of a channel that is
+// wake, as does the clock's ring; the answer says which it was, the key first. Channels of other blocks are only cleared at the arbiter (sheng: reading the registers of a channel that is
 // not ours ended in an external abort).
-bool acknowledge(bool asleep, bool &ours) {
-    bool pressed = false;
+pong_wake acknowledge(bool asleep, bool &ours) {
+    pong_wake woke = PongWakeNone;
     for (uint32_t word = 0; word * 32 < channelCount; ++word) {
         for (uint32_t bits = pending.r(4 * word); bits; bits &= bits - 1) {
             const uint32_t id = word * 32 + uint32_t(__builtin_ctz(bits)), at = kChannelStep * id;
             if (id >= channelCount) break;
+            if (canRing && id == ring) {
+                ours = true;
+                if (asleep) {
+                    if (!woke) woke = PongWakeClock;
+                    continue;
+                }
+                channels.w(at + kIrqClear, 0xff);
+                writeWord(ring, kLatchedClear, 1, kRingBit);
+                count(status.rings);
+                continue;
+            }
             if (id != key) {
                 channels.w(at + kIrqClear, 0xff);
                 count(status.foreign);
@@ -120,14 +147,14 @@ bool acknowledge(bool asleep, bool &ours) {
             if (asleep) {
                 uint8_t level = 0;
                 read(kLevel, &level);
-                if (pong_sleep_key_wakes(level, latched)) {pressed = true; continue;}
+                if (pong_sleep_key_wakes(level, latched)) {woke = PongWakeKey; continue;}
             }
             channels.w(at + kIrqClear, latched);
             if (latched) write(kLatchedClear, uint8_t(latched));
         }
     }
     barrier();
-    return pressed;
+    return woke;
 }
 void interrupt(void *) {
     static uint32_t idle;
@@ -140,16 +167,47 @@ void interrupt(void *) {
     status.state = -9;
 }
 
+// The clock counts seconds. Read again until the bytes belong together.
+bool seconds(uint32_t *now) {
+    uint32_t before = 0;
+    for (unsigned tries = 0; tries < 4; ++tries)
+        if (!readWord(clockTime, kClockTime, 4, &before) && !readWord(clockTime, kClockTime, 4, now) && *now - before <= 1) return true;
+    return false;
+}
+// Rings after so many seconds, 0 never. True when the chip says so itself.
+bool setRing(uint32_t after) {
+    uint32_t control = 0, now = 0, set = 0;
+    if (readWord(ring, kRingControl, 1, &control) || writeWord(ring, kRingControl, 1, control & ~uint32_t(kClockOn)) || writeWord(ring, kRingClear, 1, 1) ||
+        writeWord(ring, kLatchedClear, 1, kRingBit)) return false;
+    channels.w(kChannelStep * ring + kIrqClear, 0xff);
+    if (!after) return true;
+    if (!seconds(&now) || writeWord(ring, kRingTime, 4, now + after) || writeWord(ring, kRingControl, 1, control | kClockOn)) return false;
+    if (readWord(ring, kRingTime, 4, &set) || set != now + after || readWord(ring, kRingControl, 1, &control) || !(control & kClockOn)) return false;
+    return seconds(&now) && int32_t(set - now) > 0;   // it compares, so a moment already over never rings
+}
+bool setupRing() {
+    uint32_t control = 0, type = 0, high = 0, low = 0;
+    if (readWord(clockTime, kClockControl, 1, &control) || !(control & kClockOn)) return false;
+    if (readWord(ring, kType, 1, &type) || readWord(ring, kHigh, 1, &high) || readWord(ring, kLow, 1, &low)) return false;
+    if (writeWord(ring, kType, 1, type | kRingBit) || writeWord(ring, kHigh, 1, high | kRingBit) || writeWord(ring, kLow, 1, low & ~uint32_t(kRingBit)) ||
+        writeWord(ring, kLatchedClear, 1, kRingBit) || writeWord(ring, kEnable, 1, kRingBit)) return false;
+    channels.w(kChannelStep * ring + kAccEnable, 1);
+    return true;
+}
+
 int setupKey() {
     Window core, config;
     if (!core.open(kCore, 0x3000) || !config.open(kConfig, 0x4000)) return -2;
     channelCount = core.r(4) & 0x7ff;
     if (core.r(0) >> 28 != 7 || !channelCount || channelCount > kMostChannels) return -3;
-    bool found = false;
+    bool found = false, clock = false, rings = false;
     for (uint32_t i = 0; i < channelCount; ++i) {
         const uint32_t map = core.r(0x2000 + 4 * i);
         // Bit 24: the interrupts of this channel are its owner's.
-        if (map && (map >> 8 & 0xfff) == kPon && (map & 1u << 24) && !(config.r(4 * i) & 7)) {key = i; found = true;}
+        const bool mine = map && (map & 1u << 24) && !(config.r(4 * i) & 7);
+        if (mine && (map >> 8 & 0xfff) == kPon) {key = i; found = true;}
+        if (mine && (map >> 8 & 0xfff) == kRing) {ring = i; rings = true;}
+        if (map && (map >> 8 & 0xfff) == kClock) {clockTime = i; clock = true;}
     }
     if (!found) return -4;
     if (!observers.open(kObserver, 0x8000) || !pending.open(kPending, 0x1000) || !pdc.open(kPdc, 0x2000) ||
@@ -168,6 +226,7 @@ int setupKey() {
     }
     barrier();
     status.channel = key;
+    if (clock && rings) canRing = setupRing();
     return armcpu_spi_attach(PONG_SLEEP_KEY_INTID, false, interrupt, nullptr, nullptr, nullptr) ? -7 : 0;
 }
 
@@ -180,7 +239,7 @@ void prepare() {
         write(kLatchedClear, uint8_t(old));
     }
 }
-void restore() {}
+void restore() {if (canRing) setRing(0);}
 int shouldWake(uint32_t intid) {
     bool ours = false;
     if (intid == PONG_SLEEP_LOOK) {
@@ -191,17 +250,45 @@ int shouldWake(uint32_t intid) {
         source = PongWakeKeySeen;
         return 1;
     }
-    if (intid != PONG_SLEEP_KEY_INTID || !acknowledge(true, ours)) return 0;
-    source = PongWakeKey;
-    return 1;
+    if (intid != PONG_SLEEP_KEY_INTID) return 0;
+    const pong_wake woke = acknowledge(true, ours);
+    if (woke) source = woke;
+    return woke != PongWakeNone;
 }
-void feed() {
-    register uint64_t x0 __asm__("x0") = 0x86000007;   // Gunyah: GH_WDT_PET
-    register uint64_t x1 __asm__("x1") = 0;
-    register uint64_t x2 __asm__("x2") = 0;
+// The hypervisor's watchdog (Linux: gunyah_wdt.c).
+enum : uint64_t {DogControl = 0x86000005, DogStatus = 0x86000006, DogFood = 0x86000007, DogTime = 0x86000008, DogOff = 2, DogOn = 3};
+int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nullptr) {
+    register uint64_t x0 __asm__("x0") = what;
+    register uint64_t x1 __asm__("x1") = a;
+    register uint64_t x2 __asm__("x2") = b;
     register uint64_t x3 __asm__("x3") = 0;
     __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
                      "x15", "x16", "x17", "memory");
+    if (answer) *answer = x1;
+    return int32_t(x0);
+}
+void feed() {dog(DogFood);}
+// Before a deep sleep. Not 0: this one stays an ordinary sleep.
+int suspendTick() {
+    if (!pong_sleep_deep_allowed(status.alarm, status.dogRests, canRing) || (status.alarm && !setRing(status.alarm))) {
+        count(status.refused);
+        return -1;
+    }
+    feed();
+    if (!status.dogRests) return 0;
+    uint64_t runs = 1;
+    dog(DogControl, DogOff);
+    dogStopped = !dog(DogStatus, 0, 0, &runs) && !(runs & 1);
+    if (!dogStopped) count(status.refused);
+    return dogStopped ? 0 : -1;
+}
+void resumeTick() {
+    if (dogStopped) {
+        dogStopped = false;
+        status.dogBack = dog(DogTime, 30000, 32000);   // as at the start, pong-ramlog.patch
+        if (!status.dogBack) status.dogBack = dog(DogControl, DogOn);
+    }
+    feed();
 }
 const uint32_t wakeSources[] = {PONG_SLEEP_KEY_INTID};
 const armcpu_sleep_board board = {prepare, shouldWake, restore, wakeSources, 1, feed, 1};
@@ -257,15 +344,15 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
     const uint32_t reason = armcpu_sleep_stats.last_reason;
     if (will) {
         // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
-        if (source) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
-        else if (reason == PongArmWakeTimer) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
+        if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
+        else if (source == PongWakeClock || reason == PongArmWakeTimer) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
         // macOS plans these anew before each sleep.
         alarms[PongAlarmRelative] = alarms[PongAlarmMaintenance] = alarms[PongAlarmService] = 0;
         return kIOReturnSuccess;
     }
     __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
     count(status.wakes);
-    if (source) root->requestUserActive(root, "power key");
+    if (pong_sleep_by_user(source)) root->requestUserActive(root, "power key");
     IOLog("pong-sleep: woke by %s after %llu ms\n", pong_sleep_woke_by(reason, source), armcpu_sleep_stats.asleep_ticks / 19200);
     return kIOReturnSuccess;   // maxWaitForReply stays 0: nothing to wait for
 }
@@ -274,7 +361,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
 extern "C" int pong_sleep_start(void) {   // PongSleepControl.c, one at a time
     if (status.state > 0) return 0;
     if (status.state < 0) return status.state;
-    if (armcpu_sleep_register(&board)) return -1;   // not started with platform-sleep=1; may be asked again
+    if (armcpu_sleep_register(&board) || armcpu_sleep_register_deep(suspendTick, resumeTick)) return -1;   // not started with platform-sleep=1; may be asked again
     int state = setupKey();
     if (!state && !registerPrioritySleepWakeInterest(sleepWake, nullptr, nullptr)) state = -8;
     if (!state && !takeAlarms(IOService::getPMRootDomain())) state = -10;
@@ -288,4 +375,21 @@ extern "C" void pong_sleep_get(pong_sleep_status *to) {
     to->phase = cpu.phase; to->entries = cpu.entries; to->reason = cpu.last_reason; to->intid = cpu.last_intid;
     to->spurious = cpu.spurious; to->masked = cpu.masked; to->ticks = cpu.ticks; to->unarmed = cpu.unarmed; to->failures = cpu.cpu_off_failures;
     to->ms = cpu.asleep_ticks / 19200;
+    to->canRing = canRing;
+    for (unsigned i = 0; i < 8; ++i) to->deep[i] = armcpu_sleep_deep[i];
+    for (unsigned i = 0; i < 2; ++i) to->gic[i] = armcpu_sleep_deep_gicd[i];
+    for (unsigned i = 0; i < 3; ++i) {to->osi[i] = armcpu_psci_osi[i]; to->psci[i] = armcpu_psci[i + 1];}
+}
+extern "C" int pong_sleep_deep(int set, uint32_t state) {return armcpu_sleep_psci_control(set, state);}
+extern "C" int pong_sleep_osi(int set, int value) {return armcpu_psci_osi_control(set, value);}
+extern "C" int pong_sleep_dog(int set, int runs) {
+    if (set) status.dogRests = !runs;
+    return !status.dogRests;
+}
+// For tests: the clock rings while the phone is awake (kern.pong_sleep_stats counts it), 0 takes it back.
+extern "C" int pong_sleep_ring(uint32_t after) {
+    const boolean_t enabled = ml_set_interrupts_enabled(false);
+    const bool done = status.state > 0 && canRing && setRing(after);
+    ml_set_interrupts_enabled(enabled);
+    return done ? 0 : -1;
 }

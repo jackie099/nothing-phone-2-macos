@@ -445,6 +445,16 @@ extern "C" int slpi_sleep_stats(char *out,unsigned size) {
     }
     return 0;
 }
+// A message to the power controller, once both DSPs run and nobody else has one for it (Sleep/PongSoc.c, one at a time).
+extern "C" int slpi_qmp(const char *text) {
+    if (slpi_current()!=SlpiLive || qmp.state!=QcomQmpOpen) return EBUSY;
+    if (qcom_qmp_send(&qmp,text)!=QcomQmpSending) return EINVAL;
+    for (unsigned i=0;i<500;++i) {
+        IOSleep(2);
+        if (qcom_qmp_step(&qmp)==QcomQmpOpen) return denied ? EIO : 0;
+    }
+    return ETIMEDOUT;
+}
 extern "C" void slpi_cancel(void) {
     __atomic_store_n(&cancelled,true,__ATOMIC_RELEASE);
     pong_ipcc_ring(PongIpccSlpi);

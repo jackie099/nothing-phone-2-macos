@@ -18,7 +18,7 @@ once('    volatile uint32_t *va;\n', '    uint64_t va;\n')
 once('return va[offset / 4];', 'return sim_read(va, offset);')
 once('va[offset / 4] = value;', 'sim_write(va, offset, value);')
 once('__asm__ volatile("dsb sy" ::: "memory");', '')
-at = text.index('void feed() {')
-text = text[:at] + 'void feed() {++fed;}' + text[text.index('\n}\n', at) + 2:]
+at = text.index('int32_t dog(uint64_t what')
+text = text[:at] + text[text.index('\n}\n', at) + 3:]
 assert '__asm__' not in text
 (out / 'PongSleep.inc').write_text(text)

@@ -59,12 +59,21 @@ static Interest interest;
 static IONotifier notifier;
 static IONotifier *registerPrioritySleepWakeInterest(Interest f, void *, void *) {interest = f; return &notifier;}
 
-// ---- the arbiter: channel 7 is the key's, 5 and 9 carry the same address for another owner or without interrupts, 40 is another block's ----
+// ---- the arbiter: channel 7 is the key's, 5 and 9 carry the same address for another owner or without interrupts, 40 is another block's,
+// 12 the clock's and 13 its alarm's ----
 constexpr uint64_t CORE = 0xc400000, CONFIG = 0xc42d000, OBS = 0xc440000, PEND = 0xc4c0000, CHAN = 0xc500000, PDC = 0xb220000;
 struct Arbiter {
     uint32_t version = 0x70000000, channels = 64, pdcVersion = 0x30200;
-    std::map<uint32_t, uint32_t> map{{5, 1u << 24 | 0x013 << 8}, {7, 1u << 24 | 0x013 << 8}, {9, 0x013 << 8}, {40, 1u << 24 | 0x18d << 8}}, owner{{5, 1}, {7, 0}, {9, 0}, {40, 0}};
-    uint8_t pon[256] = {};
+    std::map<uint32_t, uint32_t> map{{5, 1u << 24 | 0x013 << 8}, {7, 1u << 24 | 0x013 << 8}, {9, 0x013 << 8}, {40, 1u << 24 | 0x18d << 8}, {12, 0x061 << 8}, {13, 1u << 24 | 0x062 << 8}}, owner{{5, 1}, {7, 0}, {9, 0}, {40, 0}, {12, 2}, {13, 0}};
+    uint8_t pon[256] = {}, rtc[256] = {}, bell[256] = {};
+    uint8_t *block(uint32_t id) {CHECK(id == 7 || id == 12 || id == 13); return id == 7 ? pon : id == 12 ? rtc : bell;}
+    uint32_t time() const {uint32_t t; memcpy(&t, rtc + 0x48, 4); return t;}
+    void pass(uint32_t s) {   // seconds go by
+        while (s--) {
+            const uint32_t t = time() + 1; uint32_t want; memcpy(rtc + 0x48, &t, 4); memcpy(&want, bell + 0x40, 4);
+            if (t == want && (bell[0x46] & 0x80)) {bell[0x48] |= 1; if ((bell[0x15] & 2) && (bell[0x11] & 2) && (bell[0x12] & 2) && !(bell[0x13] & 2) && access[13]) status[13] |= 2;}
+        }
+    }
     uint32_t status[64] = {}, access[64] = {}, observed = 0, observedStatus = 1, wdata = 0, writeStatus = 1;
     std::map<uint32_t, uint32_t> pdc;
     unsigned writes = 0, foreignTouched = 0, disturb = 0;
@@ -86,37 +95,64 @@ static uint32_t sim_read(uint64_t base, uint32_t at) {
     if (base == CONFIG) return chip.owner.count(at / 4) ? chip.owner[at / 4] : 0;
     if (base == PEND) {uint32_t word = 0; for (unsigned i = 0; i < 32; ++i) if (at / 4 * 32 + i < 64 && chip.status[at / 4 * 32 + i]) word |= 1u << i; return word;}
     if (base == PDC) return at == 0x1000 ? chip.pdcVersion : chip.pdc[at];
-    if (base == OBS) {CHECK(at / 0x20 == 7); return at % 0x20 == 8 ? chip.observedStatus : chip.observed;}
+    if (base == OBS) {CHECK(at / 0x20 == 7 || at / 0x20 == 12 || at / 0x20 == 13); return at % 0x20 == 8 ? chip.observedStatus : chip.observed;}
     CHECK(base == CHAN);
-    if (at / 0x1000 != 7) ++chip.foreignTouched;   // reading a channel that is not ours can end in an abort
+    if (at / 0x1000 != 7 && at / 0x1000 != 13) ++chip.foreignTouched;   // reading a channel that is not ours can end in an abort
     return at % 0x1000 == 0x104 ? chip.status[at / 0x1000] : at % 0x1000 == 8 ? chip.writeStatus : 0;
 }
 static void sim_write(uint64_t base, uint32_t at, uint32_t value) {
     CHECK(base != CORE && base != CONFIG && base != PEND);
     if (base == PDC) {chip.pdc[at] = value; return;}
     if (base == OBS) {
-        CHECK(at == 0x20 * 7 && value >> 27 == 1);
-        chip.observed = chip.pon[value >> 4 & 0xff];
+        CHECK(at % 0x20 == 0 && value >> 27 == 1 && (value & 15) < 4);
+        chip.observed = 0;
+        memcpy(&chip.observed, chip.block(at / 0x20) + (value >> 4 & 0xff), (value & 15) + 1);
+        if ((value & 15) < 3) chip.observed |= 0xa5u << 8 * ((value & 15) + 1);   // what an earlier, longer answer left there
         if (chip.disturb) {--chip.disturb; chip.observed = chip.pon[0x10];}   // the key poll came in between
         return;
     }
     const uint32_t id = at / 0x1000, reg = at % 0x1000;
     if (reg == 0x108) {chip.status[id] &= ~value; return;}
-    CHECK(id == 7);   // nothing else of another block's channel is written
+    CHECK(id == 7 || id == 13);   // nothing else of another block's channel is written, the time neither
     if (reg == 0x10) chip.wdata = value;
     else if (reg == 0x100) chip.access[id] = value;
     else if (reg == 0) {
         CHECK(value >> 27 == 0);
         ++chip.writes;
         chip.writeStatus = chip.refuse ? 1 | 4 : 1;
-        if (!chip.refuse && (value >> 4 & 0xff) != 0x14) chip.pon[value >> 4 & 0xff] = uint8_t(chip.wdata);
+        const uint32_t to = value >> 4 & 0xff, bytes = (value & 15) + 1;
+        CHECK(bytes == 1 || (id == 13 && to == 0x40 && bytes == 4));
+        if (!chip.refuse && id == 13 && to == 0x48) {if (chip.wdata & 1) chip.bell[0x48] &= 0xfe;}
+        else if (!chip.refuse && to != 0x14) memcpy(chip.block(id) + to, &chip.wdata, bytes);
     } else CHECK(!"a register of the channel nobody asked for");
 }
 static uint32_t attached; static void (*handler)(void *); static unsigned fed;
+// The hypervisor's watchdog: "off" is refused when it is off already.
+static struct {bool runs = true, deaf = false; unsigned bites = 32000, calls = 0;} hound;
+static int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nullptr);
+typedef int boolean_t;
+static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
+static int32_t dog(uint64_t what, uint64_t a, uint64_t b, uint64_t *answer) {
+    ++hound.calls;
+    if (what == 0x86000007) {++fed; return 0;}
+    if (what == 0x86000006) {if (answer) *answer = hound.runs ? 3 : 2; return 0;}
+    if (what == 0x86000008) {CHECK(a == 30000 && b == 32000); return 0;}
+    CHECK(what == 0x86000005 && (a == 2 || a == 3));
+    if (hound.deaf) return -3;
+    if (a == 2 && !hound.runs) return -1;
+    hound.runs = a == 3;
+    return 0;
+}
 static const armcpu_sleep_board *given; static bool sleepPossible = true;
 volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern "C" int armcpu_sleep_register(const armcpu_sleep_board *b) {if (!sleepPossible) return 46; given = b; return 0;}
+static int (*before)(void); static void (*after)(void);
+extern "C" int armcpu_sleep_register_deep(int (*s)(void), void (*r)(void)) {if (!sleepPossible) return 46; before = s; after = r; return 0;}
+static uint32_t deepState;
+extern "C" int armcpu_sleep_psci_control(int set, uint32_t state) {if (set) deepState = state; return set ? 0 : int(deepState);}
+extern "C" int armcpu_psci_osi_control(int, int) {return 0;}
+volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2]; volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
 static uint32_t length = 77;
 extern "C" uint32_t armcpu_sleep_alarm(int set, uint32_t s) {CHECK(set); length = s; return s;}
 extern "C" int armcpu_spi_attach(uint32_t id, bool edge, void (*f)(void *), void *, uint32_t *, uint64_t *) {CHECK(!edge); attached = id; handler = f; return 0;}
@@ -148,8 +184,50 @@ static void clocks() {
     CHECK(pong_sleep_length(far, 100) == 0x7fffffff);
 }
 
+// A deep sleep: nothing runs but the clock in the power chip, which must have been set and must end it; or it stays an ordinary sleep.
+static void deep() {
+    CHECK(now().canRing && (chip.bell[0x46] & 0x7f) == 0x05 && !(chip.bell[0x46] & 0x80));   // the other bits stay
+    // Awake, on request.
+    CHECK(!pong_sleep_ring(5)); chip.pass(4); CHECK(!chip.line()); chip.pass(1); CHECK(chip.line());
+    const unsigned rings = now().rings; handler(nullptr); CHECK(!chip.line() && now().rings == rings + 1);
+    CHECK(!pong_sleep_ring(5) && !pong_sleep_ring(0)); chip.pass(10); CHECK(!chip.line());
+
+    auto sleep = [](uint32_t seconds) {OSNumber n(seconds); power.set("WakeRelativeToSleep", &n); change(Will, 9, 0); CHECK(length == seconds);};
+    auto wake = [] {given->restore(); armcpu_sleep_stats.last_reason = 4; change(Will, 0, 9); change(Did, 0, 9);};
+    // The watchdog runs: only short ones, and with an end.
+    CHECK(!now().dogRests && pong_sleep_dog(0, 0) == 1);
+    sleep(0); CHECK(before() && now().refused == 1); wake();
+    sleep(26); CHECK(before() && now().refused == 2); wake();
+    sleep(1); CHECK(before() && now().refused == 3); wake();
+    sleep(20);
+    const unsigned meals = fed, claims = power.claimed, users = power.active;
+    CHECK(!before() && hound.runs && fed == meals + 1);
+    given->prepare(); chip.pass(19); CHECK(!chip.line()); chip.pass(1); CHECK(chip.line());
+    CHECK(given->should_wake(513) == 1 && now().source == PongWakeClock);
+    after(); wake();
+    CHECK(power.claimed == claims + 1 && power.why == "rtc" && power.active == users);   // macOS decides about the screen
+    CHECK(said.back().find("clock chip") != std::string::npos && !(chip.bell[0x46] & 0x80));
+    handler(nullptr); CHECK(!chip.line() && !(chip.bell[0x48] & 1));
+    // The key in the same moment as the clock: the user counts. And the clock is off again.
+    sleep(20); CHECK(!before()); given->prepare(); chip.press(true); chip.pass(20);
+    CHECK(given->should_wake(513) == 1 && now().source == PongWakeKey); after(); wake(); CHECK(power.active == users + 1);
+    handler(nullptr); chip.press(false); handler(nullptr); CHECK(!chip.line()); chip.pass(100); CHECK(!chip.line());
+    // The watchdog rests: as long as wanted, for ever too; it runs again afterwards.
+    CHECK(pong_sleep_dog(1, 0) == 0);
+    sleep(5000); CHECK(!before() && !hound.runs); given->prepare(); chip.pass(5000); CHECK(given->should_wake(513) == 1); after(); CHECK(hound.runs && !now().dogBack); wake(); handler(nullptr);
+    sleep(0); CHECK(!before() && !hound.runs); given->prepare(); chip.press(true); CHECK(given->should_wake(513) == 1); after(); CHECK(hound.runs); wake();
+    handler(nullptr); chip.press(false); handler(nullptr);
+    // It cannot be stopped, or the clock chip does not take the time: an ordinary sleep, and the watchdog as it was.
+    const unsigned refused = now().refused;
+    hound.deaf = true; sleep(5000); CHECK(before() && hound.runs && now().refused == refused + 1); after(); wake(); hound.deaf = false;
+    chip.refuse = true; sleep(20); CHECK(before() && hound.runs && now().refused == refused + 2); wake(); chip.refuse = false;
+    CHECK(!pong_sleep_ring(0) && pong_sleep_dog(1, 1) == 1 && !chip.line());
+}
+
 int main() {
     clocks();
+    const uint32_t started = 0xfffff800;   // the clock may run over while we are looking
+    memcpy(chip.rtc + 0x48, &started, 4); chip.rtc[0x46] = 0x80; chip.bell[0x46] = 0x05; chip.bell[0x13] = 2;
     sleepPossible = false;
     CHECK(pong_sleep_start() == -1 && now().state == 0 && !attached && !chip.writes);   // without the boot argument nothing is touched, and it may be asked again
     sleepPossible = true;
@@ -231,6 +309,8 @@ int main() {
     given->prepare(); armcpu_sleep_stats.last_reason = 3; const unsigned claimed = power.claimed;
     change(Will, 0, 9); change(Did, 0, 9);
     CHECK(power.active == 3 && power.claimed == claimed && said.back().find("storm") != std::string::npos && now().sleeps == now().wakes);
+
+    deep();
 
     // A line that never ends is masked, and only then.
     chip.stuck = true;

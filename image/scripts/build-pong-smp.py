@@ -15,6 +15,7 @@ if hashlib.sha256(src.read_bytes()).hexdigest() != '96300386eca49befa23fb8690e7a
     raise SystemExit('Review ArmCpu overlay against this version first')
 copy = out / 'ArmCpu.cpp'
 copy.write_bytes(src.read_bytes())
+(out / 'ArmCpuSleep.h').write_bytes((src.parent / 'ArmCpuSleep.h').read_bytes())   # patched too, and found before the original
 subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', kit / 'ArmCpu.patch'], cwd=out, check=True)
 
 # component:ArmCpu directly precedes us. Reuse its compiler, ABI, flags and output.

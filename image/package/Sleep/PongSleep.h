@@ -9,7 +9,9 @@
 #define PONG_SLEEP_IDLE_LIMIT 1000u
 #define PONG_SLEEP_LOOK 27u                 // what ArmCpu asks about after each tick: its own timer, no wake source of ours
 
-enum pong_wake {PongWakeNone, PongWakeKey, PongWakeKeySeen};   // Seen: not by its interrupt, but by looking once a second
+#define PONG_SLEEP_DOG_SECONDS 25u          // the hypervisor's watchdog bites after 32
+
+enum pong_wake {PongWakeNone, PongWakeKey, PongWakeKeySeen, PongWakeClock};   // Seen: not by its interrupt, but by looking once a second
 enum pong_alarm {PongAlarmRelative, PongAlarmUser, PongAlarmMaintenance, PongAlarmService, PongAlarms};   // macOS's wake-ups, by setting
 enum {PongArmWakeTimer = 2, PongArmWakeStorm = 3, PongArmWakePowerdown = 4};   // ArmCpuSleep.h, armcpu_wake_reason
 
@@ -21,14 +23,30 @@ struct pong_sleep_status {
     uint32_t looks, blind;   // at the key while asleep, and how many of them the arbiter refused
     uint32_t phase, entries, reason, intid, spurious, masked, ticks, unarmed, failures;   // ArmCpu's
     uint64_t ms;
+    bool canRing, dogRests;   // the power chip's clock; the watchdog in a deep sleep
+    uint32_t rings, refused;   // awake; deep sleeps that became ordinary ones
+    int dogBack;               // the hypervisor's answer when the watchdog was started again
+    uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
+    int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE
 };
+
+static inline int pong_sleep_by_user(int source) {return source == PongWakeKey || source == PongWakeKeySeen;}
+// A deep sleep ends by the key or by the power chip's clock only. With the watchdog running it has to end before that one bites.
+static inline int pong_sleep_deep_allowed(uint32_t alarm, int dog_rests, int can_ring)
+{
+    return (!alarm || (can_ring && alarm > 1)) && (dog_rests || (alarm && alarm <= PONG_SLEEP_DOG_SECONDS));
+}
+static inline int pong_sleep_deep_state(uint32_t state)   // the power states of this chip's device tree: core, cluster, cluster and system cache
+{
+    return state == 0x40000004u || state == 0x41000044u || state == 0x4100c344u;
+}
 
 // A short press may be over before anybody looks: the arbiter keeps it latched.
 static inline int pong_sleep_key_wakes(uint8_t level, uint32_t latched) {return ((level | latched) & PONG_SLEEP_KEY_BIT) != 0;}
 
 static inline const char *pong_sleep_woke_by(uint32_t reason, int source)
 {
-    if (source) return source == PongWakeKey ? "power key" : "power key, seen";
+    if (source) return source == PongWakeKey ? "power key" : source == PongWakeClock ? "clock chip" : "power key, seen";
     if (reason == PongArmWakeTimer) return "clock";
     return reason == PongArmWakeStorm ? "storm" : reason == PongArmWakePowerdown ? "powerdown" : "nothing";
 }
