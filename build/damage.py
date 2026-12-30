@@ -1,4 +1,4 @@
-"""Does desk45d's check-pmos.py notice damage? One instruction of a copy of the linked kernel each time. On buildhost:
+"""Does desk45d's check-pmos.py notice damage? One instruction of a copy of the linked kernel each time. On the build host:
 cd ~/pong-uefi-work/unibase2-home/pong-uefi-work && nice -n 10 python3 -IB desk45d-make/damage.py
 After a chain that failed at stage pmos: the same from inside desk45d.failed there."""
 import subprocess, sys, struct, os, pathlib

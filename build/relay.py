@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile, on this Mac, the kernel sources a Linux UniXNU build could not: those that need Xcode's SDK.
 
-The Linux build (buildhost, Docker image unixnu-xnu-toolchain:5) leaves a request per failed
+The Linux build (Docker image unixnu-xnu-toolchain:5) leaves a request per failed
 compile in <tree>/build/sdk-relay/requests/: the image's clang-24 wrapper and sdk-relay-cc.py record the
 exact command, its directory, and the SDK slot (the -idirafter Kernel.framework headers, Xcode's macOS
 SDK on a Mac build). For each request this script:
@@ -124,8 +124,8 @@ def mirror_inputs(desktop, mirror, request, skip, image):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--host', default='buildhost')
-    parser.add_argument('--host-root', default='/home/you/pong-uefi-work/unibase2-home/pong-uefi-work', help='the desktop directory mounted at /work')
+    parser.add_argument('--host', default=os.environ.get('PONG_LOOP_HOST'), help='ssh name of the Linux build host')
+    parser.add_argument('--host-root', required=True, help='the desktop directory mounted at /work')
     parser.add_argument('--track', default='desk45d')
     parser.add_argument('--container-root', default='/work')
     parser.add_argument('--image', default='unixnu-xnu-toolchain:5', help='toolchain image on the desktop (for /work paths)')

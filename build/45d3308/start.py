@@ -1,7 +1,7 @@
 """Build host: makes the starting point base45d, which is to UniXNU 45d3308 what merge7p is to 185d7ba, without our syscall trace and WindowServer observer
 in the kernel (pong-systrace.patch, pong-metal-observe.patch; the display driver's part of the second is pong-page-attributes.patch).
 Run with HOME=~/pong-uefi-work/unibase2-home, a root of its own, so that nothing of an earlier base is touched (they are only read). The Mac has the files
-beside this script, programs.py one folder up. The first base45d, with those two patches, is in unibase-home (tag works-2026-12-29c).
+beside this script, programs.py and expect.py one folder up. The first base45d, with those two patches, is in unibase-home (tag works-2026-12-29c).
 
   start.py checkout   UniXNU 45d3308 with our changes (unixnu.patch)
   start.py copy       the parts of merge7p under the new name, with start.patch
@@ -12,6 +12,7 @@ beside this script, programs.py one folder up. The first base45d, with those two
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -23,7 +24,7 @@ import tempfile
 os.umask(0o077)
 HERE = Path(__file__).resolve().parent
 BASE = Path.home() / 'pong-uefi-work'
-MAIN = Path('/home/you/pong-uefi-work')
+MAIN = Path(pwd.getpwuid(os.getuid()).pw_dir) / 'pong-uefi-work'  # HOME is a root of its own here
 LOOP = MAIN / 'unibase-home/pong-uefi-work/loop'  # the kit in use: its fastprelink.py knows the segment for read-only data that UniXNU has since 2f32611
 OLD, NEW = 'merge7p', 'base45d'
 COMMIT = '45d3308c932cc32ee3b604900ed4e347a4ba59d1'
@@ -63,6 +64,11 @@ PROGRAMS = '''        if v2.GATE in changed:
                 write(path, v2.rewrite(path.read_text(), pairs))
         if plugin:
 '''
+EXPECT = '''        import expect
+        expect.apply(self, write, say, die)
+        self.display(before, changed)
+        self.pins(before, changed)
+'''
 
 
 def sha(path):
@@ -100,9 +106,10 @@ def root():
         swap(BASE / 'loop/kit/loop.py', ('def pick(name, wanted, board):', 'def pick(name, wanted, board, whole=False):'),
              ('if wanted not in board and str(Path(wanted).parent) not in folders:', 'if not whole and wanted not in board and str(Path(wanted).parent) not in folders:'),
              ("name = pick(item['name'], wanted, before)", "name = pick(item['name'], wanted, before, request.get('whole', False))"))
-        # Our own programs in the trust list follow the gate.
-        shutil.copyfile(HERE / 'programs.py', BASE / 'loop/kit/programs.py')
-        swap(BASE / 'loop/kit/loop.py', ('        if plugin:\n', PROGRAMS))
+        # Our own programs in the trust list follow the gate, and the checks that count ours follow the board.
+        for name in ('programs.py', 'expect.py'):
+            shutil.copyfile(HERE / name, BASE / 'loop/kit' / name)
+        swap(BASE / 'loop/kit/loop.py', ('        if plugin:\n', PROGRAMS), ('        self.display(before, changed)\n        self.pins(before, changed)\n', EXPECT))
     (Path.home() / 'loop.py').write_text(KIT)
 
 
@@ -181,7 +188,7 @@ def texts():
         (TRACK / name).write_text(text.replace('pong_metal_observe', 'pong_metal_mode'))
     text = (SCRIPTS / 'compare.py').read_text()
     products = text[text.index('KERNEL={'):text.index('}', text.index('KERNEL={')) + 1]
-    swap(SCRIPTS / 'compare.py', ("removeprefix('/home/you/pong-uefi-work/')", f"removeprefix('{BASE}/').removeprefix('{MAIN}/')"),
+    swap(SCRIPTS / 'compare.py', (f"removeprefix('{MAIN}/')", f"removeprefix('{BASE}/').removeprefix('{MAIN}/')"),
          ("rows(t/'parent'/f.name,'dpu5')", f"rows(t/'parent'/f.name,'{OLD}')"),
          ("    assert a.keys()<=b.keys()\n", f"    assert [sorted(a.keys()-b.keys()),sorted(b.keys()-a.keys())]==([{GONE},{ADDED}] if k=='board' else [[],[]])\n"),
          # another XNU, and drivers that call the observer no more: GPU and display. The archives of USB, Ethernet, Wi-Fi and HID come out byte for byte

@@ -24,7 +24,7 @@ import tempfile
 import tomllib
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path('/path/to/project')
+ROOT = Path(os.environ.get('PONG_ROOT', HERE.parent))
 TRACK = 'desk45d'
 OUTPUT = f'out-{TRACK}/pong/macos-27.3-26C5035r/pong_macos/tree/build'
 CARRIER = 'patches/xnu-12377/pong-reset.patch'

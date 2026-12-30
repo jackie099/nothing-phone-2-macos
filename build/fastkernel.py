@@ -1,4 +1,4 @@
-"""buildhost: make a track build its image from a finished firmware pack, with the kernel section uncompressed.
+"""Build host: make a track build its image from a finished firmware pack, with the kernel section uncompressed.
 
   make.py calls apply() on the new track before it writes the pins. By hand:  fastkernel.py TRACK_DIR UNIXNU_DIR CHAIN PACK
 

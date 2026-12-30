@@ -2,7 +2,7 @@
 """build.py [--list | --base | --track] [--bundle NativeAdrenoMetalV2.bundle]: the phone's macOS image from the files in port/image.
 
  1  base    image/ is the whole board (a path there is the path on the board, xnu/PATH is a kernel source). What differs from the build host's
-            starting point base45d (build/base.sha256) and the graphics driver go to buildhost and are built in the workspace src45d, without a
+            starting point base45d (build/base.sha256) and the graphics driver go to the build host and are built in the workspace src45d, without a
             patch door. This build must pass every check on its own.
  2  track   build/make.py on the build host makes the track desk45d from that workspace, adds image/package/Ufs (storage), renews all pins and runs the
             track's complete chain. If anything fails, the track that was there before is put back.
@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -23,7 +24,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-ROOT = next((p for p in HERE.parents if (p / 'tools/pong-loop').is_file()), Path('/path/to/project'))  # the folder of port/, also from a worktree elsewhere
+ROOT = next((p for p in HERE.parents if (p / 'tools/pong-loop').is_file()), Path(os.environ.get('PONG_ROOT', HERE.parent)))  # the folder of port/, also from a worktree elsewhere
 IMAGE = HERE / 'image'
 STORAGE = 'package/Ufs/'
 OLD, NEW, SRC = 'base45d', 'desk45d', 'src45d'  # the starting point, the finished track, and the workspace between them; as in build/make.py
@@ -105,11 +106,12 @@ def build_base(loop, items):
     sys.exit('no base after four tries')
 
 
-def relay(home):
+def relay(loop, home):
     """Xcode compiles what the Linux clang cannot; the build then checks every input."""
+    there = subprocess.run([*loop['SSH'], 'printf %s "$HOME"'], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout
     with tempfile.TemporaryDirectory(prefix='port-') as t:
         script = shutil.copy(HERE / 'build/relay.py', Path(t).resolve())  # its mirror of the headers goes beside it, and away with it
-        return subprocess.run(['nice', '-n', '15', '/opt/homebrew/bin/python3', '-I', script, '--host-root', f'/home/you/{home}/pong-uefi-work'],
+        return subprocess.run(['nice', '-n', '15', '/opt/homebrew/bin/python3', '-I', script, '--host', loop['HOST'], '--host-root', f'{there}/{home}/pong-uefi-work'],
                               stdin=subprocess.DEVNULL).returncode == 0  # needs 3.10
 
 
@@ -131,7 +133,7 @@ def build_track(loop, base):
     for _ in range(3):  # one source at a time: the build stops at the first that only Xcode can compile
         if code != 75:
             break
-        code = make('chain' if relay(home) else 'back')
+        code = make('chain' if relay(loop, home) else 'back')
     return make('back') if code == 75 else code
 
 

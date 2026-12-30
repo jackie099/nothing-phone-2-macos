@@ -1,4 +1,4 @@
-"""buildhost: the track desk45d from the loop workspace src45d (a finished build of base45d with everything our images have) and the storage files
+"""Build host: the track desk45d from the loop workspace src45d (a finished build of base45d with everything our images have) and the storage files
 beside this script. Run by build.py, with HOME=~/pong-uefi-work/unibase2-home. The track that was there before stays until the new chain has passed: see
 generations()."""
 import fcntl

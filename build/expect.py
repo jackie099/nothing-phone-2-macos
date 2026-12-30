@@ -1,0 +1,27 @@
+"""Part of the kit on the build host (loop/kit/expect.py), like programs.py: a check that counts what is ours has to count one more when the board
+has one more. Each entry: the board file and the text in it that decide, the check, and its replacements, which must fit exactly once. Nothing is
+taken out of a check: the new count comes with the name of what is new."""
+
+EXPECT = [
+    # awdl0 has a name of its own (AirDrop's link)
+    ('scripts/PongAirPort.h', 'const char *getNamePrefix() const override', 'check-net.py', [
+        ("assert len(overrides)==6 and all(any(name in sym for sym in overrides) for name in ['attachToDataLinkLayer','performCommand','newUserClient']),overrides",
+         "assert len(overrides)==7 and all(any(name in sym for sym in overrides) for name in ['attachToDataLinkLayer','performCommand','newUserClient','getNamePrefix']),overrides"),
+        ('family targets and six owned overrides', 'family targets and seven owned overrides')]),
+]
+
+
+def apply(build, write, say, die):
+    for name, text, check, swaps in EXPECT:
+        if text not in (build.board / name).read_text():
+            continue
+        path = build.scripts / check
+        now = path.read_text()
+        if all(now.count(new) == 1 and not now.count(old) for old, new in swaps):
+            continue  # a quick build starts from a track that counts it already
+        for old, new in swaps:
+            if now.count(old) != 1:
+                die(f'{check}: "{old[:60]}" is there {now.count(old)} times')
+            now = now.replace(old, new)
+        write(path, now)
+        say(f'expect {check}: {text}')
