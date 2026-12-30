@@ -9,7 +9,7 @@ enum {
     AwdlRaw, AwdlNative, AwdlDix, AwdlEther,             /* and in this form */
     AwdlVisits, AwdlVisitErrors, AwdlSent, AwdlSendErrors, AwdlNotAllowed, AwdlLate, AwdlHeld, AwdlYields,
     AwdlDevice, AwdlVisitFrequency,
-    AwdlFirstCountry, AwdlCountry, AwdlHeardCountry, AwdlCountryScan, AwdlCountrySeen, /* letters at the start, now, and from the access points; state << 8 | on */
+    AwdlCountryKnown, AwdlCountrySeen, /* which one is nobody's business; how it was found out: Join.inc */
     AwdlNumbers
 };
 /* 1 when this start of the radio has not seen AWDL yet: events and settings have to be given to nw_wifi_awdl_*() again. */

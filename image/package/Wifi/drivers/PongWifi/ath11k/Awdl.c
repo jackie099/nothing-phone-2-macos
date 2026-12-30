@@ -70,19 +70,6 @@ static struct ieee80211_regdomain *rules(void)
 	return ar->ab->new_regd[ar->pdev_idx] ?: ar->ab->default_regd[ar->pdev_idx];
 }
 extern unsigned nw_wifi_country_seen;
-static u32 letters(const char *c) { return (u32)(u8)c[0] << 8 | (u8)c[1]; }
-static void count_country(const struct ath11k *ar)
-{
-	const struct ieee80211_regdomain *first = ar->ab->default_regd[ar->pdev_idx], *now = ar->ab->new_regd[ar->pdev_idx];
-
-	numbers[AwdlFirstCountry] = first ? letters(first->alpha2) : 0;
-	numbers[AwdlCountry] = now ? letters(now->alpha2) : 0;
-	numbers[AwdlHeardCountry] = letters((const char *)&ar->ab->new_alpha2);
-	numbers[AwdlCountrySeen] = nw_wifi_country_seen;
-	numbers[AwdlCountryScan] = (u32)ar->state_11d << 8 | (ar->vdev_id_11d_scan != ATH11K_11D_INVALID_VDEV_ID) |
-		(u32)test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map) << 1 |
-		(u32)test_bit(WMI_TLV_SERVICE_SUPPORT_11D_FOR_HOST_SCAN, ar->ab->wmi_ab.svc_map) << 2;
-}
 static bool within_rules(u32 mhz, u32 unwanted)
 {
 	const struct ieee80211_regdomain *all = rules();
@@ -277,7 +264,8 @@ void nw_wifi_awdl_numbers(u32 out[AwdlNumbers])
 	memcpy(numbers + AwdlGood, pong_awdl_ways, sizeof(pong_awdl_ways));
 	memcpy(numbers + AwdlRaw, pong_awdl_decaps, sizeof(pong_awdl_decaps));
 	numbers[AwdlDevice] = !!second;
-	if (ar) count_country(ar);
+	numbers[AwdlCountryKnown] = ar && ar->ab->new_alpha2[0];
+	numbers[AwdlCountrySeen] = nw_wifi_country_seen;
 	numbers[AwdlVisitFrequency] = ar && ar->scan.is_roc && ar->scan.state != ATH11K_SCAN_IDLE ? ar->scan.roc_freq : 0;
 	memcpy(out, numbers, sizeof(numbers));
 }

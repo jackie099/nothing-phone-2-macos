@@ -147,7 +147,7 @@ extern "C" int pong_dispcold_restore(void) {
 // The others on the memory: Wi-Fi, the USB port, the two DSPs, the decoder and the cameras. dsps: what they say in turn, the last answer for good.
 static struct {
     bool wants = true, wifi = false, usb = false, wifiStays = false, usbStays = false, film = false, picture = false;
-    std::vector<unsigned> dsps{0}; unsigned asked = 0, downs = 0, ups = 0;
+    std::vector<unsigned> dsps{0}; unsigned asked = 0, downs = 0, ups = 0, torch = 0;
 } others;
 static void IODelay(unsigned us) {CHECK(us == 1000);}
 extern "C" bool pong_sleep_votes_wanted(void) {return others.wants;}
@@ -155,6 +155,7 @@ extern "C" bool pong_wifi_rests(void) {return others.wifi;}
 extern "C" bool pong_usb_rests(void) {return others.usb;}
 extern "C" bool pong_wifi_sleep(bool down) {++(down ? others.downs : others.ups); others.wifi = down && !others.wifiStays; return others.wifi;}
 extern "C" bool pong_usb_sleep(bool down) {++(down ? others.downs : others.ups); others.usb = down && !others.usbStays; return others.usb;}
+extern "C" void pong_torch_off(void) {++others.torch;}
 extern "C" bool pong_iris_busy(void) {return others.film;}
 extern "C" bool pong_camera_busy(void) {return others.picture;}
 extern "C" unsigned slpi_dsps_awake(void) {const unsigned n = others.asked++; return others.dsps[n < others.dsps.size() ? n : others.dsps.size() - 1];}
@@ -295,7 +296,7 @@ static void deep() {
     screen.save = -2; one(2, 0, 0, "stop votes drop unpark ", 0); screen.save = 0;
     // Whoever is still at work on the memory keeps it, and everything it stands on.
     auto with = [&](uint32_t busy) {
-        order.clear(); others.asked = 0; sleep(20); CHECK(!before() && now().busy == busy && may == (busy ? 0u : 7u) && order == "stop votes "); after(); wake();
+        order.clear(); others.asked = others.torch = 0; sleep(20); CHECK(others.torch == 1 && !before() && now().busy == busy && may == (busy ? 0u : 7u) && order == "stop votes "); after(); wake();
         CHECK(!others.wifi && !others.usb);
     };
     unparkSays = 0; with(0); CHECK(others.asked == 1);
