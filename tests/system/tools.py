@@ -85,7 +85,9 @@ def sources():
         differs = hashlib.sha256(f.read_bytes()).hexdigest() != base.get(name)
         expect(name, sent, differs and not name.startswith('package/Ufs/'))
     expect('sent, but not in image/', [n for n, f in found.items() if f not in here.values()], [])
-    expect('the series of patches, which the kit refuses', 'patches/xnu-12377/series' in found, False)
+    # the kit takes other comments in the list of patches, not another list
+    patches = [entry for line in here['patches/xnu-12377/series'].read_text().splitlines() if (entry := line.split('#')[0].strip())]
+    expect('the list of patches', hashlib.sha256('\n'.join(patches).encode()).hexdigest(), 'a7973e2b1f0e48989fd5f47faa5d63a9df21ed441d1b53c8c7defcfa4def41bf')
     # make.py refuses a base whose kernel file is not the one that the whole file here was made from
     expect('whole kernel files, tied to what they were made from', set(tool['listed'](PORT / 'build/xnu.sha256')), {n.removeprefix('xnu/') for n in here if n.startswith('xnu/')})
 
@@ -117,6 +119,26 @@ def fitting():
         compile((PORT / 'build' / name).read_text(), name, 'exec')
 
 
+def one_phone(folder):
+    """mine.py: the values of one phone go into a copy; what does not fit exactly is refused, and digests of a changed file follow."""
+    board = runpy.run_path(str(PORT / 'mine.py'))['board']
+    image, patch = folder / 'image', folder / 'mine/values.patch'
+    image.mkdir()
+    (image / 'gate.h').write_text('// place\nfirst = 0\n// end\n')
+    (image / 'check.py').write_text(f"GATE = '{hashlib.sha256((image / 'gate.h').read_bytes()).hexdigest()}'\n")
+    expect('without values', board(here=folder), image)
+    patch.parent.mkdir()
+    patch.write_text('--- a/image/gate.h\n+++ b/image/gate.h\n@@ -1,3 +1,3 @@\n // place\n-first = 0\n+first = 7\n // end\n')
+    out = board(here=folder)
+    expect('the copy has the value', (out / 'gate.h').read_text(), '// place\nfirst = 7\n// end\n')
+    expect('its digest follows', (out / 'check.py').read_text(), f"GATE = '{hashlib.sha256((out / 'gate.h').read_bytes()).hexdigest()}'\n")
+    expect('the source has not', (image / 'gate.h').read_text(), '// place\nfirst = 0\n// end\n')
+    expect('a folder for each', board('other', folder).name, 'other')
+    (image / 'gate.h').write_text('// moved\nfirst = 0\n// end\n')
+    refused('a line beside the value has changed', board, 'board', folder)
+    expect('and nothing half done', (folder / 'out/board').exists(), False)
+
+
 def last_base(folder):
     """build.py --track takes the last base only if it was built from the files as they are now."""
     tool = runpy.run_path(str(PORT / 'build.py'))
@@ -130,7 +152,7 @@ def last_base(folder):
     class Answer:
         returncode = 1  # no other build is running
     tool.update(HERE=folder, sources=lambda: {'package/x': folder / 'x'}, build_base=lambda loop, items: built.append(items) or 'src45d-1',
-                build_track=lambda loop, base: built.append(base) or 0, runpy=type('', (), dict(run_path=lambda *a, **k: dict(SSH=['no', 'host'], ROOTS=roots))),
+                build_track=lambda loop, base: built.append(base) or 0, runpy=type('', (), dict(run_path=lambda *a, **k: dict(SSH=['no', 'host'], ROOTS=roots, board=lambda name: folder))),
                 subprocess=type('', (), dict(run=staticmethod(lambda *a, **k: Answer), DEVNULL=None)))
 
     def run(*words):
@@ -159,6 +181,8 @@ def last_base(folder):
 
 with tempfile.TemporaryDirectory() as t:
     last_base(Path(t))
+with tempfile.TemporaryDirectory() as t:
+    one_phone(Path(t))
 with tempfile.TemporaryDirectory() as t:
     same_board(Path(t) / 'board')
 request()

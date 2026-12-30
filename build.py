@@ -144,7 +144,7 @@ def main():
     for flag in ('--list', '--base', '--track'):
         p.add_argument(flag, action='store_true')
     a = p.parse_args()
-    IMAGE = runpy.run_path(str(HERE / 'mine.py'))['board']()
+    IMAGE = runpy.run_path(str(HERE / 'mine.py'))['board']('board-build')
     files = sources()
     if a.list:
         for path, f in [*files.items(), *((STORAGE + f.name, f) for f in sorted((IMAGE / STORAGE).iterdir()))]:

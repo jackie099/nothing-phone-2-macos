@@ -18,8 +18,9 @@ def digests(folder):
     return {f.relative_to(folder).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.rglob('*') if f.is_file()}
 
 
-def board(here=HERE):
-    image, patch, out = here / 'image', here / 'mine/values.patch', here / 'out/board'
+def board(name='board', here=HERE):
+    """Each user has a folder of its own: a quick build must not take the files away from a whole one."""
+    image, patch, out = here / 'image', here / 'mine/values.patch', here / 'out' / name
     if not patch.is_file():
         return image
     shutil.rmtree(out, ignore_errors=True)

@@ -131,7 +131,7 @@ def main():
     if not rows:
         sys.exit(f'image/ is the same as {a.since}')
     print(f'{len(rows)} files differ from {a.since}', flush=True)
-    image = board = runpy.run_path(str(HERE / 'mine.py'))['board']()
+    image = board = runpy.run_path(str(HERE / 'mine.py'))['board']('board-check')
     if a.lines:
         image = Path(tempfile.mkdtemp(prefix='pong-lines-'))
         atexit.register(shutil.rmtree, image)
