@@ -1,6 +1,6 @@
 #!/bin/bash
-# run.sh [memvote|cpu|llcc|keystore|ufs|wifi ...]: host tests of memory votes, CPU speed and temperature limit, system cache, key store,
-# storage and Wi-Fi/Bluetooth, on the Mac. They compile the files of image/ as they are against made-up hardware. No phone. Everything
+# run.sh [memvote|cpu|llcc|wake|keystore|ufs|wifi ...]: host tests of memory votes, CPU speed and temperature limit, system cache, system
+# sleep, key store, storage and Wi-Fi/Bluetooth, on the Mac. They compile the files of image/ as they are against made-up hardware. No phone. Everything
 # without a name takes two minutes, a part less than one. V=1: with the whole output.
 # More for storage: ufs/run.sh REQUESTS SEEDS. SDK=1: also compiles the key store with the kernel headers of Xcode's SDK.
 set -uo pipefail
@@ -44,6 +44,12 @@ llcc() {
   check "llcc, words against Linux" host address,undefined llcc/table.c -Wno-unused-parameter -Wno-sign-compare
   check "llcc, driver" host address,undefined llcc/driver.c
 }
+waking() {
+  mkdir "$work/sleep"
+  python3 -I "$here/sleep/sleep.py" "$image/package" "$work/sleep" &&
+    clang++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I "$work/sleep" -I "$image/package/Sleep" \
+      "$here/sleep/sleep.cpp" -o "$work/sleep/t" && "$work/sleep/t"
+}
 sdk() {
   local k; k=$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers
   for f in "$image"/package/KeyStore/*.cpp; do
@@ -51,13 +57,14 @@ sdk() {
       -Wno-unused-parameter -Wno-deprecated-declarations -Wno-inconsistent-missing-override -Wno-macro-redefined -I "$k" "$f" 2>&1
   done | grep -E "KeyStore.*(error|warning)" && return 1 || echo "no complaint"
 }
+wake() { check "system sleep, wake sources" waking; }
 keystore() { check "key store" python3 -I "$here/keystore/test.py"; [[ -z ${SDK:-} ]] || check "key store, kernel headers" sdk; }
 ufs() { check "storage" "$here/ufs/run.sh"; }
 wifi() { "$here/wifi/run.sh" || bad=1; }
 
-for p in "$@"; do case $p in memvote|cpu|llcc|keystore|ufs|wifi) $p;; *) echo "no such part: $p"; exit 2;; esac; done
+for p in "$@"; do case $p in memvote|cpu|llcc|wake|keystore|ufs|wifi) $p;; *) echo "no such part: $p"; exit 2;; esac; done
 if [[ $# == 0 ]]; then  # the two halves that use one process each beside each other
-  "$0" cpu llcc keystore >"$work/half" 2>&1 & "$0" memvote || bad=1
+  "$0" cpu llcc wake keystore >"$work/half" 2>&1 & "$0" memvote || bad=1
   wait $! || bad=1; cat "$work/half"; ufs; wifi
 fi
 exit $bad
