@@ -1,7 +1,7 @@
 """Build host: makes the starting point base45d, which is to UniXNU 45d3308 what merge7p is to 185d7ba, without our syscall trace and WindowServer observer
 in the kernel (pong-systrace.patch, pong-metal-observe.patch; the display driver's part of the second is pong-page-attributes.patch).
 Run with HOME=~/pong-uefi-work/unibase2-home, a root of its own, so that nothing of an earlier base is touched (they are only read). The Mac has the files
-beside this script. The first base45d, with those two patches, is in unibase-home (tag works-2026-12-29c).
+beside this script, programs.py one folder up. The first base45d, with those two patches, is in unibase-home (tag works-2026-12-29c).
 
   start.py checkout   UniXNU 45d3308 with our changes (unixnu.patch)
   start.py copy       the parts of merge7p under the new name, with start.patch
@@ -56,6 +56,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 '''
 
 
+PROGRAMS = '''        if v2.GATE in changed:
+            import programs
+            pairs = programs.replace(self, say, die)
+            for path in [self.board / v2.GATE, *self.scripts.glob('*.py'), *self.scripts.glob('*.sh'), self.chain] if pairs else []:
+                write(path, v2.rewrite(path.read_text(), pairs))
+        if plugin:
+'''
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -91,6 +100,9 @@ def root():
         swap(BASE / 'loop/kit/loop.py', ('def pick(name, wanted, board):', 'def pick(name, wanted, board, whole=False):'),
              ('if wanted not in board and str(Path(wanted).parent) not in folders:', 'if not whole and wanted not in board and str(Path(wanted).parent) not in folders:'),
              ("name = pick(item['name'], wanted, before)", "name = pick(item['name'], wanted, before, request.get('whole', False))"))
+        # Our own programs in the trust list follow the gate.
+        shutil.copyfile(HERE / 'programs.py', BASE / 'loop/kit/programs.py')
+        swap(BASE / 'loop/kit/loop.py', ('        if plugin:\n', PROGRAMS))
     (Path.home() / 'loop.py').write_text(KIT)
 
 

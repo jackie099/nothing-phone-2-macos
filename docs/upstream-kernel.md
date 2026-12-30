@@ -113,6 +113,7 @@ containers end with the root's name, and build.py waits until no other quick bui
 |---|---|
 | `build/45d3308/unixnu.patch` | our changes to UniXNU's own scripts for the Linux build host |
 | `build/45d3308/start.py`, `start.patch` | made the starting point base45d from merge7p, step by step: `start.py checkout copy warm pins chain`. The kit (`loop/kit`) comes from `unibase-home`; one line in it is new: a whole board from build.py may bring folders that the base has not |
+| `build/programs.py` | part of the kit there (`loop/kit/programs.py`), called when the gate was edited: when the gate names another digest for one of our own programs, the trust list and everything that names it follow |
 | `build/base.sha256` | the files of base45d (its `scripts/board-pmos.sha256`). `pong-nmetal.patch` has the digest of ours, so that it is not sent: the kit writes the driver's sizes into its own |
 | `build/xnu.sha256` | the kernel file that each whole file in `image/xnu` was made from. make.py refuses when the base has another one |
 
