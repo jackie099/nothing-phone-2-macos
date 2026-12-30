@@ -15,6 +15,7 @@
 #define PONG_MAIN_TURN 90
 #endif
 
+struct pong_size { uint32_t width, height, stride; };
 enum { PONG_BACK, PONG_FRONT, PONG_MAIN, PONG_CAMERAS };  /* the ultrawide on the back, the one in the display, the main one on the back */
 struct pong_camera {
     const char *name, *word, *node;       /* for apps, for people at a shell, the kernel's device */
@@ -23,7 +24,7 @@ struct pong_camera {
     uint32_t exposure[2], gain[2];        /* the driver's limits: lines, and 32 = 1x */
     uint32_t mains;                       /* lines in 10 ms: lamps on 50 Hz flicker 100 times a second */
     const float (*matrix)[3];             /* sensor to sRGB */
-    struct pong_size { uint32_t width, height, stride; } usual;  /* what the driver makes today: for --bench and the tests only */
+    struct pong_size usual;  /* what the driver makes today: for --bench and the tests only */
 };
 extern const struct pong_camera pong_cameras[PONG_CAMERAS];
 #endif

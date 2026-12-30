@@ -3,7 +3,7 @@
  * apart. Each is sampled where the output pixel lies, between its four nearest values; the two greens are averaged. At full size
  * that is a bilinear demosaic, at half size and below it is one cell or a little more per pixel.
  * Numbers are 16 bits: raw values times 32, then 32767 for the brightest value of the sensor. */
-#include "develop.h"
+#include "picture.h"
 #include <arm_neon.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -18,8 +18,9 @@ struct line { uint16_t row[2]; int16_t part; };
 
 /* What one thread needs. */
 struct room {
-    int tag[2][2];                                   /* which row of cells is in raw[parity][slot] */
-    int16_t raw[2][2][2][CELLS + PAD];               /* unpacked: parity of the line, slot, even or odd pixel */
+    int tag[2][4], plain_tag[2][4];                  /* which row of cells is in raw[parity][slot] and in plain */
+    int16_t raw[2][4][2][CELLS + PAD];               /* unpacked: parity of the line, slot, even or odd pixel */
+    int16_t plain[2][4][2][PAD + CELLS + PAD];       /* the same before broken pixels are replaced */
     int16_t cell[4][CELLS + PAD];                    /* between two rows */
     uint8_t rgb[3][16][RAW_MOST_WIDTH + PAD];              /* finished lines */
     uint8_t turned[3][RAW_MOST_WIDTH + PAD][16];
@@ -28,13 +29,14 @@ struct pong_develop {
     struct pong_size sensor;
     enum pong_pixels pixels;
     uint32_t w, h, strip, bands;                     /* before turning; lines that are finished together */
-    bool sideways;
+    bool sideways, back_x, back_y;
     struct pong_rect crop;
     uint32_t first, last;                            /* cells that are needed of a row, in blocks of eight */
     struct step *steps[2];                           /* for even and odd pixels of the sensor */
     struct line *lines[2];
     struct room *room;
     uint8_t gamma[3][64];                            /* low and high byte of the start, slope */
+    struct pong_fine *fine;                          /* OPDPicture.h, or NULL */
 };
 
 static double srgb(double x) { return x <= 0 ? 0 : x >= 1 ? 1 : x <= .0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - .055; }
@@ -73,7 +75,7 @@ int pong_develop_open(struct pong_develop **out, struct pong_size sensor, enum p
     if ((w | h) & 1 || w < 16 || h < 16 || w > most || h > most || turn % 90 || turn > 270) return EINVAL;
     struct pong_develop *d = calloc(1, sizeof *d);
     if (!d) return ENOMEM;
-    *d = (struct pong_develop){ .sensor = sensor, .pixels = pixels, .w = w, .h = h, .sideways = sideways, .strip = sideways ? 16 : 2 };
+    *d = (struct pong_develop){ .sensor = sensor, .pixels = pixels, .w = w, .h = h, .sideways = sideways, .back_x = back_x, .back_y = back_y, .strip = sideways ? 16 : 2 };
     d->crop = (uint64_t)RW * h > (uint64_t)RH * w ? (struct pong_rect){ .w = RH * w / h, .h = RH } : (struct pong_rect){ .w = RW, .h = RW * h / w };
     if (d->crop.w > 7 * w || d->crop.h > 7 * h) return free(d), EINVAL;
     /* struct step reaches over 16 cells for 8 pixels, that is four times smaller. Smaller still shows only the middle. */
@@ -112,9 +114,25 @@ int pong_develop_open(struct pong_develop **out, struct pong_size sensor, enum p
     return 0;
 }
 
+bool pong_develop_fine(struct pong_develop *d)
+{
+    /* The loops of OPDPicture.h take whole groups of eight pixels, picture.cpp turns sixteen lines at a time. */
+    if (d->fine || d->w * d->h > 1920 * 1080 || d->w > 1920 || d->h > 1920 || d->w % 8 || (d->sideways && d->h % 16)) return d->fine;
+    const struct pong_shape shape = { d->sensor, d->crop, d->w, d->h, d->back_x, d->back_y, d->sideways, d->gamma };
+    struct room *room = calloc(PONG_SLICES, sizeof *room);
+    uint32_t first = d->first, last = d->last;
+    if (!room || !(d->fine = pong_fine_open(&shape, &first, &last))) return free(room), false;
+    free(d->room);
+    d->room = room;
+    if (first < d->first) d->first = first & ~7u;
+    if (last > d->last) d->last = (last + 7) & ~7u;
+    return true;
+}
+
 void pong_develop_close(struct pong_develop *d)
 {
     if (!d) return;
+    pong_fine_close(d->fine);
     for (int k = 0; k < 2; k++) free(d->steps[k]), free(d->lines[k]);
     free(d->room);
     free(d);
@@ -141,11 +159,48 @@ static void unpack(const uint8_t *line, int16_t *even, int16_t *odd, uint32_t fr
     }
 }
 
-static const int16_t *cells_of(const struct pong_develop *d, struct room *r, const uint8_t *data, int parity, uint32_t row, int odd)
+/* One colour of one row, with the rows of the same colour above and below. A pixel that lies further outside its eight neighbours than half of
+ * what they lie apart, plus limit, takes the value of the nearest of them. A line or an edge has neighbours of its own kind and stays.
+ * replaceOdd() in OPDRawHdIsp.h of the OPPO Pad Mini port. */
+static void broken_pixels(const int16_t *up, const int16_t *c, const int16_t *down, uint32_t from, uint32_t to, int16_t limit, int16_t *out)
 {
-    const int slot = row & 1;
+    for (uint32_t i = from; i < to; i += 8) {
+        const int16x8_t near[8] = { vld1q_s16(up + i - 1), vld1q_s16(up + i), vld1q_s16(up + i + 1), vld1q_s16(c + i - 1), vld1q_s16(c + i + 1),
+                                    vld1q_s16(down + i - 1), vld1q_s16(down + i), vld1q_s16(down + i + 1) };
+        int16x8_t low = near[0], high = near[0];
+        for (int k = 1; k < 8; k++) low = vminq_s16(low, near[k]), high = vmaxq_s16(high, near[k]);
+        const int16x8_t v = vld1q_s16(c + i), far = vaddq_s16(vshrq_n_s16(vsubq_s16(high, low), 1), vdupq_n_s16(limit));
+        const int16x8_t dark = vbslq_s16(vcgtq_s16(vsubq_s16(low, v), far), low, v);
+        vst1q_s16(out + i, vbslq_s16(vcgtq_s16(vsubq_s16(v, high), far), high, dark));
+    }
+}
+
+static int16_t (*plain_of(const struct pong_develop *d, struct room *r, const uint8_t *data, int parity, uint32_t row))[PAD + CELLS + PAD]
+{
+    int16_t (*const to)[PAD + CELLS + PAD] = r->plain[parity][row & 3];
+    if (r->plain_tag[parity][row & 3] != (int)row) {
+        unpack(data + (2 * row + (uint32_t)parity) * d->sensor.stride, to[0] + PAD, to[1] + PAD, d->first, d->last);
+        /* Beside the edge of the sensor lies the pixel from the other side. */
+        for (int odd = 0; odd < 2; odd++) to[odd][PAD + d->first - 1] = to[odd][PAD + d->first + 1], to[odd][PAD + d->last] = to[odd][PAD + d->last - 2];
+        r->plain_tag[parity][row & 3] = (int)row;
+    }
+    return to;
+}
+
+/* limit: for broken_pixels(), of the even and the odd pixels; NULL: they stay. */
+static const int16_t *cells_of(const struct pong_develop *d, struct room *r, const uint8_t *data, int parity, uint32_t row, int odd, const int16_t limit[2])
+{
+    const int slot = row & 3;
     if (r->tag[parity][slot] != (int)row) {
-        unpack(data + (2 * row + (uint32_t)parity) * d->sensor.stride, r->raw[parity][slot][0], r->raw[parity][slot][1], d->first, d->last);
+        int16_t (*const to)[CELLS + PAD] = r->raw[parity][slot];
+        if (limit) {
+            const uint32_t end = d->sensor.height / 2 - 1;
+            int16_t (*const up)[PAD + CELLS + PAD] = plain_of(d, r, data, parity, row ? row - 1 : 1), (*const c)[PAD + CELLS + PAD] = plain_of(d, r, data, parity, row),
+                    (*const down)[PAD + CELLS + PAD] = plain_of(d, r, data, parity, row < end ? row + 1 : end - 1);
+            for (int i = 0; i < 2; i++) broken_pixels(up[i] + PAD, c[i] + PAD, down[i] + PAD, d->first, d->last, limit[i], to[i]);
+        } else {
+            unpack(data + (2 * row + (uint32_t)parity) * d->sensor.stride, to[0], to[1], d->first, d->last);
+        }
         r->tag[parity][slot] = (int)row;
     }
     return r->raw[parity][slot][odd];
@@ -161,7 +216,7 @@ static inline int16x8_t sample(const int16_t *cells, const struct step *s)
     return vqrdmlahq_s16(a, vsubq_s16(b, a), vld1q_s16(s->part));
 }
 
-struct colour { int16_t gain[3], matrix[3][3]; int16x8_t shift[3]; bool plain; int red, blue; };  /* red, blue: which of the four */
+struct colour { int16_t gain[3], matrix[3][3], limit[2][2]; int16x8_t shift[3]; bool plain; int red, blue; };  /* red, blue: which of the four */
 
 static struct colour colour_of(const struct pong_raw *raw)
 {
@@ -173,6 +228,10 @@ static struct colour colour_of(const struct pong_raw *raw)
         const int shift = ilogbf(g) + 1;
         c.gain[i] = (int16_t)fminf(lrintf(ldexpf(g, 15 - shift)), 32767), c.shift[i] = vdupq_n_s16((int16_t)shift);
         for (int k = 0; k < 3; k++) c.matrix[i][k] = (int16_t)lrintf(raw->matrix[i][k] * 8192);
+        /* Outside its neighbours by 1.3 % of white a pixel is broken. By the line's parity and the pixel's. */
+        const int16_t limit = (int16_t)lrintf(440 / g);
+        if (i == 1) c.limit[0][0] = c.limit[1][1] = limit;
+        else c.limit[(i ? c.blue : c.red) >> 1][(i ? c.blue : c.red) & 1] = limit;
     }
     return c;
 }
@@ -188,11 +247,13 @@ static inline uint8x16_t curve(const uint8x16x4_t t[3], int16x8_t a, int16x8_t b
     return vqrshrn_high_n_u16(vqrshrn_n_u16(p, 8), q, 8);
 }
 
-static void develop_line(const struct pong_develop *d, struct room *r, const struct pong_raw *raw, const struct colour *c, uint32_t y, uint32_t to)
+/* To the bytes in r->rgb[][to], or to linear lines of 14 bits. */
+static void develop_line(const struct pong_develop *d, struct room *r, const struct pong_raw *raw, const struct colour *c, uint32_t y, uint32_t to, bool repair, int16_t *const linear[3])
 {
     for (int p = 0; p < 4; p++) {
         const struct line *l = &d->lines[p >> 1][y];
-        const int16_t *a = cells_of(d, r, raw->data, p >> 1, l->row[0], p & 1), *b = cells_of(d, r, raw->data, p >> 1, l->row[1], p & 1);
+        const int16_t *const limit = repair ? c->limit[p >> 1] : NULL;
+        const int16_t *a = cells_of(d, r, raw->data, p >> 1, l->row[0], p & 1, limit), *b = cells_of(d, r, raw->data, p >> 1, l->row[1], p & 1, limit);
         for (uint32_t i = d->first; i < d->last; i += 8) {
             const int16x8_t v = vld1q_s16(a + i);
             vst1q_s16(r->cell[p] + i, mla(v, vsubq_s16(vld1q_s16(b + i), v), l->part));
@@ -216,6 +277,10 @@ static void develop_line(const struct pong_develop *d, struct room *r, const str
                 const int16_t *m = c->matrix[i];
                 v[i][half] = vmaxq_s16(vqshlq_n_s16(mla(mla(vqrdmulhq_n_s16(e[0], m[0]), e[1], m[1]), e[2], m[2]), 2), zero);
             }
+        }
+        if (linear) {
+            for (int i = 0; i < 3; i++) vst1q_s16(linear[i] + x, vshrq_n_s16(v[i][0], 1)), vst1q_s16(linear[i] + x + 8, vshrq_n_s16(v[i][1], 1));
+            continue;
         }
         for (int i = 0; i < 3; i++)
             vst1q_u8(r->rgb[i][to] + x, c->plain ? vqshrun_high_n_s16(vqshrun_n_s16(v[i][0], 7), v[i][1], 7) : curve(t, v[i][0], v[i][1]));
@@ -264,7 +329,7 @@ static void pack(const struct pong_picture *to, uint32_t x, uint32_t y, uint32_t
 }
 
 /* 16 lines of 16 bytes to 16 columns. */
-static void turn(const uint8_t *from, size_t stride, uint8_t *to)
+void pong_turn(const uint8_t *from, size_t stride, uint8_t *to)
 {
     uint8x16_t a[16], b[16];
     for (int i = 0; i < 16; i++) a[i] = vld1q_u8(from + (size_t)i * stride);
@@ -275,29 +340,65 @@ static void turn(const uint8_t *from, size_t stride, uint8_t *to)
     for (int i = 0; i < 16; i++) vst1q_u8(to + 16 * i, a[i]);
 }
 
+static void forget(struct room *r) { memset(r->tag, -1, sizeof r->tag), memset(r->plain_tag, -1, sizeof r->plain_tag); }
+
 static void band(const struct pong_develop *d, struct room *r, const struct pong_raw *raw, const struct colour *c, const struct pong_picture *to, uint32_t from, uint32_t end)
 {
-    memset(r->tag, -1, sizeof r->tag);
+    forget(r);
     for (uint32_t at = from; at < end; at += d->strip) {
         const uint32_t y = at + d->strip > d->h ? d->h - d->strip : at;     /* the last strip may repeat some lines */
-        for (uint32_t i = 0; i < d->strip; i++) develop_line(d, r, raw, c, y + i, i);
+        for (uint32_t i = 0; i < d->strip; i++) develop_line(d, r, raw, c, y + i, i, false, NULL);
         if (!d->sideways) {
             pack(to, 0, y, d->w, d->strip, (const uint8_t *[3]){ r->rgb[0][0], r->rgb[1][0], r->rgb[2][0] }, sizeof r->rgb[0][0]);
             continue;
         }
         for (int n = 0; n < 3; n++)
-            for (uint32_t x = 0; x < d->w; x += 16) turn(&r->rgb[n][0][x], sizeof r->rgb[n][0], r->turned[n][x]);
+            for (uint32_t x = 0; x < d->w; x += 16) pong_turn(&r->rgb[n][0][x], sizeof r->rgb[n][0], r->turned[n][x]);
         pack(to, y, 0, 16, d->w, (const uint8_t *[3]){ r->turned[0][0], r->turned[1][0], r->turned[2][0] }, 16);
     }
 }
 
-void pong_develop(struct pong_develop *d, const struct pong_raw *raw, const struct pong_picture *to)
+struct pong_lines { const struct pong_develop *d; const struct pong_raw *raw; const struct colour *c; };
+
+void pong_lines_row(const struct pong_lines *s, uint32_t slice, uint32_t row, bool repair, int16_t *even, int16_t *odd)
+{
+    const struct pong_develop *d = s->d;
+    const struct colour *c = s->c;
+    const int parity = row & 1;
+    const int16x8_t black = vdupq_n_s16((int16_t)(s->raw->black * 32)), low = vdupq_n_s16(-4096), white = vdupq_n_s16(16383);
+    for (int k = 0; k < 2; k++) {
+        const int16_t *from = cells_of(d, &d->room[slice], s->raw->data, parity, row / 2, k, repair ? c->limit[parity] : NULL);
+        const int place = 2 * parity + k, i = place == c->red ? 0 : place == c->blue ? 2 : 1;
+        const int16x8_t shift = vsubq_s16(c->shift[i], vdupq_n_s16(1));
+        int16_t *const to = k ? odd : even;
+        for (uint32_t x = d->first; x < d->last; x += 8)
+            vst1q_s16(to + x, vminq_s16(vmaxq_s16(vqshlq_s16(vqrdmulhq_n_s16(vsubq_s16(vld1q_s16(from + x), black), c->gain[i]), shift), low), white));
+    }
+}
+void pong_lines_line(const struct pong_lines *s, uint32_t slice, uint32_t line, bool repair, int16_t *const rgb[3])
+{
+    develop_line(s->d, &s->d->room[slice], s->raw, s->c, line, 0, repair, rgb);
+}
+const int16_t (*pong_lines_matrix(const struct pong_lines *s))[3] { return s->c->matrix; }
+bool pong_lines_blue_first(const struct pong_lines *s) { return s->raw->blue_first; }
+
+bool pong_develop(struct pong_develop *d, const struct pong_raw *raw, const struct pong_picture *to)
 {
     const struct colour c = colour_of(raw), *colour = &c;
+    if (d->fine && !raw->plain && pong_fine_begin(d->fine, raw->gain)) {
+        const struct pong_lines source = { d, raw, colour }, *lines = &source;
+        dispatch_apply(PONG_SLICES, DISPATCH_APPLY_AUTO, ^(size_t i) {
+            forget(&d->room[i]);
+            pong_fine_slice(d->fine, lines, (uint32_t)i, to);
+        });
+        pong_fine_end(d->fine);
+        return true;
+    }
     const uint32_t strips = (d->h + d->strip - 1) / d->strip;
-    if (d->bands == 1) return band(d, d->room, raw, colour, to, 0, d->h);
+    if (d->bands == 1) return band(d, d->room, raw, colour, to, 0, d->h), false;
     dispatch_apply(d->bands, DISPATCH_APPLY_AUTO, ^(size_t i) {
         const uint32_t from = strips * (uint32_t)i / d->bands * d->strip, end = strips * (uint32_t)(i + 1) / d->bands * d->strip;
         band(d, &d->room[i], raw, colour, to, from, end < d->h ? end : d->h);
     });
+    return false;
 }

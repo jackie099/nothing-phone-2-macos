@@ -87,11 +87,22 @@ numbers() {             # voltages, clocks, pins, addresses and tables: numbers-
   local c; for c in back front main; do "$work/facts" $c | diff "$here/camera/numbers-$c.txt" - || { echo "other numbers for the $c camera"; return 1; }; done
   echo "$(cat "$here"/camera/numbers-*.txt | wc -l | tr -d ' ') lines of numbers as they were"
 }
+pictures() {            # phone/camera: from the sensor's values to the picture, with and without the noise reduction
+  local d=$work/pictures from=$here/../../phone/camera f; mkdir "$d"
+  local flags=(-g -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -I"$from")
+  for f in develop cameras; do clang -std=gnu17 "${flags[@]}" -c "$from/$f.c" -o "$d/$f.o" || return 1; done
+  clang++ -std=c++20 "${flags[@]}" "$from/picture.cpp" "$here/camera/develop.cpp" "$d"/*.o -o "$d/test" && limit 60 "$d/test"
+}
+exposure() {            # phone/camera/auto.c in front of a sensor that answers as late as ours do
+  local from=$here/../../phone/camera
+  clang -std=gnu17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -I"$from" "$here/camera/exposure.c" "$from/auto.c" "$from/cameras.c" -o "$work/exposure" &&
+    limit 60 "$work/exposure"
+}
 camera() {
   must clang "${camera_flags[@]}" -O2 -g -fsanitize=address,undefined -I"$gpu" "$here/camera/test.c" -o "$work/camera-san" &&
     must clang "${camera_flags[@]}" -O2 -g -I"$gpu" "$here/camera/test.c" -o "$work/camera" || return
   local c
-  check "camera, forbidden pins" pins; check "camera, numbers" numbers
+  check "camera, forbidden pins" pins; check "camera, numbers" numbers; check "camera, noise and detail of the pictures" pictures; check "camera, exposure" exposure
   for c in main front back pair; do check "camera, $c, with sanitizers" limit 200 "$work/camera-san" $c quick; done
   check "camera, main with its focus motor, a fault at every place" limit 300 "$work/camera" main motor
   for c in main front back; do check "camera, $c, a fault at every place" limit 300 "$work/camera" $c still; done

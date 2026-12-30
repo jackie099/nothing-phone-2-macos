@@ -2,6 +2,7 @@
 /* A camera of the phone as a source: /dev/pong-camera, -front or -main of the kernel (src/package/Gpu/PongCameraDevice.h). */
 #ifndef PONG_SENSOR_H
 #define PONG_SENSOR_H
+#include <stdbool.h>
 #include "cameras.h"
 #include "frame_source.h"
 
@@ -15,6 +16,7 @@ struct pong_sensor_info {
     uint32_t exposure, gain;   /* of the last picture */
     float red, blue, ev;
     double read_ms, develop_ms;
+    bool fine;                 /* with less noise and more detail, see pong_develop_fine() */
 };
 struct pong_sensor_info pong_sensor_info(const struct pong_frame_source *);
 #endif

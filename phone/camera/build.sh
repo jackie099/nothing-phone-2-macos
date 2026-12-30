@@ -8,8 +8,10 @@ O=${1:-../../out/camera}; rm -rf $O; X=$O/PongCamera.systemextension A="$O/Pong 
 mkdir -p $X/Contents/MacOS $A/Contents/MacOS
 SYS=(-framework Foundation -framework CoreMedia -framework CoreVideo)
 CC=(xcrun clang -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc -I.)
+$CC -arch arm64e -std=gnu++17 -c picture.cpp -o $O/picture.o
 $CC -arch arm64e -DPONG_TURN=${TURN:-90} -DPONG_FRONT_TURN=${FRONT_TURN:-90} -DPONG_MAIN_TURN=${MAIN_TURN:-90} -I../../image/package/Gpu -o $X/Contents/MacOS/PongCamera \
-  main.m sensor.c develop.c auto.c cameras.c pattern.c $SYS -framework CoreMediaIO
+  main.m sensor.c develop.c $O/picture.o auto.c cameras.c pattern.c $SYS -framework CoreMediaIO -lc++
+rm $O/picture.o
 cp Info.plist $X/Contents/
 codesign --force --sign - --pagesize 16384 --entitlements entitlements.plist $X
 $CC -arch arm64 -o $A/Contents/MacOS/pong-camtest client/pong-camtest.m pattern.c $SYS -framework AVFoundation -framework CoreGraphics -framework ImageIO

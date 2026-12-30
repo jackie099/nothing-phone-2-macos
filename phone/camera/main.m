@@ -9,7 +9,9 @@
  *   PongCamera --bench   no service, no sensor: how long this machine needs for a picture of each format; writes nothing.
  *                        The verdict is about the conversions alone
  *   PongCamera --sensor SECONDS [FORMAT [front|main]]   root, no service: runs a sensor and prints numbers about its pictures; keeps none.
- *                        FORMAT is a line of --bench, from 0 */
+ *                        FORMAT is a line of --bench, from 0
+ *
+ * While /private/var/tmp/pong-camera-picture.pause exists, a camera that starts shows the pictures without the noise reduction. */
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CMIOExtension.h>
 #import <CoreVideo/CoreVideo.h>
@@ -304,27 +306,33 @@ static int bench(struct pong_frame_source *source)
     return bad;
 }
 
-/* What a picture of a sensor costs: the conversion alone, on noise. Not 0: a format takes longer than the time between two pictures. */
-static int bench_develop(unsigned camera)
+/* What a picture of a sensor costs: the conversion alone, on noise. fine: with the noise reduction, where the format has it.
+ * Not 0: a format takes longer than the time between two pictures. */
+static int bench_develop(unsigned camera, bool fine)
 {
     int bad = 0;
     const struct pong_camera *const c = &pong_cameras[camera];
     const size_t bytes = c->usual.stride * c->usual.height;
     uint8_t *data = malloc(bytes);
     arc4random_buf(data, bytes);
-    const struct pong_raw raw = { data, .blue_first = camera == PONG_BACK, .red = 1.9f, .blue = 1.6f, .black = c->black, .matrix = c->matrix };
+    const struct pong_raw raw = { data, .blue_first = camera == PONG_BACK, .red = 1.9f, .blue = 1.6f, .black = c->black, .matrix = c->matrix, .gain = fine ? 128 : 32 };
     for (const struct format *f = kFormats[camera]; f < kFormats[camera] + FORMATS; f++) @autoreleasepool {
         const size_t stride = f->pixels == PONG_BGRA ? 4 * f->w : f->w;
         uint8_t *out = malloc(stride * f->h * 3 / 2);
         struct pong_develop *d = NULL;
         double best = 1e9, sum = 1e9;
-        for (int n = 0, e = pong_develop_open(&d, c->usual, f->pixels, f->w, f->h, c->turn); !e && n < 30; n++) {
+        uint64_t cpu = 0;
+        int e = pong_develop_open(&d, c->usual, f->pixels, f->w, f->h, c->turn);
+        if (!e && fine && !pong_develop_fine(d)) { pong_develop_close(d), free(out); continue; }
+        for (int n = 0; !e && n < 30; n++) {
+            if (n == 1) cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);  /* the first one makes its memory */
             const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             pong_develop(d, &raw, &(struct pong_picture){ f->pixels, f->w, f->h, { out, out + stride * f->h }, { stride, stride } });
             const double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1e6;
             best = MIN(best, ms), sum = n ? sum + ms : ms;
         }
-        printf("%-5s %td %4ux%-4u %s  conversion of a sensor picture: %.2f ms, %.2f on average\n", c->word, f - kFormats[camera], f->w, f->h, word_of(f->pixels), best, sum / 30);
+        printf("%-5s %td %4ux%-4u %s  %s: %.2f ms, %.2f on average, %.2f of all cores\n", c->word, f - kFormats[camera], f->w, f->h, word_of(f->pixels),
+               fine ? "with less noise" : "conversion of a sensor picture", best, sum / 30, (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu) / 29e6);
         bad |= sum / 30 > 1000. / FPS;
         pong_develop_close(d);
         free(out);
@@ -360,8 +368,8 @@ static int look_at_sensor(unsigned camera, int seconds, NSUInteger number)
             CVPixelBufferRelease(b);
         }
         if (now - line < NSEC_PER_SEC) continue;
-        printf("%2d pictures, %llu lost so far, conversion %.2f ms, longest wait %.0f ms | %u lines, gain %.2f, %+.2f stops, red %.2f blue %.2f%s%s\n", n, lost,
-               n ? sum / n : 0, most_read, i.exposure, i.gain / 32., i.ev, i.red, i.blue, i.error ? " | TEST PATTERN: " : "", i.error ? strerror(i.error) : "");
+        printf("%2d pictures, %llu lost so far, conversion %.2f ms%s, longest wait %.0f ms | %u lines, gain %.2f, %+.2f stops, red %.2f blue %.2f%s%s\n", n, lost,
+               n ? sum / n : 0, i.fine ? " with less noise" : "", most_read, i.exposure, i.gain / 32., i.ev, i.red, i.blue, i.error ? " | TEST PATTERN: " : "", i.error ? strerror(i.error) : "");
         n = 0, sum = most_read = 0, line = now;
     }
     const int why = pong_sensor_info(source).error;
@@ -407,7 +415,7 @@ int main(int argc, char **argv)
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1], "--bench")) {
             int bad = bench(pong_pattern_source());
-            for (unsigned camera = 0; camera < PONG_CAMERAS; camera++) bad |= bench_develop(camera);
+            for (unsigned camera = 0; camera < PONG_CAMERAS; camera++) bad |= bench_develop(camera, false) | bench_develop(camera, true);
             printf("bench %s\n", bad ? "FAILED" : "OK");
             return bad;
         }

@@ -14,6 +14,8 @@
 #endif
 
 enum { SENSOR_NS = 33333333 };  /* it always makes 30 a second */
+/* While this file is there every start of a camera shows the plain pictures, without the noise reduction. */
+#define PAUSE "/private/var/tmp/pong-camera-picture.pause"
 
 struct sensor {
     const struct pong_camera *camera;
@@ -93,7 +95,9 @@ static int develop_for(struct sensor *s, const struct cam_frame_header *h)
     if (s->develop && s->size.width == h->width && s->size.height == h->height && s->size.stride == h->stride) return 0;
     pong_develop_close(s->develop), s->develop = NULL;
     s->size = (struct pong_size){ h->width, h->height, h->stride };
-    return pong_develop_open(&s->develop, s->size, s->pixels, s->w, s->h, s->camera->turn);
+    const int error = pong_develop_open(&s->develop, s->size, s->pixels, s->w, s->h, s->camera->turn);
+    if (!error && access(PAUSE, F_OK)) pong_develop_fine(s->develop);
+    return error;
 }
 
 static double ms_since(uint64_t ns) { return (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - ns) / 1e6; }
@@ -119,7 +123,7 @@ static int sensor_next(struct pong_frame_source *source, struct pong_picture *to
     s->info.exposure = h->exposure, s->info.gain = h->gain;
     const bool plain = h->pattern != 0;
     if (!plain) {
-        if (pong_auto_frame(&s->see, s->frame->data, h->stride, h->bayer, pong_develop_crop(s->develop), h->exposure, h->gain)) set(s);
+        if (pong_auto_frame(&s->see, s->frame->data, h->stride, h->bayer, pong_develop_crop(s->develop), (uint32_t)h->sequence, h->exposure, h->gain)) set(s);
         s->info.red = s->see.red, s->info.blue = s->see.blue, s->info.ev = s->see.ev;
         if (!s->see.ready) return ETIMEDOUT;    /* nobody has to see how the exposure is found */
     }
@@ -130,7 +134,7 @@ static int sensor_next(struct pong_frame_source *source, struct pong_picture *to
         s->due = (s->due + period > h->ns ? s->due : h->ns) + period;
     }
     const uint64_t begin = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    pong_develop(s->develop, &(struct pong_raw){ s->frame->data, h->bayer, plain, s->see.red ? s->see.red : 1, s->see.blue ? s->see.blue : 1, s->camera->black, s->camera->matrix }, to);
+    s->info.fine = pong_develop(s->develop, &(struct pong_raw){ s->frame->data, h->bayer, plain, s->see.red ? s->see.red : 1, s->see.blue ? s->see.blue : 1, s->camera->black, s->camera->matrix, h->gain }, to);
     s->info.develop_ms = ms_since(begin);
     if (s->some) {
         const uint64_t steps = (h->ns - s->last_ns + period / 2) / period;
