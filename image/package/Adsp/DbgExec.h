@@ -92,7 +92,12 @@ static int run(const Plan &p,const Step &s,unsigned *v,unsigned &n){
         v[0]=level;v[1]=row.hz;v[2]=row.bus;n=3;
         return 0;
     }
-    default:return memoryOp(s,v,n);
+    default:
+        if(s.dev==MDSS || s.dev==DSI) {
+            const PongDispGate::Use display(pong_display_gate); // the display's power may be off
+            return display.ok?memoryOp(s,v,n):ENXIO;
+        }
+        return memoryOp(s,v,n);
     }
     if(!rc)n=1;
     return rc;

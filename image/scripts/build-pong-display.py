@@ -39,7 +39,7 @@ PROBES = ['PongLegacyDisplayProbe.cpp']
 # unit (appended to the build copy) so each definition is checked against the driver's extern "C" declaration.
 ABSENT = 'PongDisplayAbsent.cpp'
 VSYNC = ['PongVsync.patch', 'PongVsync.h', 'PongVsync.inc', 'PongScale.patch', 'PongMode.h', 'PongScanout.h', 'PongSnap.patch', 'PongSnap.h',
-         'PongDpu.h', 'PongDpuPlan.h', 'PongColour.h', 'PongLtpo.h', 'PongSmmu.h']
+         'PongDpu.h', 'PongDpuPlan.h', 'PongDispGate.h', 'PongColour.h', 'PongLtpo.h', 'PongSmmu.h']
 # Two additional nonvirtual Legacy methods from the same digest-pinned KC.
 VSYNC_BINDINGS = {'_pong_vsync_note_vbl': 0xfffffe000ac2e59c,
                   '_pong_vsync_mark_state': 0xfffffe000ac26990}

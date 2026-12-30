@@ -130,6 +130,17 @@ static uint32_t attached; static void (*handler)(void *); static unsigned fed;
 // The hypervisor's watchdog: "off" is refused when it is off already.
 static struct {bool runs = true, deaf = false; unsigned bites = 32000, calls = 0;} hound;
 static int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nullptr);
+// The panel and PongDispCold.cpp, which has its own test (tests/display/cold).
+static struct {unsigned ms = 0, darkAfter = 0, saves = 0, restores = 0, failures = 0; int save = 0; bool off = false;} screen;
+static void IOSleep(unsigned ms) {screen.ms += ms;}
+extern "C" int pong_panel_get(int i) {CHECK(i == 4); return screen.ms >= screen.darkAfter ? 3 : 4;}
+extern "C" int pong_dispcold_save(void) {++screen.saves; screen.off = !screen.save; return screen.save;}
+extern "C" int pong_dispcold_restore(void) {
+    ++screen.restores;
+    if (!screen.off) return 0;
+    if (screen.failures) {--screen.failures; return -1;}
+    screen.off = false; return 1;
+}
 typedef int boolean_t;
 static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
@@ -224,6 +235,24 @@ static void deep() {
     CHECK(!pong_sleep_ring(0) && pong_sleep_dog(1, 1) == 1 && !chip.line());
 }
 
+// The display side goes off with the system, after the panel, and is there again before anybody hears of the wake.
+static void display() {
+    CHECK(!screen.saves && !pong_sleep_display(0, 0));   // not without the switch
+    const unsigned claims = power.claimed;
+    auto down = [](unsigned after) {screen.ms = 0; screen.darkAfter = after; change(Will, 9, 0);};
+    auto up = [] {change(Will, 0, 9); const bool off = screen.off; change(Did, 0, 9); return !off;};
+    CHECK(pong_sleep_display(1, 1) == 1);
+    down(0); CHECK(screen.saves == 1 && screen.off && !screen.ms && said.back() == "pong-sleep: display off 0\n"); CHECK(up());
+    down(130); CHECK(screen.saves == 2 && screen.off && screen.ms == 140); CHECK(up());
+    down(~0u); CHECK(screen.ms == 2000);   // the panel does not get there: pong_dispcold_save() looks itself, nobody waits longer
+    CHECK(up());
+    screen.save = -2; down(0); CHECK(!screen.off && said.back() == "pong-sleep: display off -2\n"); CHECK(up()); screen.save = 0;
+    screen.failures = 1; down(0); CHECK(up());
+    screen.failures = 2; down(0); CHECK(!up() && screen.off); down(0); CHECK(up());   // the panel's worker asks again; here the next wake does
+    CHECK(!pong_sleep_display(1, 0)); const unsigned n = screen.saves; down(0); CHECK(screen.saves == n); CHECK(up());
+    CHECK(power.claimed == claims);
+}
+
 int main() {
     clocks();
     const uint32_t started = 0xfffff800;   // the clock may run over while we are looking
@@ -310,6 +339,7 @@ int main() {
     change(Will, 0, 9); change(Did, 0, 9);
     CHECK(power.active == 3 && power.claimed == claimed && said.back().find("storm") != std::string::npos && now().sleeps == now().wakes);
 
+    display();
     deep();
 
     // A line that never ends is masked, and only then.

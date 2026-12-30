@@ -7,6 +7,7 @@ extern "C" bool pong_panel_dark(void);
 extern "C" int pong_panel_begin_dcs(void);
 extern "C" void pong_panel_end_dcs(bool, bool);
 extern "C" bool pong_dpu_hold(bool);
+extern "C" int pong_dispcold_restore(void);
 extern "C" bool pong_light_start(unsigned);
 extern "C" void pong_light_publish(unsigned);
 extern "C" bool pong_button_start(void);
@@ -105,6 +106,15 @@ static bool apply(bool wake=false) {
     ++sent;
     return true;
 }
+// A system sleep may have taken the display's power (Sleep/PongDispCold.cpp). Usually it is back before macOS lights the screen. State is
+// 4 by now, so it cannot be taken again.
+static bool powered() {
+    for (unsigned i=0;pong_dispcold_restore()<0;++i) {
+        if (i==2) return false;
+        IOSleep(100);
+    }
+    return true;
+}
 static bool cycle() {
     Input input;
     bool surveyed=false, asleep=false, held=false, late=false;
@@ -166,6 +176,7 @@ static bool cycle() {
         } else if (asleep && !dark) {
             put(State,4);
             blockCopies(false);
+            if (!powered()) return false;
             // Sleep/wake has exclusive ownership. Always resend the
             // last DBV after sleep-out, even for a request to disable.
             bool lit=dsi.wake();

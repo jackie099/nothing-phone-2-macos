@@ -21,6 +21,7 @@
 #include "PongMicLink.h"
 #include "PongIpcc.h"
 #include "PongUsbRole.h"
+#include "../PongDispGate.h"
 extern "C" bool pong_pcm_take(void);
 extern "C" void pong_pcm_drop(void);
 #include "DbgPlan.h"

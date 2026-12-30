@@ -28,6 +28,28 @@ bool Gate::clean() const {
     return activeAddress==Gop && !device.bankDirty && !device.pipeDirty && !device.shown && !linkUnsafe &&
         r[P]==Full && r[P+0x14]==Gop && r[P+0x24]==4320 && r[AutoPort]==0x80000001 && r[TePort]==0x180042 && !xfer;
 }
+// Its own test is in cold/. Here only who comes to the registers meanwhile, and who asks for them back.
+static IOLock coldLock;
+bool Gate::powerOff() {
+    IOLockLock(&coldLock);
+    cold=panelState()==3 && pong_dpu_power(false);
+    if(cold)simSleep(3);
+    const bool off=cold;
+    IOLockUnlock(&coldLock);
+    return off;
+}
+extern "C" int pong_dispcold_restore(void) {
+    IOLockLock(&coldLock);
+    int rc=0;
+    if(gate.cold) {
+        simSleep(3);
+        rc=gate.failUps?(gate.failUps--,-1):1;
+        if(rc>0){gate.cold=false;gate.ups++;pong_dpu_power(true);}
+    }
+    IOLockUnlock(&coldLock);
+    return rc;
+}
+unsigned Gate::badAccesses() const {return stats.mmio.get();}
 void Gate::print(const char *what) const {
     char b[512];pong_dpu_climb(b,sizeof b);printf("     %s: %s\n",what,b);
 }

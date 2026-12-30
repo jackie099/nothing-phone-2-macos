@@ -167,6 +167,7 @@ bool pong_panel_dark(void) {__atomic_fetch_add(&darkAsked,1u,__ATOMIC_RELAXED);r
 int pong_panel_begin_dcs(void) {return 0;}
 void pong_panel_end_dcs(bool,bool) {}
 bool pong_dpu_hold(bool) {return true;}
+int pong_dispcold_restore(void) {return 0;}
 bool pong_light_start(unsigned) {return true;}
 void pong_light_publish(unsigned) {}
 bool pong_button_start(void) {return true;}

@@ -20,6 +20,7 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include "PongSleep.h"
+#include "PongDispCold.h"
 
 // ArmCpuSleep.h
 struct armcpu_sleep_board {
@@ -47,6 +48,7 @@ extern volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2];
 extern volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+int pong_panel_get(int);   // Panel/Panel.h
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
 }
 
@@ -74,7 +76,7 @@ Window observers, channels, pending, pdc;
 uint32_t channelCount, key, clockTime, ring;   // the channels of the blocks with the key, the time and the alarm
 bool canRing, dogStopped;
 pong_sleep_status status;
-volatile int source;
+volatile int source, displayToo;
 uint64_t alarms[PongAlarms];   // UTC, the relative one in seconds from the beginning of the sleep; 0 none
 
 void barrier() {__asm__ volatile("dsb sy" ::: "memory");}
@@ -324,6 +326,20 @@ bool takeAlarms(IOPMrootDomain *root) {
     return true;
 }
 
+// kern.pong_sleep_display: the display's power may go once the panel sleeps (State 3), which macOS asked for just before. If it does not get
+// there, or something refuses, the display side stays on through this sleep.
+void displayDown() {
+    if (!displayToo) return;
+    for (unsigned ms = 0; ms < 2000 && pong_panel_get(4) != 3; ms += 20) IOSleep(20);
+    IOLog("pong-sleep: display off %d\n", pong_dispcold_save());
+}
+// Before anybody draws. The panel's worker asks once more before it lights the panel.
+void displayUp() {
+    int rc = pong_dispcold_restore();
+    if (rc < 0) rc = pong_dispcold_restore();
+    if (rc) IOLog("pong-sleep: display on again %d\n", rc);
+}
+
 // Root domain's messages to drivers. Every change of what the system can do comes as a capability change; a dark wake (only for housekeeping,
 // macOS sleeps again soon) sends nothing else. macOS decides on a full wake itself, but it has to hear that there is a user.
 IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argument, vm_size_t) {
@@ -337,12 +353,14 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *argumen
         setAlarm();
         count(status.sleeps);
         IOLog("pong-sleep: going to sleep, for %u s at most\n", status.alarm);
+        displayDown();
     }
     // Registering brings a first message about what the system can do already: that is no wake.
     if (!to || from || !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
     IOPMrootDomain *root = IOService::getPMRootDomain();
     const uint32_t reason = armcpu_sleep_stats.last_reason;
     if (will) {
+        displayUp();
         // "rtc" makes macOS look up which wake-up it was, and whether that one lights the screen.
         if (pong_sleep_by_user(source)) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "power key");
         else if (source == PongWakeClock || reason == PongArmWakeTimer) root->claimSystemWakeEvent(root, kIOPMWakeEventSource, "rtc");
@@ -382,6 +400,10 @@ extern "C" void pong_sleep_get(pong_sleep_status *to) {
 }
 extern "C" int pong_sleep_deep(int set, uint32_t state) {return armcpu_sleep_psci_control(set, state);}
 extern "C" int pong_sleep_osi(int set, int value) {return armcpu_psci_osi_control(set, value);}
+extern "C" int pong_sleep_display(int set, int on) {
+    if (set) displayToo = on;
+    return displayToo;
+}
 extern "C" int pong_sleep_dog(int set, int runs) {
     if (set) status.dogRests = !runs;
     return !status.dogRests;

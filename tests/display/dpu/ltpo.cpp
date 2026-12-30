@@ -182,6 +182,19 @@ int main(){
         printf("PASS floor %u: steps at 0.5, 1.5 and 4 s, brightness, sleep and off return to 120 Hz. %d chars:%s\n",floor,len,s);
     }
 
+    // A system sleep has taken the display's power (Sleep/PongDispCold.cpp) and somebody switches LTPO off: that waits for the power.
+    {
+        fresh(Now,true);need(!pong_ltpo_request(60));idle(2000);need(panel.div==2);
+        need(!pong_dpu_power(false));                                   // the panel is lit
+        panelWanted=false;panelDark=true;run(3000,[]{return granted.load();});run(100);need(panel.div==1);
+        const size_t at=dcs.size();
+        need(pong_dpu_power(false) && pong_panel_begin_dcs()==EBUSY && !pong_ltpo_request(0));run(20000);
+        need(dcs.size()==at && L::resend && !stats.mmio.get());
+        unsigned v;need(!device.mdss.read(0x1014,v) && !device.dsi.put(4,0) && stats.mmio.get()==2);stats.mmio.set(0);
+        need(pong_dpu_power(true));panelWanted=true;panelDark=false;run(3000);need(!L::resend);climb("after a system sleep");healthy();
+        puts("PASS no power: no command and no register access, also not for a switch turned in the dark");
+    }
+
     // Commands that fail, at each position. The link stays usable after an error bit; a transfer in doubt ends all panel commands.
     for(unsigned how:{1u,2u,3u,4u})for(unsigned nth=1;nth<=4;nth++) {
         fresh(Now,true);failHow=how;failAt=nth;need(!pong_ltpo_request(201));idle(400);
