@@ -45,8 +45,9 @@ int armcpu_sleep_psci_control(int set, uint32_t state);
 int armcpu_psci_osi_control(int set, int value);
 extern volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2];
 extern volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
-int pong_sleep_votes_write(void);
+int pong_sleep_votes_write(unsigned may);
 void pong_sleep_votes_drop(void);
+int pong_ufs_park_ready(void), pong_ufs_park(int stop), pong_ufs_unpark(void);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 volatile uint32_t sheng_system_sleeping;   // for ArmCpu: 1 from "the system will sleep" until its programs run again
@@ -271,12 +272,23 @@ int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nu
 }
 void feed() {dog(DogFood);}
 // Before a deep sleep. Not 0: this one stays an ordinary sleep.
+// First of all the requests of the sleep, then the disk: without it nothing else would come back.
+void back() {
+    pong_sleep_votes_drop();
+    if (status.parked == -8) return;
+    status.unparked = pong_ufs_unpark();
+    if (status.unparked < 0) panic("the flash did not come back from a deep sleep: %d (parked %d)", status.unparked, status.parked);
+}
 int suspendTick() {
     if (!pong_sleep_deep_allowed(status.alarm, status.dogRests, canRing) || (status.alarm && !setRing(status.alarm))) {
         count(status.refused);
         return -1;
     }
-    if (armcpu_sleep_psci_control(0, 0) == 0x4100c344) status.votes = pong_sleep_votes_write();   // nobody else applies them
+    status.parked = -8;   // not asked
+    if (armcpu_sleep_psci_control(0, 0) == 0x4100c344) {   // the only state in which anybody applies votes
+        if (status.flash) status.parked = pong_ufs_park(status.flash > 1);
+        status.votes = pong_sleep_votes_write(PongMayBuses | (status.flash > 1 && !status.parked ? PongMayRails : 0));
+    }
     feed();
     if (!status.dogRests) return 0;
     uint64_t runs = 1;
@@ -284,11 +296,11 @@ int suspendTick() {
     dogStopped = !dog(DogStatus, 0, 0, &runs) && !(runs & 1);
     if (dogStopped) return 0;
     count(status.refused);
-    pong_sleep_votes_drop();
+    back();
     return -1;
 }
 void resumeTick() {
-    pong_sleep_votes_drop();
+    back();
     if (dogStopped) {
         dogStopped = false;
         status.dogBack = dog(DogTime, 30000, 32000);   // as at the start, pong-ramlog.patch
@@ -388,6 +400,11 @@ extern "C" void pong_sleep_get(pong_sleep_status *to) {
 }
 extern "C" int pong_sleep_deep(int set, uint32_t state) {return armcpu_sleep_psci_control(set, state);}
 extern "C" int pong_sleep_osi(int set, int value) {return armcpu_psci_osi_control(set, value);}
+extern "C" int pong_sleep_flash(int set, int how) {
+    if (set && how && pong_ufs_park_ready()) return -1;
+    if (set) status.flash = how;
+    return status.flash;
+}
 extern "C" int pong_sleep_dog(int set, int runs) {
     if (set) status.dogRests = !runs;
     return !status.dogRests;

@@ -55,7 +55,7 @@ static unsigned number(const char *name) {for(unsigned i=0;i<PongVoteNames;i++)i
 static void off(void) {for(unsigned s=3;s<7;s++)assert(!block_words[(0xd00+0x2a0*s+0x1c)/4]);}
 
 int main(void) {
-    assert(!pong_sleep_votes_write() && !stores);       // nothing asked for, nothing touched
+    assert(!pong_sleep_votes_write(7) && !stores);       // nothing asked for, nothing touched
     // Unknown hardware: never
     rows();version=0x30000;assert(give(1)==ENXIO);version=0x20700;
     db[1]=0;assert(give(1)==ENXIO);rows();
@@ -66,7 +66,7 @@ int main(void) {
     votes[number("cx.lvl")]=5;votes[number("mx.lvl")]=7;votes[number("mmcx.lvl")]=3;votes[number("ebi.lvl")]=4;
     // Buses only. All other uses of the block stay: a request that is through may stand in its slot.
     block_words[(0xd00+0x1c)/4]=1;block_words[(0xd00+0x18)/4]=1;
-    assert(pong_sleep_votes_write()==3 && was_alone);
+    assert(pong_sleep_votes_write(7)==3 && was_alone);
     const uint32_t mask=7;
     for(unsigned n=0;n<3;n++) {
         const uint32_t held[3]={0x21bde6d0,0x20000001,0x20000008};
@@ -86,7 +86,7 @@ int main(void) {
 
     // Everything: the buses go before the rails; a rail wakes with its own level, without the bits of a bus
     assert(!give(7));for(unsigned i=0;i<PongVoteNames;i++)if(strstr(pong_vote_names[i].name,".lvl")==NULL)votes[i]=0x20000001+i;else votes[i]=1+i%9;
-    stores=0;assert(pong_sleep_votes_write()==23);
+    stores=0;assert(pong_sleep_votes_write(7)==23);
     bool rail=false;
     for(unsigned i=0;i<23;i++) {
         const unsigned s=i/16,n=i%16; const uint32_t a=word(3+s,n,0x34);
@@ -95,19 +95,24 @@ int main(void) {
     assert(rail && block_words[(0xd00+0x2a0*3+0x1c)/4]==0xffff && block_words[(0xd00+0x2a0*4+0x1c)/4]==0x7f && block_words[(0xd00+0x2a0*6+0x10)/4]==0x7f);
     const unsigned all=stores;pong_sleep_votes_drop();off();
 
+    // The rails and the display only with leave
+    stores=0;assert(!pong_sleep_votes_write(0) && !stores);
+    assert(pong_sleep_votes_write(1)==17);for(unsigned i=0;i<17;i++)assert(word(3+i/16,i%16,0x34)>>16==5);
+    assert(pong_sleep_votes_write(3)==21 && pong_sleep_votes_write(5)==19);pong_sleep_votes_drop();off();
+
     // Refusals leave no set behind
     for(unsigned k=1;k<=all;k++) {
-        stores=0;refuse=k;const int rc=pong_sleep_votes_write();refuse=0;
+        stores=0;refuse=k;const int rc=pong_sleep_votes_write(7);refuse=0;
         assert(rc==-5 && !table.count);
         if((log[k-1].at-0xd00)%0x2a0!=0x1c)off();
     }
-    stores=0;wrong=0xd00+0x2a0*5+0x38;assert(pong_sleep_votes_write()==-5);off();wrong=0;
-    block_words[(0xd00+0x18)/4]=0;stores=0;assert(pong_sleep_votes_write()==-16);off();block_words[(0xd00+0x18)/4]=1;
-    unreadable=1;assert(pong_sleep_votes_write()==-2);unreadable=0;
-    votes[number("SN1")]=0x80000001;assert(pong_sleep_votes_write()==-3);votes[number("SN1")]=1;assert(pong_sleep_votes_write()==-3);votes[number("SN1")]=0;
-    votes[number("cx.lvl")]=16;assert(pong_sleep_votes_write()==-3);votes[number("cx.lvl")]=0;
+    stores=0;wrong=0xd00+0x2a0*5+0x38;assert(pong_sleep_votes_write(7)==-5);off();wrong=0;
+    block_words[(0xd00+0x18)/4]=0;stores=0;assert(pong_sleep_votes_write(7)==-16);off();block_words[(0xd00+0x18)/4]=1;
+    unreadable=1;assert(pong_sleep_votes_write(7)==-2);unreadable=0;
+    votes[number("SN1")]=0x80000001;assert(pong_sleep_votes_write(7)==-3);votes[number("SN1")]=1;assert(pong_sleep_votes_write(7)==-3);votes[number("SN1")]=0;
+    votes[number("cx.lvl")]=16;assert(pong_sleep_votes_write(7)==-3);votes[number("cx.lvl")]=0;
     for(unsigned i=0;i<PongVoteNames;i++)votes[i]=0;
-    stores=0;assert(!pong_sleep_votes_write() && !stores);
-    assert(!give(0) && !pong_sleep_votes_write() && !stores);
+    stores=0;assert(!pong_sleep_votes_write(7) && !stores);
+    assert(!give(0) && !pong_sleep_votes_write(7) && !stores);
     puts("PASS sleep votes");
 }

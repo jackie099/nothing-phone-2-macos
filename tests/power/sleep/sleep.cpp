@@ -130,6 +130,8 @@ static uint32_t attached; static void (*handler)(void *); static unsigned fed;
 // The hypervisor's watchdog: "off" is refused when it is off already.
 static struct {bool runs = true, deaf = false; unsigned bites = 32000, calls = 0;} hound;
 static int32_t dog(uint64_t what, uint64_t a = 0, uint64_t b = 0, uint64_t *answer = nullptr);
+static unsigned panics;
+static void panic(const char *, ...) {++panics;}
 typedef int boolean_t;
 static boolean_t ml_set_interrupts_enabled(boolean_t) {return 1;}
 #include "PongSleep.inc"
@@ -151,8 +153,12 @@ static int (*before)(void); static void (*after)(void);
 extern "C" int armcpu_sleep_register_deep(int (*s)(void), void (*r)(void)) {if (!sleepPossible) return 46; before = s; after = r; return 0;}
 static uint32_t deepState;
 static unsigned votesWritten, votesDropped;
-extern "C" int pong_sleep_votes_write(void) {++votesWritten; return 7;}
-extern "C" void pong_sleep_votes_drop(void) {++votesDropped;}
+static unsigned may; static int parkSays, unparkSays, parks, unparks, noFlash; static std::string order;
+extern "C" int pong_sleep_votes_write(unsigned m) {++votesWritten; may = m; order += "votes "; return 7;}
+extern "C" void pong_sleep_votes_drop(void) {++votesDropped; order += "drop ";}
+extern "C" int pong_ufs_park_ready(void) {return noFlash;}
+extern "C" int pong_ufs_park(int stop) {++parks; order += stop ? "stop " : "park "; return parkSays;}
+extern "C" int pong_ufs_unpark(void) {++unparks; order += "unpark "; return unparkSays;}
 extern "C" int armcpu_sleep_psci_control(int set, uint32_t state) {if (set) deepState = state; return set ? 0 : int(deepState);}
 extern "C" int armcpu_psci_osi_control(int, int) {return 0;}
 volatile uint32_t armcpu_sleep_deep[8], armcpu_sleep_deep_gicd[2]; volatile int32_t armcpu_psci[4], armcpu_psci_osi[3];
@@ -231,6 +237,24 @@ static void deep() {
     const unsigned dropped = votesDropped;
     sleep(20); CHECK(!before() && votesWritten == 1 && now().votes == 7 && votesDropped == dropped); after(); CHECK(votesDropped == dropped + 1); wake();
     hound.deaf = true; pong_sleep_dog(1, 0); sleep(20); CHECK(before() && votesWritten == 2 && votesDropped == dropped + 2); after(); wake(); hound.deaf = false;
+    // The flash: parked before the votes, back after them; the rails go only when it is and its clocks are off.
+    CHECK(!parks && !unparks && may == PongMayBuses);
+    noFlash = -1; CHECK(pong_sleep_flash(1, 2) == -1 && !pong_sleep_flash(0, 0)); noFlash = 0;
+    pong_sleep_dog(1, 1);
+    auto one = [&](int how, int says, int refused, const char *want, unsigned rails) {
+        CHECK(pong_sleep_flash(1, how) == how); parkSays = says; unparkSays = says ? 1 : 0; order.clear();
+        if (refused) {hound.deaf = true; pong_sleep_dog(1, 0);}
+        sleep(20); CHECK(!!before() == !!refused); if (!refused) after(); wake();
+        CHECK(order == want && may == (PongMayBuses | (rails ? PongMayRails : 0u)) && now().parked == (how ? says : -8) && !panics);
+        hound.deaf = false; pong_sleep_dog(1, 1);
+    };
+    one(0, 0, 0, "votes drop ", 0);
+    one(1, 0, 0, "park votes drop unpark ", 0);
+    one(2, 0, 0, "stop votes drop unpark ", 1);
+    one(2, -11, 0, "stop votes drop unpark ", 0);
+    one(2, 0, 1, "stop votes drop unpark ", 1);
+    parkSays = 0; unparkSays = -2; sleep(20); CHECK(!before()); after(); CHECK(panics == 1); wake(); unparkSays = 0;   // the disk is gone
+    CHECK(!pong_sleep_flash(1, 0));
     // The processor's own timer came first: for macOS that is the clock too.
     pong_sleep_dog(1, 1); sleep(20); CHECK(!before()); given->prepare(); after();
     const unsigned told = power.claimed;

@@ -58,8 +58,12 @@ sdk() {
   done | grep -E "KeyStore.*(error|warning)" && return 1 || echo "no complaint"
 }
 wake() { check "system sleep, wake sources" waking; check "votes of a deep sleep" host address,undefined sleep/votes.c -I "$image/package/Sleep"
+  check "the flash in a deep sleep" parking
   check "shutdown and restart" ending
   check "an empty battery" bash "$here/phone/battery-empty.sh" "$here/../../phone/pong-battery-empty.sh"; }
+parking() {
+  clang++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I "$image/package/Sleep" "$here/sleep/park.cpp" -o "$work/park" && "$work/park"
+}
 ending() {
   mkdir "$work/end"
   sed 's/__asm__ volatile("dsb.*/firmware(\&x0, x1);/; /^ *"x13", "x14"/d; s/register uint64_t \(.*\)$/uint64_t \1/; s/ __asm__("x[0-3]")//g; /^#include </d' \

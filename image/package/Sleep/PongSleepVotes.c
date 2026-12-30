@@ -15,7 +15,7 @@
 extern int pong_gpu_ld32(uintptr_t,uint32_t *),pong_gpu_st32(uintptr_t,uint32_t);   // not 0: the bus refused it, and the kernel goes on
 extern vm_offset_t ml_io_map(vm_offset_t,vm_size_t),ml_io_map_with_prot(vm_offset_t,vm_size_t,vm_prot_t);
 extern int pong_memvote_held(const uint32_t *address,uint32_t *value,unsigned count,bool alone);   // PongMemVote.c
-int pong_sleep_votes_write(void);
+int pong_sleep_votes_write(unsigned may);
 void pong_sleep_votes_drop(void);
 
 static LCK_GRP_DECLARE(votes_group,"pong sleep votes");
@@ -67,13 +67,13 @@ static int look_up(void)
 }
 
 /* The last core. How many were written, negative: none, and why (PongSleepVotes.h); -2 what we hold cannot be read, -3 it is no vote. */
-int pong_sleep_votes_write(void)
+int pong_sleep_votes_write(unsigned may)
 {
     uint32_t held[PongVoteNames];
     table.count=0;
-    if (!parts || !block) return last=0;
+    if (!(parts&may) || !block) return last=0;
     if (pong_memvote_held(address,held,PongVoteNames,true)) return last=-2;
-    if (!pong_votes_plan(&table,address,held,parts)) return last=-3;
+    if (!pong_votes_plan(&table,address,held,parts&may)) return last=-3;
     refused=false;
     last=pong_votes_write(&table);
     if (last>=0 && refused) last=-5;

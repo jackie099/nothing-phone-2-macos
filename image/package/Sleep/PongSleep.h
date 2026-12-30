@@ -13,6 +13,7 @@
 
 enum pong_wake {PongWakeNone, PongWakeKey, PongWakeKeySeen, PongWakeClock};   // Seen: not by its interrupt, but by looking once a second
 enum pong_alarm {PongAlarmRelative, PongAlarmUser, PongAlarmMaintenance, PongAlarmService, PongAlarms};   // macOS's wake-ups, by setting
+enum {PongMayBuses = 1, PongMayRails = 2, PongMayDisplay = 4};   // PongSleepVotes.h
 enum {PongArmWakeTimer = 2, PongArmWakeStorm = 3, PongArmWakePowerdown = 4};   // ArmCpuSleep.h, armcpu_wake_reason
 
 struct pong_sleep_status {
@@ -26,6 +27,8 @@ struct pong_sleep_status {
     bool canRing, dogRests;   // the power chip's clock; the watchdog in a deep sleep
     uint32_t rings, refused;   // awake; deep sleeps that became ordinary ones
     int votes;                 // given up in the last deep sleep, negative: why not (PongSleepVotes.c)
+    int flash;                 // kern.pong_sleep_ufs: 0 the flash link is left alone, 1 it sleeps, 2 its controller's clocks stop too
+    int parked, unparked;      // the answers (PongUfsPark.cpp)
     int dogBack;               // the hypervisor's answer when the watchdog was started again
     uint32_t deep[8], gic[2];  // ArmCpuSleep.h, armcpu_sleep_deep_slot
     int32_t osi[3], psci[3];   // now, last answer, calls; version, features of CPU_SUSPEND and of SET_SUSPEND_MODE

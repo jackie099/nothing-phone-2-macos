@@ -10,7 +10,7 @@
 
 int pong_sleep_start(void);
 void pong_sleep_get(struct pong_sleep_status *);
-int pong_sleep_deep(int set,uint32_t state), pong_sleep_osi(int set,int value), pong_sleep_dog(int set,int runs), pong_sleep_ring(uint32_t after);
+int pong_sleep_deep(int set,uint32_t state), pong_sleep_osi(int set,int value), pong_sleep_dog(int set,int runs), pong_sleep_flash(int set,int how), pong_sleep_ring(uint32_t after);
 static LCK_GRP_DECLARE(sleep_group,"pong sleep");
 static LCK_MTX_DECLARE(sleep_lock,&sleep_group);
 
@@ -44,8 +44,8 @@ static int sleep_status SYSCTL_HANDLER_ARGS
         "not off %u; key: channel %u pdc %x interrupts %u of others %u looks %u blind %u\n",s.state,s.sleeps,s.wakes,pong_sleep_woke_by(s.reason,s.source),s.ms,s.alarm,s.phase,s.entries,
         s.spurious,s.intid,s.masked,s.ticks,s.unarmed,s.failures,s.channel,s.pdc,s.interrupts,s.foreign,s.looks,s.blind);
     n+=scnprintf(text+n,sizeof text-(size_t)n,"deep: state %x tries %u powered down %u came straight back %u errors %u last answer %x ordinary instead %u+%u source %u gic %x restored %u; "
-        "psci %x suspend %x set mode %x; mode %d answer %d calls %d; clock chip %d rings %u; watchdog %s, started again %d; votes %d\n",s.deep[0],s.deep[1],s.deep[2],s.deep[3],s.deep[4],s.deep[5],
-        s.deep[6],s.refused,s.deep[7],s.gic[0],s.gic[1],s.psci[0],s.psci[1],s.psci[2],s.osi[0],s.osi[1],s.osi[2],s.canRing,s.rings,s.dogRests?"rests":"runs",s.dogBack,s.votes);
+        "psci %x suspend %x set mode %x; mode %d answer %d calls %d; clock chip %d rings %u; watchdog %s, started again %d; votes %d; flash %d parked %d back %d\n",s.deep[0],s.deep[1],s.deep[2],s.deep[3],s.deep[4],s.deep[5],
+        s.deep[6],s.refused,s.deep[7],s.gic[0],s.gic[1],s.psci[0],s.psci[1],s.psci[2],s.osi[0],s.osi[1],s.osi[2],s.canRing,s.rings,s.dogRests?"rests":"runs",s.dogBack,s.votes,s.flash,s.parked,s.unparked);
     return SYSCTL_OUT(req,text,(size_t)n+1);
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_MASKED,NULL,0,sleep_status,"A","System sleep: what happened so far (read only)");
@@ -90,6 +90,21 @@ static int sleep_dog SYSCTL_HANDLER_ARGS
     return 0;
 }
 SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_dog,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,sleep_dog,"I","1: the watchdog runs during a deep sleep, which then lasts 25 s at most; 0: it rests");
+static int sleep_flash SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1,arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int want=pong_sleep_flash(0,0);
+    int error=sysctl_handle_int(oidp,&want,0,req);
+    if (error || !req->newptr) return error;
+    if (want<0 || want>2) return EINVAL;
+    lck_mtx_lock(&sleep_lock);
+    error=pong_sleep_flash(1,want)<0 ? ENXIO : 0;
+    lck_mtx_unlock(&sleep_lock);
+    return error;
+}
+SYSCTL_PROC(_kern,OID_AUTO,pong_sleep_ufs,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,sleep_flash,"I",
+    "The flash in a deep sleep: 0 left alone 1 its link sleeps 2 its controller's clocks stop too. Without 2 the rails stay on, whatever kern.pong_sleep_votes says");
 static int sleep_ring SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1,arg2)

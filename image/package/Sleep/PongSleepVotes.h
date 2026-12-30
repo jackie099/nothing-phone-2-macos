@@ -11,7 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Parts, for kern.pong_sleep_votes. The rails must not go before the flash link is parked, those of the display not before its registers are stored.
+// Parts, for kern.pong_sleep_votes. The rails must not go before the flash controller is parked, those of the display not before its registers are stored:
+// PongSleep.cpp says each time which may.
 enum {PongVotesBuses=1, PongVotesRails=2, PongVotesDisplay=4, PongVotesParts=8};
 enum {PongVoteNames=28,PongVotesEach=16,PongVoteSets=2};
 #define PONG_BUS_COMMIT 0x40000000u
