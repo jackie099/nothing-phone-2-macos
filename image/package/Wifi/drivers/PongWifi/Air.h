@@ -15,6 +15,7 @@ int pong_air_event(unsigned,void *,unsigned);
 extern unsigned pong_air_counts[7],pong_awdl;
 int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *);
 int nw_wifi_connect_open(const uint8_t *,size_t,const uint8_t *);
+int nw_wifi_sae(void);
 unsigned nw_wifi_channels(uint16_t *,unsigned);
 void nw_wifi_current(nw_bss_info *);
 }
@@ -182,8 +183,9 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(v.queued || v.started)return EBUSY;
  auto a=reinterpret_cast<const Target *>(p+(n==592?12:16));
  if(!a->length || a->length>32)return EINVAL;
- // WPA2 Personal: the station validates the RSN element itself, CCMP for our frames, CCMP or TKIP for broadcasts. Or no protection at all,
- // when macOS asks for no authentication and brings no key: WPA3 or a user name, which we do not have, must not end up there.
+ // WPA2 or WPA3 Personal: the station decides by the RSN element, CCMP for our frames, CCMP or TKIP for broadcasts. Cipher 10 is a password,
+ // 6 a key derived from it, which is of use for WPA2 only. Or no protection at all, when macOS asks for no authentication and brings no key:
+ // WPA3 without its password or a user name, which we do not have, must not end up there.
  const uint32_t upper=n==592?word(p+8)&0xffff:word(p+12);
  if(!a->bytes){
   if(upper || a->cipher)return EOPNOTSUPP;
@@ -222,7 +224,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   unsigned stage=counter(&phase);
   return scalar(!v.on || v.disconnect?0:stage==13?3:v.queued||v.started||stage==12?2:linked?4:v.scanning?1:0);
  }
- case Auth:w[2]=linked && !(b.caps&0x10)?0:0x10;return bytes(w,16);   // 0 is no password
+ case Auth:w[2]=!linked?0x10:nw_wifi_sae()?0x40:b.caps&0x10;return bytes(w,16);   // 0 is no password, 0x10 WPA2, 0x40 WPA3
  case Mode:return scalar(1);
  case PowerSave:return scalar(0);
  case Rate:return scalar(link.rate/10);
@@ -233,7 +235,8 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   note(AirCaps);
   uint8_t caps[12]={};
   // 1 is TKIP: without it macOS refuses a mixed WPA/WPA2 network by itself (-3903). 13, WPA, stays off: no network that has only that.
-  const unsigned bits[]={1,2,3,9,10,14,17,19,22,46};
+  // 48 and 49 are protected management frames, as an offer and as a must, 75 and 76 SAE: without them macOS does not try a WPA3 network.
+  const unsigned bits[]={1,2,3,9,10,14,17,19,22,46,48,49,75,76};
   for(unsigned bit:bits)caps[bit/8]|=uint8_t(1u<<(bit%8));
   if(counter(&pong_awdl)==1)caps[4]|=1;       // 32: there is an awdl0
   return bytes(caps,sizeof caps);

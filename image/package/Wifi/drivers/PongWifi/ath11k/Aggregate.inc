@@ -20,7 +20,7 @@ static void back_frame(const u8 *body,unsigned n){
   if(!skb)return;
   mgmt_header(skb,IEEE80211_FTYPE_MGMT|IEEE80211_STYPE_ACTION);
   skb_put_data(skb,body,n);
-  if(body[1]==WLAN_ACTION_ADDBA_RESP)skb->mark=3;
+  if(body[0]==WLAN_CATEGORY_BACK&&body[1]==WLAN_ACTION_ADDBA_RESP)skb->mark=3;
   tx_frame(skb);
 }
 /* The class goes back to single frames. tell: the access point does not know. */
@@ -73,6 +73,7 @@ static void ba_request(const u8 *b){
 /* An action frame of our access point, from the category on. Runs where keys are installed too: outer loop only. */
 static void on_action(const u8 *b,unsigned n){
   if(n<2){ba_counts[BaBad]++;return;}
+  if(b[0]==WLAN_CATEGORY_SA_QUERY&&C.sta->mfp){sa_heard(b,n);return;}
   if(b[0]!=WLAN_CATEGORY_BACK){ba_counts[BaAction]++;return;}
   if(n<(b[1]==WLAN_ACTION_DELBA?6:9))ba_counts[BaBad]++;
   else if(b[1]==WLAN_ACTION_ADDBA_REQ)ba_request(b);

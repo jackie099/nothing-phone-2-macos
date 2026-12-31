@@ -1,5 +1,5 @@
 """station.py OUT NW_STA.C: the station and the dispatcher as the build of the driver makes them, and the made-up access point of rekey_test.c
-with what the tests of aggregates (harness.inc) and of joins (join.inc) add to it."""
+with what the tests of aggregates (harness.inc), of joins (join.inc) and of WPA3 (sae.inc) add to it."""
 import runpy, sys
 from pathlib import Path
 out, src = sys.argv[1:]
@@ -24,6 +24,12 @@ harness('join.inc', room + [('mgmt(IEEE80211_STYPE_ASSOC_RESP, "\\x11\\x04\\0\\0
         ('  if (ieee80211_is_auth(h->frame_control))', '  if (silent(h, skb)) ;\n  else if (ieee80211_is_auth(h->frame_control))'),
         ('static void p_log(int l, const char *s) {', 'static void p_log(int l, const char *s) { if (l < 5) heard_line(s);'),
         ('  if (cmd != SET_KEY) {', '  { extern void key_call(int); key_call(cmd == SET_KEY && !i ? 1 : cmd == SET_KEY ? 0 : 2); }\n  if (cmd != SET_KEY) {')])
+harness('sae.inc', [room[0], ('u8 b[200] = { 0 }; unsigned n = 12;', 'u8 b[900] = { 0 }; unsigned n = 12;'), ('struct sk_buff *skb = alloc_skb(400, 0); struct ieee80211_mgmt', 'struct sk_buff *skb = alloc_skb(1200, 0); struct ieee80211_mgmt'),
+        ('memcpy(b + n, RSN, 22); n += 22;\n', 'n += wears(b + n);\n'), ('memcpy(m->sa, AP, 6); memcpy(m->bssid, AP, 6);', 'memcpy(m->sa, HERE, 6); memcpy(m->bssid, HERE, 6);'),
+        ('void PongWifiRandom(void *p, size_t n) { arc4random_buf(p, n); }', 'static int counted; void PongWifiRandom(void *p, size_t n) { arc4random_buf(p, n); if (counted) for (size_t i = 0; i < n; i++) ((u8 *)p)[i] = 0x70 + i; }'),
+        ('static void p_log(int l, const char *s) {', 'static void p_log(int l, const char *s) { if (l < 5) heard_line(s);'),
+        ('.set_key = op_setkey,', '.set_key = op_setkey, .ampdu_action = (void *)op_zero, .flush = (void *)op_none,'),
+        ('  if (ieee80211_is_auth(h->frame_control))', '  if (on_air(h, skb)) ;\n  else if (ieee80211_is_auth(h->frame_control))')])
 driver = runpy.run_path(out + '/wifi/scripts/build-pong-ath11k.py')
 open(out + '/lx_rt_pong.c', 'w').write(driver['dispatcher'](open(src.replace('src/nw_sta.c', 'shim/src/lx_rt.c')).read()))
 g = open(out + '/wifi/drivers/PongWifi/ath11k/PongAth11k.c').read(); a = g.index('/* As Linux: ten messages of a kind'); open(out + '/limit.inc', 'w').write(g[a:g.index('static void says(', a)])

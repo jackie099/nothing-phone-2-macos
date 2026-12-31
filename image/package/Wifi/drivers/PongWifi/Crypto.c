@@ -5,6 +5,7 @@
 #include <corecrypto/ccmode.h>
 #include "Profile.h"
 #include "nw_crypto.h"
+#include "Sae.h"
 
 int wifi_crypto_ready(void);
 int wifi_crypto_ready(void){
@@ -43,4 +44,18 @@ done:
  if(result)wifi_clear(out,n*8);
  wifi_clear(ctx,512);wifi_clear(a,sizeof a);wifi_clear(b,sizeof b);
  return result;
+}
+static void cmac_block(const void *aes,const uint8_t in[16],uint8_t out[16]){
+ const struct ccmode_ecb *mode=g_crypto_funcs->ccaes_ecb_encrypt;
+ mode->ecb(aes,1,in,out);
+}
+#include "Cmac.inc"
+int nw_aes_cmac(const uint8_t key[16],const uint8_t *head,size_t hn,const uint8_t *src,size_t n,uint8_t mac[16]){
+ const struct ccmode_ecb *mode=g_crypto_funcs?g_crypto_funcs->ccaes_ecb_encrypt:NULL;
+ if(!mode||mode->block_size!=16||mode->size>512)return -1;
+ ccecb_ctx_decl(512,ctx);
+ const int bad=mode->init(mode,ctx,16,key);
+ if(!bad)cmac(ctx,head,hn,src,n,mac);
+ wifi_clear(ctx,512);
+ return bad?-1:0;
 }
