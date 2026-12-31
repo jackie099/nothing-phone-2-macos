@@ -560,12 +560,13 @@ expected_args = (
     'pong-data-ufs=1 pong-ufs-depth=32 '
     'offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=1 '
     'offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 '
-    'offline-legacy-phase=4 vsync=60 pong-gpu-ws=1 pong-wifi=1 pong-active=1 platform-sleep=1 '
-    'deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException'
+    'offline-legacy-phase=4 vsync=60 pong-gpu-ws=1 pong-wifi=1 pong-active=1 platform-sleep=1'
 )
 check(len(expected_args.encode('ascii')) <= 1000 and
       all(len(a[10:].encode('ascii')) < 256 for a in expected_args.split() if a.startswith('deny-exec=')),
       'SMP command line and deny-exec fit')
+check(b'/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException,/usr/libexec/seputil\0' in kc and b'/usr/libexec/init_data_protection\0' in kc,
+      'the kernel refuses the programs that cannot work here, but not the step of the start that one of them is')
 expected_menu = {
     'version': 1, 'boot': {'timeout': 1, 'default': 'nmetal'}, 'kits': {'autoload': False},
     'entry': [

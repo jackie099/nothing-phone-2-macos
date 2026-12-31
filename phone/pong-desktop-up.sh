@@ -16,6 +16,8 @@ if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
   echo "$b" > $S.first
   # Large disk writes instead of 4 KiB each. Images from 30 December on do that by themselves (8), older ones say 0.
   [ "$(sysctl -n kern.pong_ufs_write 2>/dev/null)" = 0 ] && sysctl -w kern.pong_ufs_write=1 >/dev/null 2>&1
+  # Helpers that the launch check refuses, and that macOS starts again every ten seconds for ever, a crash reporter behind each. Undo: launchctl enable.
+  for j in gui/501/com.apple.guidedbrowsingd gui/501/com.apple.AuthenticationServicesCore.AuthenticationServicesAgent; do launchctl disable $j; done >/dev/null 2>&1
   # The flash chip's own fast write buffer (4 GiB, off after every reset; Linux and Android turn it on too): 860 instead of 180 MB/s (notes/next/ufs-wb).
   sysctl -w kern.pong_ufs_wb_on=1 >/dev/null 2>&1
   # CPU clocks by load up to the top row, only where the temperature limit exists (kern.pong_heat, notes/next/power): Maps 78 fps instead of 72.

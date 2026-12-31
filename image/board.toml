@@ -187,7 +187,6 @@ kernel_args = [
   "pong-active=1",
   # System sleep is possible (package/Sleep); "pmset -a disablesleep 1" on the phone still forbids it.
   "platform-sleep=1",
-  "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException",
 ]
 
 [payload.adt]

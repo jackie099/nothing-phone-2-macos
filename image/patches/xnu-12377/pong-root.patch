@@ -350,18 +350,75 @@ diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.c
  			if (NULL == (nub = createNub( next ))) {
  				continue;
  			}
-# The deny-exec boot argument names Apple's AWDL daemon. It starts while kern.pong_awdl is 1 (package/Wifi/drivers/PongWifi/Awdl.cpp),
-# without another boot argument. The other daemons of the list stay out.
+# Programs that cannot do their work here: launchd drops a service whose program is refused. Two more than UniXNU's list, here and not in the
+# deny-exec boot argument, whose line is full. seputil: its service prngseedd says "No SEP present" and starts again every ten seconds for ever;
+# the service is protected, launchctl cannot switch it off, and package/Gpu/PongRandom.c does its work. But the same program under the name
+# init_data_protection is a step of the start that must succeed: launchd panics without it. So that name is let through.
+# Apple's AWDL daemon starts while kern.pong_awdl is 1 (package/Wifi/drivers/PongWifi/Awdl.cpp).
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7749,6 +7749,10 @@
+@@ -2965,7 +2965,7 @@
+ };
+ 
+ 
+-static bool native_exec_denied(struct vnode *vp);
++static bool native_exec_denied(struct image_params *imgp);
+ /* The stand-in for a daemon on the deny-exec list: see native_exec_denied. */
+ static TUNABLE_STR(native_exec_stand_in, 128, "exec-stand-in", "/private/var/ngpu/bin/unixnu-absentd");
+ 
+@@ -3072,7 +3072,7 @@
+ 	imgp->ip_vp = ndp->ni_vp;       /* if set, need to vnode_put() at some point */
+ 
+ 	/* A daemon on the deny-exec list runs as its stand-in when the board has one (native_exec_stand_in below). */
+-	if (!stood_in && native_exec_denied(imgp->ip_vp) && native_exec_stand_in_present(imgp->ip_vfs_context)) {
++	if (!stood_in && native_exec_denied(imgp) && native_exec_stand_in_present(imgp->ip_vfs_context)) {
+ 		stood_in = 1;
+ 		nameidone(ndp);
+ 		vnode_put(imgp->ip_vp);
+@@ -7725,11 +7725,11 @@
+  * (-[MobileActivationMacOS getUCRTDEPEnrollmentState:]) and the login stopped in MCXMechanism:login (macOS run41/run42). Without
+  * the stand-in the exec fails with EPERM as before.
+  */
+-static const char native_deny_exec_default[] = "/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd";
+-static TUNABLE_STR(native_deny_exec, 256, "deny-exec", "/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd");
++static const char native_deny_exec_default[] = "/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException,/usr/libexec/seputil";
++static TUNABLE_STR(native_deny_exec, 256, "deny-exec", "/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/wifip2pd,/usr/libexec/ReportMemoryException,/usr/libexec/seputil");
+ static TUNABLE(uint32_t, native_awdl_enable, "awdl", 0);
+ static bool
+-native_exec_denied(struct vnode *vp)
++native_exec_denied(struct image_params *imgp)
+ {
+ 	if (native_deny_exec[0] == '\0') {
+ 		return false;
+@@ -7737,7 +7737,7 @@
+ 	char *path = zalloc(ZV_NAMEI);
+ 	int len = MAXPATHLEN;
+ 	bool denied = false;
+-	if (vn_getpath(vp, path, &len) == 0) {
++	if (vn_getpath(imgp->ip_vp, path, &len) == 0) {
+ 		for (const char *n = native_deny_exec; *n;) {
+ 			size_t l = 0;
+ 			while (n[l] && n[l] != ',') {
+@@ -7748,6 +7748,13 @@
+ 				break;
  			}
  			n += l + (n[l] == ',');
- 		}
++		}
++		if (denied && strcmp(imgp->ip_strings + strlen(EXECUTABLE_KEY), "/usr/libexec/init_data_protection") == 0) {
++			denied = false;
++		}
 +		extern unsigned pong_awdl;
 +		if (denied && os_atomic_load(&pong_awdl, relaxed) == 1 && strcmp(path, "/usr/libexec/wifip2pd") == 0) {
 +			denied = false;
-+		}
+ 		}
  		if (denied && native_awdl_enable &&
  		    strcmp(native_deny_exec, native_deny_exec_default) == 0 &&
- 		    strcmp(path, "/usr/libexec/wifip2pd") == 0) {
+@@ -7772,7 +7779,7 @@
+ 	if (!vnode_isreg(vp)) {
+ 		return EACCES;
+ 	}
+-	if (native_exec_denied(vp)) {
++	if (native_exec_denied(imgp)) {
+ 		return EPERM;
+ 	}
+ 
