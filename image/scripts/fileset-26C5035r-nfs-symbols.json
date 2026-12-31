@@ -1,0 +1,50 @@
+{
+ "inputs": {
+  "kernelcache_sha256": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+  "entry": "com.apple.kernel"
+ },
+ "sites": [
+  {
+   "site": "0xfffffe0008abeb70",
+   "native_symbol": "_vttoif_tab",
+   "addend": 4,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VREG: the compiler has folded VTTOIF(VREG). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeb78",
+   "native_symbol": "_vttoif_tab",
+   "addend": 8,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VDIR: the compiler has folded VTTOIF(VDIR). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeb80",
+   "native_symbol": "_vttoif_tab",
+   "addend": 12,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VBLK: the compiler has folded VTTOIF(VBLK). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeb88",
+   "native_symbol": "_vttoif_tab",
+   "addend": 16,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VCHR: the compiler has folded VTTOIF(VCHR). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeb90",
+   "native_symbol": "_vttoif_tab",
+   "addend": 20,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VLNK: the compiler has folded VTTOIF(VLNK). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeb98",
+   "native_symbol": "_vttoif_tab",
+   "addend": 24,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VSOCK: the compiler has folded VTTOIF(VSOCK). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  },
+  {
+   "site": "0xfffffe0008abeba0",
+   "native_symbol": "_vttoif_tab",
+   "addend": 16,
+   "evidence": "macOS 27.3 (26C5035r) com.apple.filesystems.nfs: a pointer to int vttoif_tab[9] (bsd/vfs/vfs_subr.c), entry VCHR: the compiler has folded VTTOIF(VCHR). The symbol names the start of the table only. The table is the same in both kernels, byte for byte."
+  }
+ ]
+}

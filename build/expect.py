@@ -2,6 +2,8 @@
 has one more. Each entry: the board file and the text in it that decide, the check, and its replacements, which must fit exactly once. Nothing is
 taken out of a check: the new count comes with the name of what is new."""
 
+from pathlib import Path
+
 EXPECT = [
     # awdl0 has a name of its own (AirDrop's link)
     ('scripts/PongAirPort.h', 'const char *getNamePrefix() const override', 'check-net.py', [
@@ -11,7 +13,14 @@ EXPECT = [
 ]
 
 
+# What the board tells XnuPrelink about Apple's modules, beside UniXNU's own lists of the same kind.
+SITES = ['scripts/fileset-26C5035r-nfs-symbols.json']
+
+
 def apply(build, write, say, die):
+    for name in SITES:
+        if (build.board / name).is_file():
+            write(build.unixnu / 'kits/XnuPrelink/fixtures' / Path(name).name, (build.board / name).read_bytes())
     for name, text, check, swaps in EXPECT:
         if text not in (build.board / name).read_text():
             continue

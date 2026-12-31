@@ -69,6 +69,42 @@ archives = [
   "build-pong-display.py",
 ]
 
+# Apple's own modules beside those of UniXNU's macOS profile, linked in but asleep until somebody needs them. There is no System KC to load a
+# missing one from. The list and its reasons: OPPO-Pad-Mini-macOS-Release 9f465b0; nfs, cd9660 and udf are ours.
+#   nfs, autofs, webdav                   network shares beside smbfs, which UniXNU has. nfs points into the middle of the kernel's vttoif_tab, where
+#                                         no symbol is: scripts/fileset-26C5035r-nfs-symbols.json names the seven places
+#   cd9660, udf                           disc images (.iso); sticks with FAT, exFAT, HFS+ and APFS need nothing more
+#   nke.ppp, l2tp, pppoe                  VPN over L2TP
+#   IOUserEthernet                        Internet Sharing and vmnet make their network cards with it
+#   IOBluetoothHIDDriver                  every classic Bluetooth keyboard, mouse and pad
+#   AppleBluetoothMultitouch, AppleActuatorDriver, AppleUSBTopCaseDriver   Magic Mouse, Trackpad and Keyboard, by radio and by cable
+#   IOGameControllerFamily, AppleGameControllerPersonality                 Xbox, DualShock, DualSense and MFi controllers
+#   usb.cdc, usb.cdc.acm, IOSerialFamily  USB serial adapters, /dev/cu.*
+#   usb.ethernet.asix, realtek8153patcher USB network adapters
+[kernel.prelink]
+extra_args = [
+  "--root", "com.apple.filesystems.nfs",
+  "--root", "com.apple.filesystems.autofs",
+  "--root", "com.apple.filesystems.webdav",
+  "--root", "com.apple.filesystems.cd9660",
+  "--root", "com.apple.filesystems.udf",
+  "--root", "com.apple.nke.ppp",
+  "--root", "com.apple.nke.l2tp",
+  "--root", "com.apple.nke.pppoe",
+  "--root", "com.apple.iokit.IOUserEthernet",
+  "--root", "com.apple.driver.IOBluetoothHIDDriver",
+  "--root", "com.apple.driver.AppleBluetoothMultitouch",
+  "--root", "com.apple.driver.AppleActuatorDriver",
+  "--root", "com.apple.driver.AppleUSBTopCaseDriver",
+  "--root", "com.apple.iokit.IOGameControllerFamily",
+  "--root", "com.apple.driver.AppleGameControllerPersonality",
+  "--root", "com.apple.driver.usb.cdc",
+  "--root", "com.apple.driver.usb.cdc.acm",
+  "--root", "com.apple.iokit.IOSerialFamily",
+  "--root", "com.apple.driver.usb.ethernet.asix",
+  "--root", "com.apple.driver.usb.realtek8153patcher",
+]
+
 [kernel.embedded_components]
 SoftwareAES = "build-pong-aes.py"
 # One storage archive owns the deferred IOStorageFamily class constructors.
