@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nw_abi.h"
+#include "LinkNow.h"
 extern "C" [[noreturn]] void _exit(int);
 static int checks; static uint64_t ms=1000;
 #define CHECK(c,...) do{checks++;if(!(c)){printf("FAIL %d at %llu ms: ",__LINE__,(unsigned long long)ms);printf(__VA_ARGS__);printf("\n");fflush(stdout);_exit(1);}}while(0)
@@ -124,6 +125,7 @@ void nw_wifi_disconnect(void){if(sta==NW_STA_UP)goodbyes++;sta=NW_STA_IDLE;}
 void nw_wifi_status_get(struct nw_wifi_status *s){memset(s,0,sizeof *s);s->state=sta;s->channels=running&&nw_wifi_stats.stage>=4?38:0;s->bssid[0]=2;}
 unsigned nw_wifi_channels(uint16_t *c,unsigned){c[0]=5765;return 1;}
 void nw_wifi_current(struct nw_bss_info *b){nw_wifi_bss_get(0,b);}
+void nw_wifi_country_get(char *c){memcpy(c,"DE",3);}void nw_wifi_link_now(nw_link_now *l){*l={3,80,9,7800};}
 // 0 goes on, 1 stops outside, 2 stops deep inside a wait with a lock held
 static int stopNow;
 extern unsigned pong_awdl;static bool awdlUp;
@@ -220,6 +222,12 @@ static void btStarts(){up();thread_t t;bt::publish(1);kernel_thread_start(bt::wo
 static void btParked(){up();bluetooth();IOSleep(10000);btPark=1;IOSleep(1500);btFault=0;stopIt(1);CHECK(until(15,60000),"state %u",phase);IOSleep(60000);CHECK(btSessions>=2&&level[81]&&bt::phaseBT==13,"phase %u",bt::phaseBT);}
 static void btOwnFault(){up();bluetooth();IOSleep(10000);btFault=1;IOSleep(30000);CHECK(btSessions==2,"its own fault as before");CHECK(phase==15&&starts==1,"Wi-Fi does not care");bt::stopBT=1;IOSleep(1000);CHECK(bt::phaseBT==11&&!level[81],"ends");}
 static void powerOff(){up();stopIt(1);CHECK(!power(0),"off in the pause");CHECK(until(6,60000),"starts all the same, state %u",phase);IOSleep(120000);CHECK(!powerIs()&&phase==6&&connects==1&&heard.power,"but does not join");CHECK(!power(1),"on");IOSleep(500);CHECK(!associate(),"macOS joins");CHECK(until(15,10000),"state %u",phase);}
+// What macOS shows about the link: channel 153, 80 MHz wide, 802.11ac, 780 Mbit/s at step 9, Germany.
+static void told(){up();uint32_t w[6]={};auto asks=[&](int type,unsigned n){memset(w,0,sizeof w);return air(false,type,n,reinterpret_cast<uint8_t *>(w));};
+ CHECK(!asks(Air::Channel,16)&&w[2]==153&&w[3]==0x410,"channel %u flags %x",w[2],w[3]);CHECK(!asks(Air::Phy,12)&&w[1]==0x9f&&w[2]==0x80,"mode %x",w[2]);
+ CHECK(!asks(Air::Rate,8)&&w[1]==780,"rate %u",w[1]);CHECK(!asks(Air::Mcs,8)&&w[1]==9,"step %u",w[1]);CHECK(!asks(Air::Country,3)&&!memcmp(w,"DE",3),"country");
+ CHECK(!asks(Air::Channels,1000)&&w[4]==0x92,"a channel of the list is 20 MHz: %x",w[4]);
+ CHECK(!power(0),"off");IOSleep(300);CHECK(asks(Air::Channel,16)==ENOENT,"no channel");CHECK(!asks(Air::Rate,8)&&!w[1],"no rate");CHECK(!asks(Air::Phy,12)&&!w[2],"no mode");}
 static void powerTwice(){up();stopIt(1);CHECK(!power(0)&&!power(1),"off and on in the pause");CHECK(until(15,60000)&&powerIs(),"state %u",phase);}
 static void systemSleeps(){up();bluetooth();IOSleep(20000);CHECK(!pong_wifi_rests()&&btSessions==1&&level[81],"at work");
  auto down=[](const char *what,unsigned most){const uint64_t t=ms;CHECK(pong_wifi_sleep(true)&&pong_wifi_rests()&&ms-t<most,"%s: at rest after %llu ms",what,(unsigned long long)(ms-t));
@@ -248,7 +256,7 @@ static void profile(){native=false;thread_t t;(void)t;CHECK(!requestWifi(1,true)
 static void noneLeft(){up();noThread=1;stopIt(1);CHECK(phase==11&&associate()==ENXIO,"no thread: state %u",phase);}
 int main(int,char **argv){
  setvbuf(stdout,nullptr,_IOLBF,0);th[0].c=PTHREAD_COND_INITIALIZER;pthread_mutex_lock(&big);level[95]=level[96]=true;
- static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"awdl",awdl},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
+ static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"told",told},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"awdl",awdl},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
  if(!argv[1]){for(auto &a:all)puts(a.name);return 0;}
  for(auto &a:all)if(!strcmp(a.name,argv[1])){a.f();printf("PASS %s %d checks, %llu s\n",a.name,checks,(unsigned long long)(ms/1000));fflush(stdout);_exit(0);}
  return 2;}

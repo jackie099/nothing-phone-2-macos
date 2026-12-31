@@ -70,6 +70,9 @@ spoiled() { cp -R "$work/first/." "$dir/"; local f=$dir/$1; [[ -f $f ]] || retur
 wrong() { local t=${1:-agg}; cp "$work"/{nw_sta_pong.c,harness.inc,join.inc} "$dir/"; perl -0pi -e "$2" "$dir/nw_sta_pong.c"
   changed "$work/nw_sta_pong.c" "$dir/nw_sta_pong.c" && station "$dir" $t || return 1
   if timed 100 "$dir/$t" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR\|runtime error' "$dir/log" | head -1)"; fi; }
+miscounted() { mkdir -p "$dir/a/b"; cp "$work/wifi/drivers/PongWifi/LinkNow.h" "$dir/a/"; cp "$work/wifi/drivers/PongWifi/ath11k/LinkCount.c" "$dir/a/b/"; perl -0pi -e "$1" "$dir/a/b/LinkCount.c"
+  changed "$work/wifi/drivers/PongWifi/ath11k/LinkCount.c" "$dir/a/b/LinkCount.c" && counters "$dir/a/b" || return 1
+  if timed 60 "$dir/a/b/count" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a FAIL "$dir/log" | head -1)"; fi; }
 stuck() { cp "$work"/{limit.inc,lx_rt_pong.c} "$dir/"; perl -0pi -e "$1" "$dir/lx_rt_pong.c"; changed "$work/lx_rt_pong.c" "$dir/lx_rt_pong.c" && runtime "$dir" || return 1
   if timed 100 "$dir/wait" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a FAIL "$dir/log" | head -1)"; fi; }
 broken() { local f=wifi/drivers/PongWifi/$2; cp -R "$work/wifi" "$dir/wifi"; perl -0pi -e "$3" "$dir/$f"; changed "$work/$f" "$dir/$f" && restart "$dir" || return 1
@@ -77,7 +80,7 @@ broken() { local f=wifi/drivers/PongWifi/$2; cp -R "$work/wifi" "$dir/wifi"; per
 lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; head -1 "$dir/lives"; grep -q "PASS .* lives" "$dir/lives"; }
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong stuck broken lives forgetful stray
+export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken lives forgetful stray
 
 job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey
 job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
@@ -137,6 +140,8 @@ job "wrong: Bluetooth stays on" broken stops BtUart.h 's/ \|\| w==Restarting//'
 job "wrong: accepts joins in the pause" broken stops Air.h 's/ if\(v\.away\)return EBUSY;\n//'
 job "wrong: power comes back by itself" broken powerOff AirWorker.h 's/if\(first\)view\.on=true/view.on=true/'
 job "wrong: off in the pause drops the next link" broken powerTwice Air.h 's/ && !v\.away//'
+job "wrong: any frame's rate" miscounted 's/if \(type >= best\(\)\) //'
+job "wrong: one stream" miscounted 's/ \* \(streams \? streams : 1\)//'
 job "wrong: one channel for ever" wrong join 's/ nw_wifi_first_mhz = 0;//'
 job "wrong: a scan of nothing" wrong join 's/  if \(!k && only\) \{[^\n]*\n//'
 job "wrong: looks everywhere after a sleep" broken systemSleeps Worker.h 's/Air::slept\?Air::home\.mhz:0/0/'

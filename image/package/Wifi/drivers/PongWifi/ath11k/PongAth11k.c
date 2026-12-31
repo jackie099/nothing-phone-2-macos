@@ -62,6 +62,15 @@ void nw_wifi_country(const u8 letters[2], int sure)
     memcpy(&ar->alpha2, letters, 2);
     if (ath11k_reg_set_cc(ar)) lx_log(3, "wifi: the firmware does not take the country");
 }
+/* The country whose rules the firmware uses, "XX" while it is not known. The name is UniXNU's. */
+void nw_wifi_country_get(char letters[3])
+{
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    struct ath11k *ar = hw ? hw->priv : NULL;
+    const u8 *own = ar ? ar->ab->new_alpha2 : NULL;
+    int known = own && own[0] >= 'A' && own[0] <= 'Z' && own[1] >= 'A' && own[1] <= 'Z';
+    letters[0] = known ? own[0] : 'X'; letters[1] = known ? own[1] : 'X'; letters[2] = 0;
+}
 static void receive(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; nw_sta_rx(skb); }
 int nw_wifi_scan_aborted;
 static void scanned(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_wifi_scan_aborted=aborted; nw_sta_scan_done(aborted); nw_wifi_tell_country(); }

@@ -7,6 +7,7 @@
  * the driver. */
 #include "lx_pci.h"
 #include "lx_plat.h"
+#include "../LinkNow.h"
 
 enum { Kinds = 5, Streams = 2, Rates = 12, Sizes = 7, Tries = 5, Open = 64, Errors = 16 };
 static struct {
@@ -17,7 +18,7 @@ static struct {
   unsigned window_ok, window_failed, error[2][Errors];
 } L;
 static struct { unsigned n; u16 id; } rx_open[Open];   /* transmissions whose frames may still arrive: the four rings are not in step */
-static unsigned tx_id, tx_run;
+static unsigned tx_id, tx_run, tx_last;                  /* tx_last: the rate of the last frame that went as fast as the link can */
 static struct { const char *mode; unsigned streams, ht, vht, he, width, bytes, density, one_chain; } peer = { "none" };
 static unsigned window[8];
 static const char *const kind[Kinds] = { "a", "b", "n", "ac", "ax" };
@@ -26,7 +27,7 @@ unsigned nw_wifi_count_again;                           /* kern.pong_wifi=10: co
 static unsigned size_class(unsigned n) { unsigned k = 0; while (n > 1 && k < Sizes - 1) { n >>= 1; k++; } return k; }
 
 void nw_wifi_peer_seen(const char *mode, unsigned streams, unsigned ht, unsigned vht, unsigned he, unsigned width, unsigned bytes, unsigned density, unsigned one_chain) {
-  peer.mode = mode; peer.streams = streams; peer.ht = ht; peer.vht = vht; peer.he = he; peer.width = width; peer.bytes = bytes; peer.density = density; peer.one_chain = one_chain; }
+  tx_last = 0; peer.mode = mode; peer.streams = streams; peer.ht = ht; peer.vht = vht; peer.he = he; peer.width = width; peer.bytes = bytes; peer.density = density; peer.one_chain = one_chain; }
 void nw_wifi_window_seen(unsigned tid, unsigned frames) { if (tid < 8) window[tid] = frames; }
 void nw_wifi_window_done(int ok) { if (ok) L.window_ok++; else L.window_failed++; }
 /* from: 0 the reorder unit's exception ring, 1 the release ring. Codes: enum hal_reo_dest_ring_error_code. */
@@ -47,11 +48,27 @@ void nw_wifi_rx_seen(unsigned type, unsigned width, unsigned streams, unsigned m
   if (rx_open[at].n) L.rx_size[size_class(rx_open[at].n)]++;
   rx_open[at].id = id; rx_open[at].n = 1; L.rx_ppdu++; }
 
+enum { Old, OldSlow, Ht, Vht, He };                      /* the radio's names for the ways to send, as in kind[] */
+static unsigned best(void) { return peer.he ? He : peer.vht ? Vht : peer.ht ? Ht : Old; }
+/* 100 kbit/s. Data carriers times bits and coding of the step (in sixths), in 4 us or, with the short pause, 3.6 us. */
+static unsigned rate_of(unsigned rate, unsigned streams) {
+  static const u16 old[8] = { 480, 240, 120, 60, 540, 360, 180, 90 }, slow[8] = { 110, 55, 20, 10, 110, 55, 20, 0 }, carriers[4] = { 52, 108, 234, 468 };
+  static const u8 sixths[Rates] = { 3, 6, 9, 12, 18, 24, 27, 30, 36, 40, 45, 50 };
+  unsigned type = rate >> 3 & 15, mcs = rate >> 11 & 15;
+  if (!(rate & 1) || type > Vht || mcs >= Rates) return 0;
+  if (type < Ht) return mcs < 8 ? (type ? slow : old)[mcs] : 0;
+  unsigned bits = carriers[rate >> 1 & 3] * sixths[mcs] * (streams ? streams : 1);
+  return rate >> 9 & 1 ? bits * 100 / 216 : bits * 10 / 24; }
+/* The link for macOS, from any thread. The completion does not name the streams: the agreed ones, as Linux takes them (peer_nss). */
+void nw_wifi_link_now(struct nw_link_now *out) {
+  unsigned rate = __atomic_load_n(&tx_last, __ATOMIC_RELAXED);
+  out->kind = best(); out->width = peer.width; out->mcs = rate >> 11 & 15; out->rate = rate_of(rate, peer.streams); }
+
 /* One sent frame, from its completion. rate: HAL_TX_RATE_STATS_INFO0. */
 void nw_wifi_tx_seen(unsigned id, unsigned tries, int acked, unsigned rate) {
   L.tx_frames++; if (acked) L.tx_acked++;
   L.tx_tries[!tries ? 0 : tries < 4 ? tries - 1 : tries < 8 ? 3 : 4]++;
-  if (rate & 1) { unsigned type = rate >> 3 & 15, mcs = rate >> 11 & 15; L.tx_width[rate >> 1 & 3]++; if (type < Kinds) L.tx_rate[type][mcs < Rates ? mcs : Rates - 1]++; }
+  if (rate & 1) { unsigned type = rate >> 3 & 15, mcs = rate >> 11 & 15; if (type >= best()) __atomic_store_n(&tx_last, rate, __ATOMIC_RELAXED); L.tx_width[rate >> 1 & 3]++; if (type < Kinds) L.tx_rate[type][mcs < Rates ? mcs : Rates - 1]++; }
   if (tx_run && id == tx_id) { tx_run++; return; }
   if (tx_run) L.tx_size[size_class(tx_run)]++;
   tx_id = id; tx_run = 1; L.tx_ppdu++; }

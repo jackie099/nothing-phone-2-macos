@@ -4,7 +4,9 @@
 // Included inside the PongWifi dispatcher namespace. Callers hold only the
 // snapshot lock. No Linux, firmware, KEV, VFS or DLIL operations under it.
 #include "WifiScanResult.h"
+#include "LinkNow.h"
 extern "C" {
+void nw_wifi_country_get(char *);
 int pong_air_event(unsigned,void *,unsigned);
 #include "AirBoot.h"
 extern unsigned pong_air_counts[7],pong_awdl;
@@ -16,7 +18,7 @@ namespace Air {
 enum : int {
  Name=1,Auth=2,Channel=4,PowerSave=5,Rate=8,Peer=9,Scan=10,Row=11,Caps=12,
  State=13,Phy=14,Mode=15,Rssi=16,Noise=17,Power=19,Associate=20,Result=21,
- Leave=22,Channels=27,Deauth=29,Driver=43,Hardware=44,Country=51,Multiple=86,
+ Leave=22,Channels=27,Deauth=29,Driver=43,Hardware=44,Country=51,Mcs=57,Multiple=86,
  Clear=90,Current=103,ChannelsInfo=207,HardwareChannels=254,Abort=382,
  More=94,NoMore=95,Gateway=450,Allow=552,Cleanup=560,Connection=563
 };
@@ -90,18 +92,20 @@ struct View {
 View view;
 struct ChannelsReply {uint32_t version,count;sheng_wifi_channel items[401];uint32_t zero;};
 static_assert(sizeof(ChannelsReply)==4824);
-sheng_wifi_channel channel(unsigned f){
- return {1,f==2484?14u:f<2500?(f-2407)/5:f<5000?(f-4000)/5:(f-5000)/5,f<2500?10u:18u};
+// Flags as in UniXNU-sheng's WifiLink.h: 8 2.4 GHz, 0x10 5 GHz, and the width.
+sheng_wifi_channel channel(unsigned f,unsigned width=20){
+ return {1,f==2484?14u:f<2500?(f-2407)/5:f<5000?(f-4000)/5:(f-5000)/5,
+         (f<2500?8u:0x10u)|(width==160?0x800u:width==80?0x400u:width==40?4u:2u)};
 }
 bool valid(const nw_bss_info &b){
  return b.ssid_len<=32 && b.ie_len<=sizeof b.ie && !(b.bssid[0]&1) &&
         ((b.freq_mhz>=2412 && b.freq_mhz<=2484) || (b.freq_mhz>=5000 && b.freq_mhz<5925));
 }
-void row(uint8_t *data,unsigned room,const nw_bss_info &b,unsigned age,uint64_t ns) {
+void row(uint8_t *data,unsigned room,const nw_bss_info &b,unsigned age,uint64_t ns,unsigned width=20) {
  // Build in the 0x3c00 kernel scratch space, return only the requested prefix.
  auto &r=*reinterpret_cast<sheng_wifi_scan_result *>(data);
  memset(&r,0,sizeof r);
- r.version=1;r.ch=channel(b.freq_mhz);r.rssi=b.signal_dbm;
+ r.version=1;r.ch=channel(b.freq_mhz,width);r.rssi=b.signal_dbm;
  r.noise_known=1;r.noise=-95;r.snr=r.rssi>-95?r.rssi+95:0;
  r.beacon_interval=b.beacon_int;r.capability=b.caps;
  memcpy(r.bssid,b.bssid,6);r.ssid_length=b.ssid_len;memcpy(r.ssid,b.ssid,b.ssid_len);
@@ -187,6 +191,8 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  count(0);
  bool linked=v.on && v.up && !v.disconnect;
  auto &b=v.current;
+ nw_link_now link={};
+ if(linked)nw_wifi_link_now(&link);
  auto bytes=[&](const void *src,unsigned size)->int {
   if(!n)return EINVAL;
   if(n>size)n=size;
@@ -207,9 +213,10 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  case Auth:w[2]=0x10;return bytes(w,16);
  case Mode:return scalar(1);
  case PowerSave:return scalar(0);
- case Rate:return scalar(0);
+ case Rate:return scalar(link.rate/10);
+ case Mcs:return scalar(link.mcs);
  case Result:note(AirResult);return scalar(v.result);
- case Phy:w[1]=0x9f;w[2]=linked?(b.freq_mhz<2500?8:2):0;return bytes(w,12);
+ case Phy:w[1]=0x9f;w[2]=!linked?0:link.kind==4?0x100:link.kind==3?0x80:link.kind==2?0x10:b.freq_mhz<2500?8:2;return bytes(w,12);
  case Caps:{
   note(AirCaps);
   uint8_t caps[12]={};
@@ -219,7 +226,9 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   if(counter(&pong_awdl)==1)caps[4]|=1;       // 32: there is an awdl0
   return bytes(caps,sizeof caps);
  }
- case Country:return bytes("XX",3); // firmware regulatory policy is authoritative
+ case Country:{   // for show: the rules are the firmware's
+  char letters[4]={};nw_wifi_country_get(letters);return bytes(letters,3);
+ }
  case Hardware:case Driver:{
   if(!n)return EINVAL;
   if(n>256)n=256;
@@ -230,7 +239,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  case Peer:return linked?bytes(b.bssid,6):ENOENT;
  case Channel:{
   if(!linked)return ENOENT;
-  auto c=channel(b.freq_mhz);memcpy(w+1,&c,sizeof c);return bytes(w,16);
+  auto c=channel(b.freq_mhz,link.width);memcpy(w+1,&c,sizeof c);return bytes(w,16);
  }
  case Rssi:case Noise:
   if(!linked && type==Rssi)return ENOENT;
@@ -257,7 +266,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   uint64_t ns=continuous();
   if(type==Current){
    if(!linked)return ENOENT;
-   note(AirCurrent);row(data,n,b,0,ns);
+   note(AirCurrent);row(data,n,b,0,ns,link.width);
   }else{
    unsigned generation=v.generation<<8;
    unsigned i=(*cursor&~255u)==generation?(*cursor&255):0;
@@ -267,7 +276,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
     bool same=linked && !memcmp(b.bssid,r.bssid,6);
     uint64_t age=same?0:r.age_ms+(ns>v.captured?(ns-v.captured)/1000000:0);
     if(age>60000)continue;
-    row(data,n,same?b:r,unsigned(age),ns);*cursor=generation|i;count(2);break;
+    row(data,n,same?b:r,unsigned(age),ns,same?link.width:20);*cursor=generation|i;count(2);break;
    }
   }
   if(n>sizeof(sheng_wifi_scan_result))n=sizeof(sheng_wifi_scan_result);
