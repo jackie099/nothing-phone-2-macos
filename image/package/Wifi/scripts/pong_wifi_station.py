@@ -168,7 +168,7 @@ static void own_rsn(u8 *out) {
   struct ieee80211_hdr''')
     span('/* Once a second while connected:', '/* ---- association results ---- */',
          (glue/'Rest.inc').read_text()+(glue/'Aggregate.inc').read_text()+(glue/'Personal.inc').read_text()+
-         (glue/'Rules.inc').read_text()+(glue/'Join.inc').read_text())
+         (glue/'Rules.inc').read_text()+(glue/'He.inc').read_text()+(glue/'Join.inc').read_text())
     span('void nw_sta_rx(struct sk_buff *skb)', '/* ---- the connection', (glue/'Receive.inc').read_text())
     replace('case NW_STA_UP: heartbeat(now);','case NW_STA_UP:')
     replace('if (C.hs_stage == 3) C.m4_done = 1;', 'if (C.hs_stage == 3 && acked) C.m4_done = 1;')
@@ -282,8 +282,14 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace(' g_vif->bss_conf.use_short_slot = true;', ' g_vif->bss_conf.use_short_slot = true; const u64 asked = nw_wifi_fix & 32 ? rules_join() : BSS_CHANGED_ERP_SLOT;')
     replace('BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT);', 'BSS_CHANGED_BEACON_INT | asked);')
     replace(' | WLAN_CAPABILITY_SHORT_SLOT_TIME;', ' | WLAN_CAPABILITY_SHORT_SLOT_TIME | (C.ap.freq < 4900 ? WLAN_CAPABILITY_SHORT_PREAMBLE : 0);')
+    # Wi-Fi 6, see He.inc.
+    replace('  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);', '  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);\n  he_say(skb);')
+    replace('  { int own_nss = 0;', '  { const int he_streams = he_peer(sta); if (he_streams > nss) nss = he_streams; }\n  { int own_nss = 0;')
+    replace('build_cap_ies(band); note_ap();', 'build_cap_ies(band); note_ap(); he_begin();')
+    replace('    if (set_sta_state(IEEE80211_STA_ASSOC)) {', '    const u64 fast = he_join(skb->data + 30, skb->len - 30);\n    if (set_sta_state(IEEE80211_STA_ASSOC)) {')
+    replace('BSS_CHANGED_BEACON_INT | asked);', 'BSS_CHANGED_BEACON_INT | asked | fast);')
     # Joins and leaves as Linux does them, see Join.inc.
-    replace('static void tx_frame(struct sk_buff *skb);','static void tx_frame(struct sk_buff *skb);\nextern unsigned nw_wifi_fix;\nstatic u8 number_of(void); static bool has_kinds(void); static void rules_begin(void); static u64 rules_join(void);\nstatic u32 home_channel(u32, const u8 *, unsigned);\nextern void PongWifiRandom(void *, size_t);')
+    replace('static void tx_frame(struct sk_buff *skb);','static void tx_frame(struct sk_buff *skb);\nextern unsigned nw_wifi_fix;\nstatic u8 number_of(void); static void he_say(struct sk_buff *); static int he_peer(struct ieee80211_sta *); static bool has_kinds(void); static void rules_begin(void); static u64 rules_join(void);\nstatic u32 home_channel(u32, const u8 *, unsigned);\nextern void PongWifiRandom(void *, size_t);')
     replace('int rsn_ok; u16 aid;', 'int rsn_ok, gone; bool kinds; u16 aid;')
     replace('  b.freq = st->freq; b.signal', """  b.freq = home_channel(st->freq, ie, len); if (!b.freq) return;
   b.signal""")

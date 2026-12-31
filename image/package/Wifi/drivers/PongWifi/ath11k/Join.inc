@@ -7,8 +7,9 @@
  *  4 the channel of a network is the one it names, not the one it was heard on
  *  8 a link ends in the order of mac80211
  * 16 the access point is told when we leave
- * 32 the network's rules for sending, Rules.inc */
-unsigned nw_wifi_fix = 63;
+ * 32 the network's rules for sending, Rules.inc
+ * 64 Wi-Fi 6, He.inc */
+unsigned nw_wifi_fix = 127;
 unsigned nw_wifi_ghost;          /* kern.pong_wifi_ghost: the next join, once, goes to an address that nobody has. 2: with the other band's rate too */
 unsigned nw_wifi_band;           /* kern.pong_wifi_band: 0 any, 2 or 5: joins only in that band */
 unsigned nw_wifi_join_acked[2];  /* authentication, association and goodbye frames that nobody / somebody acknowledged */

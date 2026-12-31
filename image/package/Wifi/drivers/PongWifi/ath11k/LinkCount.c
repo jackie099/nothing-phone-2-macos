@@ -50,14 +50,16 @@ void nw_wifi_rx_seen(unsigned type, unsigned width, unsigned streams, unsigned m
 
 enum { Old, OldSlow, Ht, Vht, He };                      /* the radio's names for the ways to send, as in kind[] */
 static unsigned best(void) { return peer.he ? He : peer.vht ? Vht : peer.ht ? Ht : Old; }
-/* 100 kbit/s. Data carriers times bits and coding of the step (in sixths), in 4 us or, with the short pause, 3.6 us. */
+/* 100 kbit/s. Data carriers times bits and coding of the step (in sixths), in 4 us or, with the short pause, 3.6 us. Wi-Fi 6: 12.8 us and a pause of
+ * 0.8, 1.6 or 3.2. */
 static unsigned rate_of(unsigned rate, unsigned streams) {
-  static const u16 old[8] = { 480, 240, 120, 60, 540, 360, 180, 90 }, slow[8] = { 110, 55, 20, 10, 110, 55, 20, 0 }, carriers[4] = { 52, 108, 234, 468 };
+  static const u16 old[8] = { 480, 240, 120, 60, 540, 360, 180, 90 }, slow[8] = { 110, 55, 20, 10, 110, 55, 20, 0 }, carriers[4] = { 52, 108, 234, 468 }, narrow[4] = { 234, 468, 980, 1960 }, wait[4] = { 816, 816, 864, 960 };
   static const u8 sixths[Rates] = { 3, 6, 9, 12, 18, 24, 27, 30, 36, 40, 45, 50 };
   unsigned type = rate >> 3 & 15, mcs = rate >> 11 & 15;
-  if (!(rate & 1) || type > Vht || mcs >= Rates) return 0;
+  if (!(rate & 1) || type > He || mcs >= Rates) return 0;
   if (type < Ht) return mcs < 8 ? (type ? slow : old)[mcs] : 0;
-  unsigned bits = carriers[rate >> 1 & 3] * sixths[mcs] * (streams ? streams : 1);
+  unsigned bits = (type == He ? narrow : carriers)[rate >> 1 & 3] * sixths[mcs] * (streams ? streams : 1);
+  if (type == He) return bits * 100 / wait[rate >> 9 & 3];
   return rate >> 9 & 1 ? bits * 100 / 216 : bits * 10 / 24; }
 /* The link for macOS, from any thread. The completion does not name the streams: the agreed ones, as Linux takes them (peer_nss). */
 void nw_wifi_link_now(struct nw_link_now *out) {

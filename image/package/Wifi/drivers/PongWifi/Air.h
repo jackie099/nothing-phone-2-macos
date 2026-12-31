@@ -228,7 +228,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
  case Rate:return scalar(link.rate/10);
  case Mcs:return scalar(link.mcs);
  case Result:note(AirResult);return scalar(v.result);
- case Phy:w[1]=0x9f;w[2]=!linked?0:link.kind==4?0x100:link.kind==3?0x80:link.kind==2?0x10:b.freq_mhz<2500?8:2;return bytes(w,12);
+ case Phy:w[1]=0x19f;w[2]=!linked?0:link.kind==4?0x100:link.kind==3?0x80:link.kind==2?0x10:b.freq_mhz<2500?8:2;return bytes(w,12);
  case Caps:{
   note(AirCaps);
   uint8_t caps[12]={};

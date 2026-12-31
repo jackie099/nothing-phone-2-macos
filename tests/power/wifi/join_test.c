@@ -3,7 +3,7 @@
  * and a model of what ath11k and the radio keep over a join. Made-up keys and addresses only. */
 static unsigned g_freq = 2437; static int plain;   /* the access point: 0 WPA2, 1 no password, 2 WEP, 3 says no password and has WPA2 */
 struct sk_buff; struct ieee80211_hw; struct ieee80211_vif; struct ieee80211_sta; struct ieee80211_bss_conf; struct ieee80211_hdr;
-static unsigned extra(unsigned char *); static int silent(struct ieee80211_hdr *, struct sk_buff *);
+static unsigned extra(unsigned char *), answer(unsigned char *); static int silent(struct ieee80211_hdr *, struct sk_buff *);
 static int op_sta(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, int, int);
 static void op_info(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_bss_conf *, unsigned long long);
 static void op_cfg(struct ieee80211_hw *, struct ieee80211_vif *, unsigned long long);
@@ -26,20 +26,20 @@ static int op_sta(struct ieee80211_hw *hw, struct ieee80211_vif *v, struct ieee8
   if (from == 0 && to == 1) { CHECK(!started && !vdev_up, "started twice"); started = 1; used_rate = kept_rate; }   /* ath11k_mac_start_vdev_delay */
   if (from == 1 && to == 0) { CHECK(started, "stopped, not started"); started = 0; }
   return 0; }
-static struct { int warn, quick, slot; char q[4][32]; } radio; static u64 told; static int calls;   /* what the radio goes by */
+static struct { int warn, quick, slot; char q[4][32]; } radio; static u64 told; static int calls, color, calls_mu;   /* what the radio goes by */
 static void op_info(struct ieee80211_hw *hw, struct ieee80211_vif *v, struct ieee80211_bss_conf *b, unsigned long long c) {
   if (c & BSS_CHANGED_BASIC_RATES) {   /* ath11k_recalculate_mgmt_rate: needs the channel, takes the lowest */
     CHECK(b->chanctx_conf && b->basic_rates && b->beacon_int == 100, "channel, rates and interval are there"); t(started ? "rates*" : "rates");
     kept_rate = b->chanctx_conf->def.chan->band == NL80211_BAND_5GHZ ? Ofdm6 : (b->basic_rates & 15) ? Cck1 : Ofdm6; if (started) used_rate = kept_rate; }
   else t("info");
-  told |= c; if (c & BSS_CHANGED_ERP_CTS_PROT) radio.warn = b->use_cts_prot; if (c & BSS_CHANGED_ERP_PREAMBLE) radio.quick = b->use_short_preamble; if (c & BSS_CHANGED_ERP_SLOT) radio.slot = b->use_short_slot; }
+  told |= c; if (c & BSS_CHANGED_HE_BSS_COLOR) { color = b->he_bss_color.color; CHECK(b->he_support && v->cfg.assoc && !vdev_up, "in the order of Linux"); } if (c & BSS_CHANGED_ERP_CTS_PROT) radio.warn = b->use_cts_prot; if (c & BSS_CHANGED_ERP_PREAMBLE) radio.quick = b->use_short_preamble; if (c & BSS_CHANGED_ERP_SLOT) radio.slot = b->use_short_slot; }
 static int op_rules(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned link, unsigned short ac, const struct ieee80211_tx_queue_params *p) {
-  CHECK(!link && ac < 4 && p->aifs >= 2 && !p->uapsd && !p->mu_edca, "rules for a kind"); calls++; snprintf(radio.q[ac], 32, "%d/%d/%d/%d", p->aifs, p->cw_min, p->cw_max, p->txop); return 0; }
+  CHECK(!link && ac < 4 && p->aifs >= 2 && !p->uapsd, "rules for a kind"); calls++; calls_mu += p->mu_edca; static const int no[] = { 3, 2, 0, 1 }; if (p->mu_edca) CHECK(p->mu_edca_param_rec.mu_edca_timer == 8 && p->mu_edca_param_rec.aifsn >> 5 == no[ac], "for its kind"); snprintf(radio.q[ac], 32, "%d/%d/%d/%d", p->aifs, p->cw_min, p->cw_max, p->txop); return 0; }
 static void op_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned long long c) { if (!(c & BSS_CHANGED_ASSOC)) return; t(v->cfg.assoc ? "up" : "down"); CHECK(vdev_up != v->cfg.assoc, "up or down twice"); vdev_up = v->cfg.assoc; }
 static void op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned q, bool drop) { CHECK(!drop, "flush"); t("flush"); waiting = 0; }
 void key_call(int what) { if (what) t(what == 1 ? "key" : "nokey"); }
 /* What the radio does with a frame. A 5 GHz radio has no CCK: this is where we think the firmware stops. */
-static int data_out, data_clear, said_ht, said_wmm, said_caps, number;
+static int data_out, data_clear, said_ht, said_wmm, said_caps, number; static u8 said_he[64];   /* the element */
 static int silent(struct ieee80211_hdr *h, struct sk_buff *skb) {
   if (skb->mark == 1) { data_out++; number = skb->priority; data_clear += !IEEE80211_SKB_CB(skb)->control.hw_key; return 1; }
   if (!ieee80211_is_mgmt(h->frame_control) || ieee80211_is_action(h->frame_control)) return 0;
@@ -49,13 +49,19 @@ static int silent(struct ieee80211_hdr *h, struct sk_buff *skb) {
   if (ieee80211_is_auth(h->frame_control)) { auths++; if (auths == 1) t("auth"); }
   if (!answers || memcmp(h->addr1, AP, 6)) return 1;
   if (ieee80211_is_assoc_req(h->frame_control)) { t("assoc"); const u8 *e = cfg80211_find_ie(WLAN_EID_HT_CAPABILITY, skb->data + 28, skb->len - 28); said_ht = e ? e[2] | e[3] << 8 : -1;
+    e = cfg80211_find_ext_ie(WLAN_EID_EXT_HE_CAPABILITY, skb->data + 28, skb->len - 28); memset(said_he, 0, sizeof said_he); if (e) memcpy(said_he, e, e[1] + 2);
     said_caps = skb->data[24] | skb->data[25] << 8; const struct element *w = cfg80211_find_vendor_elem(0x50f2, 2, skb->data + 28, skb->len - 28); said_wmm = w && w->datalen == 7 && !w->data[4] && w->data[5] == 1; } return 0; }
 static char lines[4 << 20]; static void heard_line(const char *s) { strlcat(lines, s, sizeof lines); strlcat(lines, "\n", sizeof lines); }
 
 /* ---- beacons ---- */
 static struct { int ds, ht, dslen, htlen; } say = { -1, -1, 1, 22 };
+/* What makes a network one of Wi-Fi 6: the abilities of n and ac, its own, its rules, the ones for many at once, and the width (80 MHz on 153). */
+static struct { unsigned on; int refuses; unsigned char e[7][64]; } six = { 0, 0, { { 45, 26, 0xef, 9, 0x17, 255, 255 }, { 191, 12, 0xb2, 0x59, 0x82, 0x33, 0xfa, 255 },
+  { 255, 28, 35, 5, 0, 0, 0x18, 0, 0, 0x44, 0x20, 2, 0xc0, 0x0f, 0, 0x80, 0, 0, 0, 0, 0xfa, 0xff, 0xfa, 0xff, 0x39, 0x1c, 0xc7, 0x71, 0x1c, 7 }, { 255, 7, 36, 0x14, 0x34, 0, 0x29, 0xfc, 0xff },
+  { 255, 14, 38, 3, 0, 0xa4, 8, 0x21, 0xa4, 8, 0x42, 0x43, 8, 0x62, 0x32, 8 }, { 192, 5, 1, 155, 0, 0, 0 }, { 61, 22, 153, 5 } } };
+static unsigned answer(unsigned char *b) { memcpy(b, "\x11\x04\0\0\x01\xc0", 6); if (!(six.on & 4) || six.refuses) return 6; memcpy(b + 6, six.e[2], six.e[2][1] + 2); return 8 + six.e[2][1]; }
 static unsigned char wmm[26] = { 221, 24, 0, 0x50, 0xf2, 2, 1, 1 }; static int says_wmm, erp = -1;
-static unsigned extra(unsigned char *b) { unsigned n = 0; if (says_wmm) { memcpy(b + n, wmm, 26); n += 26; } if (erp >= 0) { b[n++] = 42; b[n++] = 1; b[n++] = erp; } if (say.ds >= 0) { b[n++] = 3; b[n++] = say.dslen; for (int i = 0; i < say.dslen; i++) b[n++] = say.ds; } if (say.ht >= 0) { b[n++] = 61; b[n++] = say.htlen; memset(b + n, 0, say.htlen); if (say.htlen) b[n] = say.ht; n += say.htlen; } return n; }
+static unsigned extra(unsigned char *b) { unsigned n = 0; if (says_wmm) { memcpy(b + n, wmm, 26); n += 26; } for (int i = 0; i < 7; i++) if (six.on >> i & 1) { memcpy(b + n, six.e[i], six.e[i][1] + 2); n += six.e[i][1] + 2; } if (erp >= 0) { b[n++] = 42; b[n++] = 1; b[n++] = erp; } if (say.ds >= 0) { b[n++] = 3; b[n++] = say.dslen; for (int i = 0; i < say.dslen; i++) b[n++] = say.ds; } if (say.ht >= 0) { b[n++] = 61; b[n++] = say.htlen; memset(b + n, 0, say.htlen); if (say.htlen) b[n] = say.ht; n += say.htlen; } return n; }
 static void hear(unsigned mhz, int ds, int ht) { g_freq = mhz; say.ds = ds; say.ht = ht; beacon(); }
 static void leave(void) { nw_wifi_disconnect(); spin(5); g_nbss = 0; trace[0] = 0; auths = 0; dead = 0; answers = 1; lost = 0; done = -1; }
 static void start(void) { ap.idx = 1; auto_ack = 1; m4_pending = 0; new_gtk(1); nw_wifi_connect_pmk((const u8 *)SSID, strlen(SSID), 0, ap.pmk); spin(5); }
@@ -65,15 +71,15 @@ static void whole(unsigned mhz) {   /* one full join there */
 #define IS(want) CHECK(!strcmp(trace, want), "\n  %s\nnot\n  %s", trace, want)
 
 static void order(void) {
-  nw_wifi_fix = 63; whole(5765); IS("rates 0>1 info auth 1>2 assoc 2>3 rates* up key 3>4 "); CHECK(nw_wifi_join_acked[0] + nw_wifi_join_acked[1] >= 0, "counts");
+  nw_wifi_fix = 127; whole(5765); IS("rates 0>1 info auth 1>2 assoc 2>3 rates* up key 3>4 "); CHECK(nw_wifi_join_acked[0] + nw_wifi_join_acked[1] >= 0, "counts");
   trace[0] = 0; nw_wifi_disconnect(); spin(5); IS("bye flush nokey nokey 4>3 3>2 2>1 1>0 down "); CHECK(!started && !vdev_up && !lost, "all undone");
   nw_wifi_fix = 0; whole(5765); IS("0>1 info auth 1>2 assoc 2>3 rates* up key 3>4 "); trace[0] = 0; nw_wifi_disconnect(); spin(5); IS("nokey nokey down 4>3 3>2 2>1 1>0 ");
   nw_wifi_fix = 8; whole(5765); trace[0] = 0; nw_wifi_disconnect(); spin(5); IS("nokey nokey 4>3 3>2 2>1 1>0 down "); nw_wifi_fix = 16; whole(5765); trace[0] = 0; nw_wifi_disconnect(); spin(5); IS("bye flush nokey nokey down 4>3 3>2 2>1 1>0 ");
   /* the way is the same however the switch stands at the end */
-  for (int a = 0; a < 64; a++) for (int b = 0; b < 64; b += 9) { nw_wifi_fix = a; whole(a & 1 ? 5765 : 2437); nw_wifi_fix = b; nw_wifi_disconnect(); spin(5); CHECK(!started && !vdev_up && !C.sta && !C.ctx, "%d %d", a, b); }
-  nw_wifi_fix = 63; }
+  for (int a = 0; a < 128; a += 3) for (int b = 0; b < 128; b += 17) { nw_wifi_fix = a; whole(a & 1 ? 5765 : 2437); nw_wifi_fix = b; nw_wifi_disconnect(); spin(5); CHECK(!started && !vdev_up && !C.sta && !C.ctx, "%d %d", a, b); }
+  nw_wifi_fix = 127; }
 static void who_leaves(void) {
-  nw_wifi_fix = 63; whole(2437); trace[0] = 0; u8 r[2] = { 3, 0 }; mgmt(IEEE80211_STYPE_DEAUTH, r, 2); CHECK(lost == 1, "ended by the access point"); IS("nokey nokey 4>3 3>2 2>1 1>0 down ");
+  nw_wifi_fix = 127; whole(2437); trace[0] = 0; u8 r[2] = { 3, 0 }; mgmt(IEEE80211_STYPE_DEAUTH, r, 2); CHECK(lost == 1, "ended by the access point"); IS("nokey nokey 4>3 3>2 2>1 1>0 down ");
   whole(2437); trace[0] = 0; { u64 at = g_ms; while (!lost && g_ms - at < 9000) { nw_wifi_data_unacked++; nw_sta_run(); lx_pump(); g_ms += 10; } } CHECK(lost == 1, "silent"); IS("nokey nokey 4>3 3>2 2>1 1>0 down ");
   whole(2437); trace[0] = 0; leave(); whole(2437); CHECK(C.gone == 0, "a new link knows nothing of it"); trace[0] = 0; nw_wifi_disconnect(); spin(5); CHECK(strstr(trace, "bye"), "said");
   /* ended while the keys are awaited, and given up by us */
@@ -91,18 +97,18 @@ static void ghosts(void) {
     leave(); nw_wifi_fix = fix; kept_rate = 0; whole(five ? 5765 : 2437); leave(); hear(five ? 5765 : 2437, -1, -1); nw_wifi_ghost = kind; start(); CHECK(auths == 1 && !nw_wifi_ghost && memcmp(last_to, AP, 6) && last_to[0] == 2 && C.state == NW_STA_AUTH, "to nobody, once");
     CHECK(dead == (kind == 2 && !fix && five), "kind %d fix %d five %d", kind, fix, five); spin(4000); CHECK(done == NW_RES_TIMEOUT && auths == 8 && !started, "ends as with an access point that is gone");
     whole(five ? 5765 : 2437); CHECK(!memcmp(last_to, AP, 6), "the next one is real"); }
-  nw_wifi_fix = 63; }
+  nw_wifi_fix = 127; }
 static u32 at(unsigned mhz, int ds, int ht) { leave(); hear(mhz, ds, ht); return g_nbss ? g_bss[0].freq : 0; }
 static void channels(void) {
-  nw_wifi_fix = 63; for (int own = 1; own < 14; own++) for (int off = -3; off < 4; off++) { int h = own + off; if (h < 1 || h > 13) continue; int want = own > 11 ? (h == own ? 2407 + 5 * own : 0) : 2407 + 5 * own;   /* the model's radio has 1 to 11, and 12 disabled */
+  nw_wifi_fix = 127; for (int own = 1; own < 14; own++) for (int off = -3; off < 4; off++) { int h = own + off; if (h < 1 || h > 13) continue; int want = own > 11 ? (h == own ? 2407 + 5 * own : 0) : 2407 + 5 * own;   /* the model's radio has 1 to 11, and 12 disabled */
     CHECK(at(2407 + 5 * h, own, -1) == want, "network on %d heard on %d: %u", own, h, g_nbss ? g_bss[0].freq : 0); CHECK(at(2407 + 5 * h, -1, own) == want, "the same from HT operation"); }
   CHECK(at(2432, 6, 9) == 2437, "the first element counts"); CHECK(at(2432, -1, -1) == 2432, "nothing said"); CHECK(at(2437, 14, -1) == 0, "14"); CHECK(at(2437, 0, -1) == 0 && at(2437, 200, -1) == 0, "nonsense");
   say.dslen = 0; CHECK(at(2432, 6, -1) == 2432, "empty"); say.dslen = 2; CHECK(at(2432, 6, 7) == 2442, "damaged, then the next"); say.dslen = 1; say.htlen = 21; CHECK(at(2432, -1, 7) == 2432, "short"); say.htlen = 22;
   CHECK(at(5765, -1, 153) == 5765 && at(5765, -1, 157) == 5785 && at(5765, 36, -1) == 5180 && at(5765, -1, 99) == 5765, "5 GHz: an unknown one is ignored, not the network");
-  nw_wifi_fix = 27; CHECK(at(2432, 6, -1) == 2432, "switch off"); nw_wifi_fix = 63;
+  nw_wifi_fix = 27; CHECK(at(2432, 6, -1) == 2432, "switch off"); nw_wifi_fix = 127;
   /* one network, not three; the strength of its own channel stays */
   leave(); hear(2432, 6, -1); CHECK(g_nbss == 1 && g_bss[0].signal == -47, "first heard beside"); g_bss[0].signal = -30; hear(2442, 6, -1); CHECK(g_nbss == 1 && g_bss[0].signal == -30, "beside: not taken"); hear(2437, 6, -1); CHECK(g_nbss == 1 && g_bss[0].signal == -47, "on it: taken");
-  nw_wifi_fix = 0; leave(); hear(2432, 6, -1); hear(2442, 6, -1); hear(2437, 6, -1); CHECK(g_nbss == 3, "the old way"); nw_wifi_fix = 63; say.ds = -1; }
+  nw_wifi_fix = 0; leave(); hear(2432, 6, -1); hear(2442, 6, -1); hear(2437, 6, -1); CHECK(g_nbss == 3, "the old way"); nw_wifi_fix = 127; say.ds = -1; }
 static void bands(void) {
   for (int b = 0; b < 6; b++) { if (b != 0 && b != 2 && b != 5) continue; leave(); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); g_bss[b == 5].signal = -80; nw_wifi_band = b; start(); CHECK(b ? (C.ap.freq > 4900) == (b == 5) : C.ap.freq == 5765, "band %d: %u", b, C.ap.freq); }
   leave(); hear(5765, -1, -1); nw_wifi_band = 2; start(); CHECK(done == NW_RES_NOT_FOUND && !auths, "nothing there"); nw_wifi_band = 0; }
@@ -177,7 +183,32 @@ static void rules_asked(void) {
   set_wmm(1, usual); wmm[1] = 23; whole(5765); CHECK(!said_wmm, "too short"); wmm[1] = 24;
   { u8 r[16]; memcpy(r, usual, 16); r[0] = 0; set_wmm(1, r); whole(5765); RADIO("2/3/7/47", "2/7/15/94", "2/15/1023/0", "7/15/1023/0");
     r[1] = 0xa5; set_wmm(1, r); whole(5765); RADIO("2/3/7/47", "2/7/15/94", "2/31/1023/0", "7/15/1023/0"); }   /* another network, with the number of the one before */
-  nw_wifi_fix = 31; calls = 0; whole(2437); CHECK(!calls && radio.slot && C.sta->wme && !kind(3), "switched off"); beacon(); CHECK(!calls, "switched off"); nw_wifi_fix = 63; leave(); says_wmm = 0; }
+  nw_wifi_fix = 31; calls = 0; whole(2437); CHECK(!calls && radio.slot && C.sta->wme && !kind(3), "switched off"); beacon(); CHECK(!calls, "switched off"); nw_wifi_fix = 127; leave(); says_wmm = 0; }
+/* Wi-Fi 6 when both can, and with what both can. */
+static struct ieee80211_sband_iftype_data ours6[2];
+#define PEER C.sta->deflink.he_cap
+static void wifi6(void) {
+  static const u8 usual[16] = { 0x03, 0xa4, 0, 0, 0x27, 0xa4, 0, 0, 0x42, 0x43, 94, 0, 0x62, 0x32, 47, 0 };
+  struct ieee80211_sta_he_cap *o = &ours6[1].he_cap; const typeof(six) good = six; struct ieee80211_supported_band *five = g_hw->wiphy->bands[NL80211_BAND_5GHZ], *two = g_hw->wiphy->bands[NL80211_BAND_2GHZ]; const typeof(*five) was5 = *five, was2 = *two;
+  for (int i = 0; i < 2; i++) { ours6[i].types_mask = BIT(NL80211_IFTYPE_STATION); struct ieee80211_sta_he_cap *h = &ours6[i].he_cap; h->has_he = true; memcpy(&h->he_cap_elem, "\x03\0\0\x18\0\0" "\x4c\x20\x02\xc0\x6f\x1b\x80\x18\xca\0\0", 17);
+    h->he_mcs_nss_supp = (struct ieee80211_he_mcs_nss_supp){ cpu_to_le16(0xfffa), cpu_to_le16(0xfffa), cpu_to_le16(0xfffa), cpu_to_le16(0xfffa), cpu_to_le16(0xffff), cpu_to_le16(0xffff) }; memcpy(h->ppe_thres, "\x39\x1c\xc7\x71\x1c\x07", 6);
+    struct ieee80211_supported_band *b = i ? five : two; ieee80211_set_sband_iftype_data(b, (&ours6[i])); b->n_iftype_data = 1; b->ht_cap.ht_supported = b->vht_cap.vht_supported = true; b->ht_cap.mcs.rx_mask[0] = b->ht_cap.mcs.rx_mask[1] = 255; b->ht_cap.cap = 0x9ef; b->vht_cap.vht_mcs.rx_mcs_map = b->vht_cap.vht_mcs.tx_mcs_map = cpu_to_le16(0xfffa); }
+  set_wmm(1, usual); six.on = 127; calls_mu = 0; color = -1; told = 0; whole(5765); const struct ieee80211_bss_conf *b = &g_vif->bss_conf;
+  CHECK(PEER.has_he && b->he_support && C.sta->deflink.rx_nss == 2 && g_width == NL80211_CHAN_WIDTH_80, "Wi-Fi 6, width %d, %d streams", g_width, C.sta->deflink.rx_nss);
+  CHECK(said_he[0] == 255 && said_he[1] == 1 + 17 + 4 + 6 && said_he[2] == 35 && said_he[9] == 0x44 && !memcmp(said_he + 20, "\xfa\xff\xfa\xff\x39", 5), "what we say: %d bytes, width %x", said_he[1], said_he[9]);
+  CHECK(calls_mu == 4 && color == 0x29 && b->he_oper.params == 0x29003414 && b->he_oper.nss_set == 0xfffc && b->htc_trig_based_pkt_ext == 4 && b->frame_time_rts_th == 0x341 && b->he_bss_color.enabled, "its rules: color %x, %x %x %x", color, b->he_oper.params, b->htc_trig_based_pkt_ext, b->frame_time_rts_th);
+  CHECK(PEER.he_mcs_nss_supp.rx_mcs_80 == 0xfffa && PEER.he_mcs_nss_supp.rx_mcs_160 == 0xffff && !memcmp(PEER.ppe_thres, "\x39\x1c\xc7\x71\x1c\x07", 6), "what both can"); CHECK(ba_limit() == 256, "window"); calls = 0; beacon(); CHECK(!calls, "nothing new"); six.e[4][3] = 4; beacon(); CHECK(calls == 4, "new rules for many"); six = good;
+  /* less on either side */
+  six.on = 127; o->he_mcs_nss_supp.tx_mcs_80 = cpu_to_le16(0xfffd); whole(5765); CHECK(PEER.has_he && PEER.he_mcs_nss_supp.rx_mcs_80 == 0xfffd && PEER.he_mcs_nss_supp.tx_mcs_80 == 0xfffa, "our sending"); o->he_mcs_nss_supp.tx_mcs_80 = cpu_to_le16(0xfffa);
+  six.e[2][20] = 0xfe; whole(5765); CHECK(PEER.has_he && PEER.he_mcs_nss_supp.rx_mcs_80 == 0xfffe, "one stream there"); six = good; six.on = 95; six.e[6][3] = 0; whole(5765); CHECK(PEER.has_he && !(said_he[9] & 0x1c) && g_width == NL80211_CHAN_WIDTH_20, "narrow: %x", said_he[9]);
+  six.on = 93; six.e[6][2] = 6; whole(2437); CHECK(PEER.has_he && !(said_he[9] & 0x1a), "2.4 GHz"); six = good; six.on = 127;
+#define NONE(why) do { whole(5765); CHECK(!C.sta->deflink.he_cap.has_he && !g_vif->bss_conf.he_support && !said_he[0] && ba_limit() == 64, why); six = good; six.on = 127; } while (0)
+  six.on = 127 & ~4; NONE("it has none"); six.on = 127 & ~8; NONE("without its rules"); six.on = 127 & ~1; NONE("without n"); six.on = 127 & ~2; NONE("without ac"); says_wmm = 0; NONE("without kinds"); says_wmm = 1;
+  six.e[2][20] = 0xff; NONE("not one stream"); six.e[3][7] = 0; NONE("it asks everybody for four streams and has two"); six.e[3][7] = 0xfe; six.e[2][20] = six.e[2][22] = 0xfa; o->he_mcs_nss_supp.rx_mcs_80 = cpu_to_le16(0xfffd); NONE("it asks for more than we have"); o->he_mcs_nss_supp.rx_mcs_80 = cpu_to_le16(0xfffa);
+  six.e[2][1] = 27; NONE("its padding is cut off"); six.e[2][1] = 22; NONE("all of its padding is missing"); six.e[2][1] = 21; NONE("half its steps"); nw_wifi_fix = 63; NONE("switched off"); nw_wifi_fix = 127;
+  six.e[3][7] = six.e[3][8] = 0; whole(5765); CHECK(PEER.has_he, "all zeroes is a known mistake"); six = good; six.on = 127; six.e[3][6] = 0xa9; color = -1; whole(5765); CHECK(PEER.has_he && color == -1, "its color is off"); six = good;
+  six.on = 127; six.refuses = 1; color = -1; whole(5765); CHECK(said_he[0] && !PEER.has_he && !g_vif->bss_conf.he_support && color == -1 && ba_limit() == 64, "refused in the answer"); six.refuses = 0;
+  whole(5765); CHECK(PEER.has_he, "and again"); six.on = 0; whole(5765); CHECK(!PEER.has_he && !g_vif->bss_conf.he_support && !said_he[0], "nothing of it in the next one"); leave(); says_wmm = 0; *five = was5; *two = was2; }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -194,4 +225,4 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_wifi_first_mhz = 5765; nw_sta_ready(hw); spin(5); CHECK(looked.n == 1 && looked.mhz == 5765, "the first scan"); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(open_network); RUN(both_antennas); RUN(rules_asked); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(open_network); RUN(both_antennas); RUN(rules_asked); RUN(wifi6); RUN(words); return 0; }

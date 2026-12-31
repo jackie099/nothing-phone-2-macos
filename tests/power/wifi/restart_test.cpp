@@ -250,7 +250,7 @@ static void told(){up();
  for(int type:{Air::Row,Air::Scan,Air::Multiple,Air::Associate,Air::Connection,Air::Result})CHECK(!pong_air_public(type),"changes something, or has one reader: %d",type);
  for(int type=0;type<600;type++)CHECK(pong_air_public(type)<=2&&(type<400||!pong_air_public(type)),"only what is known: %d",type);
  uint32_t w[6]={};auto asks=[&](int type,unsigned n){memset(w,0,sizeof w);return air(false,type,n,reinterpret_cast<uint8_t *>(w));};
- CHECK(!asks(Air::Channel,16)&&w[2]==153&&w[3]==0x410,"channel %u flags %x",w[2],w[3]);CHECK(!asks(Air::Phy,12)&&w[1]==0x9f&&w[2]==0x80,"mode %x",w[2]);
+ CHECK(!asks(Air::Channel,16)&&w[2]==153&&w[3]==0x410,"channel %u flags %x",w[2],w[3]);CHECK(!asks(Air::Phy,12)&&w[1]==0x19f&&w[2]==0x80,"mode %x",w[2]);
  CHECK(!asks(Air::Rate,8)&&w[1]==780,"rate %u",w[1]);CHECK(!asks(Air::Mcs,8)&&w[1]==9,"step %u",w[1]);CHECK(!asks(Air::Country,3)&&!memcmp(w,"DE",3),"country");
  CHECK(!asks(Air::Channels,1000)&&w[4]==0x92,"a channel of the list is 20 MHz: %x",w[4]);
  CHECK(!power(0),"off");IOSleep(300);CHECK(asks(Air::Channel,16)==ENOENT,"no channel");CHECK(!asks(Air::Rate,8)&&!w[1],"no rate");CHECK(!asks(Air::Phy,12)&&!w[2],"no mode");}

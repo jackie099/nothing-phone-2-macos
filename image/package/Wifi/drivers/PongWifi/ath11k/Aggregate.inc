@@ -12,7 +12,8 @@ static unsigned ba_last[7];      /* last request: tid, frames, immediate, A-MSDU
 static unsigned ap_seen[5];      /* the access point's elements: HT, VHT, HE, their length, our width */
 static unsigned ba_limit(void){
   unsigned n=__atomic_load_n(&nw_wifi_agg,__ATOMIC_RELAXED);
-  return n==1||n>IEEE80211_MAX_AMPDU_BUF_HT?IEEE80211_MAX_AMPDU_BUF_HT:n;
+  const unsigned most=C.sta&&C.sta->deflink.he_cap.has_he?IEEE80211_MAX_AMPDU_BUF_HE:IEEE80211_MAX_AMPDU_BUF_HT;   /* as ieee80211_rx_agg_session... of Linux */
+  return n==1||n>most?most:n;
 }
 static void back_frame(const u8 *body,unsigned n){
   struct sk_buff *skb=new_frame(12);

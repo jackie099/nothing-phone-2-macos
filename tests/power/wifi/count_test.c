@@ -26,9 +26,11 @@ int main(void) {
   /* sent: 100 transmissions of 10, every tenth frame twice; two without a rate */
   for (unsigned p = 1; p <= 100; p++) for (int m = 0; m < 10; m++) nw_wifi_tx_seen(p, m ? 1 : 2, 1, p < 100 ? 1 | 2 << 1 | 3 << 3 | 7 << 11 : 0);
   nw_wifi_tx_seen(101, 200, 0, 0); CHECK(value(4, "framesPerPpdu", 3) == 100 && value(4, "framesPerPpdu", 0) == 1 && value(4, "tries", 1) == 100 && value(4, "tries", 4) == 1 && value(4, "acked", 0) == 1000 && value(4, "width", 2) == 990, "%s", text); CHECK(strstr(line(5), " ac/7=990"), "%s", text);
-  /* what macOS shows. The tables of 802.11: 11ac 80 MHz two streams step 9 with the short pause 866.6 Mbit/s, 11n 40 MHz step 7 one stream 135 */
+  /* what macOS shows. The tables of 802.11: 11ac 80 MHz two streams step 9 with the short pause 866.6 Mbit/s, 11n 40 MHz step 7 one stream 135,
+   * 11ax 80 MHz two streams step 11 with the shortest pause 1201 */
   static const struct { unsigned ht, vht, he, streams, type, bw, sgi, mcs, kind, rate; } r[] = { { 1, 1, 0, 2, 3, 2, 1, 9, 3, 8666 }, { 1, 1, 0, 1, 3, 2, 0, 7, 3, 2925 }, { 1, 1, 0, 2, 3, 0, 0, 8, 3, 1560 },
-    { 1, 0, 0, 1, 2, 1, 0, 7, 2, 1350 }, { 1, 0, 0, 2, 2, 0, 1, 7, 2, 1444 }, { 0, 0, 0, 1, 0, 0, 0, 4, 0, 540 }, { 0, 0, 0, 1, 1, 0, 0, 0, 0, 110 }, { 1, 1, 0, 2, 0, 0, 0, 3, 3, 0 }, { 1, 1, 0, 2, 3, 2, 0, 15, 3, 0 }, { 1, 1, 1, 2, 4, 2, 0, 9, 4, 0 } };
+    { 1, 0, 0, 1, 2, 1, 0, 7, 2, 1350 }, { 1, 0, 0, 2, 2, 0, 1, 7, 2, 1444 }, { 0, 0, 0, 1, 0, 0, 0, 4, 0, 540 }, { 0, 0, 0, 1, 1, 0, 0, 0, 0, 110 }, { 1, 1, 0, 2, 0, 0, 0, 3, 3, 0 }, { 1, 1, 0, 2, 3, 2, 0, 15, 3, 0 }, { 1, 1, 1, 2, 4, 2, 0, 9, 4, 9607 },
+    { 1, 1, 1, 2, 4, 2, 0, 11, 4, 12009 }, { 1, 1, 1, 1, 4, 0, 3, 7, 4, 731 }, { 1, 1, 1, 2, 4, 1, 2, 11, 4, 5416 } };
   for (unsigned i = 0; i < ARRAY_SIZE(r); i++) { struct nw_link_now now; nw_wifi_peer_seen("x", r[i].streams, r[i].ht, r[i].vht, r[i].he, 80, 0, 0, 0); nw_wifi_link_now(&now); CHECK(!now.rate && now.width == 80 && now.kind == r[i].kind, "before the first frame");
     nw_wifi_tx_seen(i, 1, 1, 1 | r[i].bw << 1 | r[i].type << 3 | r[i].sgi << 9 | r[i].mcs << 11); nw_wifi_link_now(&now); CHECK(now.rate == r[i].rate, "%u: %u", i, now.rate);
     nw_wifi_tx_seen(i, 1, 1, 0); if (r[i].ht) nw_wifi_tx_seen(i, 1, 1, 1); nw_wifi_link_now(&now); CHECK(now.rate == r[i].rate, "a frame without a rate, or a slow broadcast, changes nothing"); }

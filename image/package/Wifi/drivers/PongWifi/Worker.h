@@ -245,9 +245,9 @@ void worker(void *automatic,wait_result_t) {
   // Before the first join: a new handshake needs the PMK of this one.
   PE_parse_boot_argn("pong-wifi-rekey",&nw_wifi_rekey,sizeof nw_wifi_rekey);
   unsigned agg=0;
-  if(PE_parse_boot_argn("pong-wifi-agg",&agg,sizeof agg)&&agg<=64)__atomic_store_n(&nw_wifi_agg,agg,__ATOMIC_RELAXED);
+  if(PE_parse_boot_argn("pong-wifi-agg",&agg,sizeof agg)&&agg<=256)__atomic_store_n(&nw_wifi_agg,agg,__ATOMIC_RELAXED);
   unsigned fix=0;
-  if(PE_parse_boot_argn("pong-wifi-fix",&fix,sizeof fix)&&fix<=63)__atomic_store_n(&nw_wifi_fix,fix,__ATOMIC_RELAXED);
+  if(PE_parse_boot_argn("pong-wifi-fix",&fix,sizeof fix)&&fix<=127)__atomic_store_n(&nw_wifi_fix,fix,__ATOMIC_RELAXED);
   unsigned most=0;
   if(PE_parse_boot_argn("pong-wifi-restart",&most,sizeof most)&&most<=MostRestarts)__atomic_store_n(&pong_wifi_restart,most,__ATOMIC_RELAXED);
   unsigned sleeps=1;

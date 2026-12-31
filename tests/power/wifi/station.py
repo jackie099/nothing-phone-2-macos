@@ -18,7 +18,7 @@ room = [('st->freq = 2437', 'st->freq = g_freq'), ('u8 b[200] = { 0 }; unsigned 
         ('memcpy(b + n, RSN, 22); n += 22;\n', 'memcpy(b + n, RSN, 22); n += 22; n += extra(b + n);\n')]
 harness('harness.inc', room + [('.set_key = op_setkey,', '.set_key = op_setkey, .ampdu_action = op_ampdu,'),
         ('  if (ieee80211_is_auth(h->frame_control))', '  if (ieee80211_is_action(h->frame_control)) on_air(skb);\n  else if (ieee80211_is_auth(h->frame_control))')])
-harness('join.inc', room + [('b[10] = 0x11; b[11] = 4;', 'b[10] = (plain & 1 ? 1 : 0x11) | more; b[11] = more ? more >> 8 : 4;'), ('memcpy(b + n, RSN, 22); n += 22;', 'if (!(plain % 3)) { memcpy(b + n, RSN, 22); n += 22; }'),
+harness('join.inc', room + [('mgmt(IEEE80211_STYPE_ASSOC_RESP, "\\x11\\x04\\0\\0\\x01\\xc0", 6);', '{ u8 b[80]; mgmt(IEEE80211_STYPE_ASSOC_RESP, b, answer(b)); }'), ('b[10] = 0x11; b[11] = 4;', 'b[10] = (plain & 1 ? 1 : 0x11) | more; b[11] = more ? more >> 8 : 4;'), ('memcpy(b + n, RSN, 22); n += 22;', 'if (!(plain % 3)) { memcpy(b + n, RSN, 22); n += 22; }'),
         ('CHECK(e && !memcmp(e, RSN, 22), "the ciphers we ask for");', 'CHECK(plain ? !e && !(skb->data[24] & 0x10) : e && !memcmp(e, RSN, 22) && skb->data[24] & 0x10, "the ciphers we ask for");'),
         ('.sta_state = (void *)op_zero, .link_info_changed = (void *)op_none', '.sta_state = (void *)op_sta, .link_info_changed = (void *)op_info, .conf_tx = (void *)op_rules'), ('.vif_cfg_changed = (void *)op_none, .set_key = op_setkey,', '.vif_cfg_changed = (void *)op_cfg, .set_key = op_setkey, .flush = (void *)op_flush,'),
         ('  if (ieee80211_is_auth(h->frame_control))', '  if (silent(h, skb)) ;\n  else if (ieee80211_is_auth(h->frame_control))'),
