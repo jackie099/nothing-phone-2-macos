@@ -145,12 +145,17 @@ With the first start of this kernel `/Library/Apple` became a real folder on the
 What stays ours in `kern_event.c`, one condition: UniXNU makes the thread that `dispatch_sync` names the tentative owner of the work loop. It holds an inner
 queue and not the loop, and an owner stops the workers; `tests/system/workloop.c` shows calls that then wait for ever. We accept the question and note no owner.
 
+## Looked at and not needed
+
+- C `macos-lse-atomics` with `sm8475-machine-flags` (atomic instructions instead of loops): our kernel is built for arm64e and has them already. Counted in
+  the kernel of 31 December: 7,645 `ldadd`/`swp` and 779 `cas` against 105 `ldxr`, part of which wait for an event on purpose.
+- S `HAS_16BIT_ASID` (fewer TLB flushes with more than 255 programs): `vm.pmap_asid_flushes` rises by 25 a second at rest and by 231 while three
+  programs start, with 560 programs running. That is far below a thousandth of the processor.
+
 ## Open decisions
 
 - `no-lc` / `zzyc-owner-skip-launch-constraints`, U `csops-entitlements-teamid` e1a0c0b, C `stock-system-policy` and `macos-kernel-text-policy`: they loosen
   protections of macOS.
-- C `macos-lse-atomics` with `sm8475-machine-flags` (atomic instructions instead of loops, whole kernel) and S `HAS_16BIT_ASID` (fewer TLB flushes with
-  more than 255 programs): real gains are possible, both need a measurement.
 - U, macOS side: no SecureToken for a password change (3f02e34, 68ce043), PowerLog restart after unlocking (44ed3bf), Spotlight off (f56bff4).
 
 No kernel patch taken so far is GPL-2.0-only.
