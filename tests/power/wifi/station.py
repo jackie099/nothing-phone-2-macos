@@ -6,6 +6,9 @@ out, src = sys.argv[1:]
 rekey = Path(__file__).resolve().parent / 'rekey_test.c'
 s = runpy.run_path(out + '/wifi/scripts/pong_wifi_station.py')['adapt'](open(src).read())
 s = runpy.run_path(out + '/wifi/scripts/pong_wifi_awdl.py')['station'](s)
+# The check of the finished image looks for these lines too, but only after the whole kernel is built.
+for line in ('if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);', 'else nw_pbkdf2_sha1(g_join.pass,', 'C.hs_stage == 3 && C.m4_done', 'skb->mark = k->info[0] == 3 ? nw_wifi_m4_cookie : 2'):
+    assert line in s, line
 a = s.index('static void make_nonce(u8 *out) {'); b = s.index('static void derive_ptk(void)', a)
 open(out + '/nw_sta_pong.c', 'w').write(s[:a] + 'extern void PongWifiRandom(void *, size_t);\nstatic void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n' + s[b:])
 base = open(rekey).read(); base = base[:base.index('static void off(void) {')]
