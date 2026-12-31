@@ -9,7 +9,9 @@ f="-std=gnu++2b -g -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno
 $CXX $f -I "$kit" -O2 -fsanitize=address,undefined -fno-sanitize-recover=all "$here/fuzz.cpp" -o "$work/fuzz" &
 $CXX $f -I "$kit" -O2 "$here/fuzz.cpp" -o "$work/fast" &
 $CXX $f -I "$kit" -O1 -fsanitize=thread "$here/fuzz.cpp" -o "$work/threads" &
+$CXX $f -I "$kit" -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$here/name.cpp" -o "$work/name" &
 for job in $(jobs -p); do wait "$job"; done
+"$work/name"
 { echo gate; echo rest; echo query; for s in $(seq 1 "$seeds"); do echo "run $n $s"; done; } | xargs -P 4 -L 1 "$work/fast"
 seq 1 "$seeds" | xargs -P 4 -I @ "$work/fuzz" run "$n" @
 "$work/threads" turn

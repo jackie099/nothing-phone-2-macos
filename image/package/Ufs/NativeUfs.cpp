@@ -46,6 +46,7 @@ extern "C" unsigned pong_ufs_depth(void);
 namespace {
 #include "RootLayout.h"
 #include "RootWindowRead.h"
+#include "RootVolumeName.h"
 #include "VerifiedTableCache.h"
 #include "RootPublication.h"
 }
@@ -647,6 +648,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     return kIOReturnNotReady;
   }
   struct Operations {
+    const char *window;
     IOMemoryDescriptor *buffer;
     const vr_view *view;
     const VrootTable *table;   // cached table mode when view->hashes is null
@@ -659,7 +661,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
       __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
       return r;
     }
-    IOReturn verify (uint64_t index, const void *data, size_t length) {
+    IOReturn verify (uint64_t index, uint8_t *data, size_t length) {
       uint64_t t0 = timerTicks ();
       int status;
       if (view->hashes) {
@@ -676,6 +678,8 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
         return kIOReturnNotPrivileged;
       }
       __atomic_fetch_add (&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
+      volume_name::apply (window, index, data, length, [] (const uint8_t *block, uint8_t *digest) {
+        return vr_xnu_crypto.sha256 (block, volume_name::kBlockBytes, digest) != 0; });
       boot_progress_poll ();
       return kIOReturnSuccess;
     }
@@ -686,7 +690,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
       if (copied == length) __atomic_fetch_add (&native_ufs_block_reads, 1, __ATOMIC_RELAXED);
       return copied;
     }
-  } operations = { buffer, &verified, &table, PongTurn::of (attributes ? attributes->priority : 0) };
+  } operations = { label, buffer, &verified, &table, PongTurn::of (attributes ? attributes->priority : 0) };
   const uint64_t entered = mach_absolute_time ();
   uint8_t *bounce = takeBounce (operations.urgency);
   UfsWindowResult outcome = ufsReadWindow (operations, absolute, bytes, block, count, bounce);
