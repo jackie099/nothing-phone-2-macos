@@ -41,7 +41,7 @@ void resetLinux(){
  for(unsigned i=0;i<sizeof kept/sizeof *kept;i++)__atomic_store_n(kept[i],value[i],__ATOMIC_RELAXED);
 }
 // The dispatcher's own variables, as before the first start. Nothing asks for anything in state 16.
-void forget(){
+void forget(bool afterSleep){
  initDeadline=nextAttach=attachUntil=0;
  receiver=complete=autoData=manualData=false;
  joinRequest=enableData=attach=rescan=stats=0;
@@ -49,7 +49,7 @@ void forget(){
  pendingVectors=0;irqAt=nextCheck=hotUntil=0;idleAgain=0;
  const unsigned allowed=counter(&naps.allowed);
  naps=Idle{};naps.allow(allowed!=0);
- Air::again();
+ Air::again(afterSleep);
 }
 bool canRestart(){return !cancel()&&linuxFirst&&tlmm.v;}
 bool mayRestart(){return canRestart()&&restarts<MostRestarts&&restarts<counter(&pong_wifi_restart);}
@@ -84,7 +84,7 @@ void restarter(void *planned,wait_result_t){
   IOSleep(100);
  }
  const unsigned kB=unsigned(freeWholeHeap()/1024);
- resetLinux();forget();
+ resetLinux();forget(planned!=nullptr);
  IOLog("PongWifi: restart %u, after sleep %u, pins 80=%x 81=%x 82=%x 94=%x 204=%x, %u kB of heap given back\n",
   restarts,sleeps,pad(80),pad(81),pad(82),pad(94),pad(204),kB);
  worker(automaticStart?&autoDisabled:nullptr,THREAD_AWAKENED);

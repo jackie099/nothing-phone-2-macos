@@ -15,6 +15,16 @@ void disconnected(const char *cause,int detail=0,unsigned delay=0){
  IOLog("PongWifi: state=14 cause=%s detail=%d retrySeconds=%u\n",cause,detail,delay);
 }
 uint64_t lastScan,linkAt,sampleAt,fallbackAt,backgroundUntil;
+// After a sleep the first scan looks for the network of the last connection, on its channel only: 0.1 s instead of 1.5. Not there: then at all channels,
+// before macOS hears of any scan (Worker.h).
+bool slept;
+struct {uint8_t name[32];unsigned length,mhz;} home;
+bool homeHeard(){
+ static nw_bss_info b;
+ for(int i=0,n=nw_wifi_bss_count();i<n;i++)
+  if(!nw_wifi_bss_get(i,&b) && b.ssid_len==home.length && !memcmp(b.ssid,home.name,home.length))return true;
+ return false;
+}
 void initialSelection(){
  fallbackAt=now()+BootSelectionMs;
 }
@@ -25,7 +35,7 @@ void announce(uint64_t t){
   if(!view.client || !view.generation || !view.on || view.resume ||
      view.disconnect || view.started || view.queued || view.up)return;
   if(!notifyAt){
-   notifyAt=t+1000;
+   notifyAt=t+(slept?0:1000);   // after a sleep it is listening already
    // One extension for a late listener. Repeated reads cannot starve
    // the fallback. Allow a scan and native selection after the event.
    if(autoJoin && fallbackAt && fallbackAt<notifyAt+30000)fallbackAt=notifyAt+30000;
@@ -138,7 +148,8 @@ void pause(){
  if(waiting)post(10);
 }
 // The dispatcher's part as before the first start: macOS hears "driver available" again and selects first.
-void again(){
+void again(bool afterSleep){
+ slept=afterSleep;
  background=nativeJoin=selectionClosed=false;
  notices=0;
  notifyAt=lastScan=linkAt=sampleAt=fallbackAt=backgroundUntil=0;
@@ -160,8 +171,10 @@ bool left(){
 }
 void activated(){
  nw_bss_info current={};nw_wifi_current(&current);
- if(valid(current))completed(1,&current);
- else {
+ if(valid(current)){
+  home.length=current.ssid_len;home.mhz=current.freq_mhz;memcpy(home.name,current.ssid,sizeof home.name);
+  completed(1,&current);
+ }else {
   if(pong_wifi_link(false))finish(true);
   nw_wifi_disconnect();
   completed(2);disconnected("invalid-peer");

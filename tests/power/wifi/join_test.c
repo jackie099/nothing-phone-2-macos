@@ -97,6 +97,10 @@ static void channels(void) {
 static void bands(void) {
   for (int b = 0; b < 6; b++) { if (b != 0 && b != 2 && b != 5) continue; leave(); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); g_bss[b == 5].signal = -80; nw_wifi_band = b; start(); CHECK(b ? (C.ap.freq > 4900) == (b == 5) : C.ap.freq == 5765, "band %d: %u", b, C.ap.freq); }
   leave(); hear(5765, -1, -1); nw_wifi_band = 2; start(); CHECK(done == NW_RES_NOT_FOUND && !auths, "nothing there"); nw_wifi_band = 0; }
+/* After a sleep one scan looks at one channel. The next one, or one at a channel we may not use, looks at all: 11 and 4, one is disabled. */
+static void one_channel(void) {
+  static const int at[][3] = { { 5765, 1, 5765 }, { 0, 15, 2412 }, { 2437, 1, 2437 }, { 2467, 15, 2412 }, { 5500, 15, 2412 } }; leave();
+  for (unsigned i = 0; i < ARRAY_SIZE(at); i++) { nw_wifi_first_mhz = at[i][0]; looked.n = -1; CHECK(!nw_wifi_scan(0, 0), "asked"); spin(2); CHECK(looked.n == at[i][1] && looked.mhz == at[i][2] && !nw_wifi_first_mhz, "%d: %d channels from %d", at[i][0], looked.n, looked.mhz); nw_sta_scan_done(false); } }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -113,4 +117,4 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_sta_ready(hw); spin(5); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(one_channel); RUN(words); return 0; }

@@ -114,7 +114,9 @@ static void op_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *c, struc
   kfree_skb(skb); }
 static void op_none(void) {}
 static int op_zero(void) { return 0; }
-static const struct ieee80211_ops ops = { .start = (void *)op_zero, .add_interface = (void *)op_zero, .hw_scan = (void *)op_zero, .cancel_hw_scan = (void *)op_none, .add_chanctx = (void *)op_zero,
+static struct { int n, mhz; } looked;   /* the last scan: how many channels, and the first */
+static int op_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_scan_request *rq) { looked.n = rq->req.n_channels; looked.mhz = looked.n ? rq->req.channels[0]->center_freq : 0; return 0; }
+static const struct ieee80211_ops ops = { .start = (void *)op_zero, .add_interface = (void *)op_zero, .hw_scan = (void *)op_scan, .cancel_hw_scan = (void *)op_none, .add_chanctx = (void *)op_zero,
   .remove_chanctx = (void *)op_none, .assign_vif_chanctx = (void *)op_zero, .unassign_vif_chanctx = (void *)op_none, .sta_state = (void *)op_zero, .link_info_changed = (void *)op_none,
   .vif_cfg_changed = (void *)op_none, .set_key = op_setkey, .tx = op_tx };
 static void ack(int yes) { CHECK(m4_pending, "message 4 was sent"); m4_pending = 0; nw_sta_eapol_status(yes); }

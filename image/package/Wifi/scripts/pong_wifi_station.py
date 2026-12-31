@@ -79,6 +79,12 @@ void nw_wifi_disconnect(void) {
   if (C.state >= NW_STA_AUTH) send_queued();
 }
 ''' + source[end:]
+    # One scan on one channel, asked for by the driver before the start (Worker.h). A channel we may not use is as good as none.
+    replace('static void do_scan(const u8 *ssid, u8 len) {', '/* The first scan looks at this channel only, 0: at all. */\nunsigned nw_wifi_first_mhz;\nstatic void do_scan(const u8 *ssid, u8 len) {')
+    replace('  int k = 0;\n', '  int k = 0; const u32 only = nw_wifi_first_mhz; nw_wifi_first_mhz = 0;\n')
+    replace('if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED)) rq->req.channels[k++] = &sb->channels[i]; }\n',
+            'if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED) && (!only || sb->channels[i].center_freq == only)) rq->req.channels[k++] = &sb->channels[i]; }\n'
+            '  if (!k && only) { lx_free(rq); do_scan(ssid, len); return; }\n')
     replace('  g_req.kind = REQ_SCAN; g_scan_directed = 0;',
             '  lock(); if (g_req.kind == REQ_NONE) { g_scan_pending = 1; g_scan_directed = 0; } unlock();')
     source += """

@@ -2,6 +2,7 @@
 #include "WcnLease.h"
 bool receiver,complete;
 extern "C" int nw_wifi_scan_aborted;
+extern "C" unsigned nw_wifi_first_mhz;
 extern "C" {
 int pong_wifi_flag(int);
 int pong_wifi_join(void);
@@ -271,6 +272,7 @@ void worker(void *automatic,wait_result_t) {
   log(3,"bus master interlock");finish(true);}
  state(4);
  initDeadline=now()+90000;
+ bool atHome=(nw_wifi_first_mhz=Air::slept?Air::home.mhz:0)!=0;
  int rc=nw_wifi_start(&platform,&board);
  if(rc){IOLog("PongWifi: ath11k start failed=%d\n",rc);finish(true);}
  unsigned rounds=0;
@@ -300,6 +302,10 @@ void worker(void *automatic,wait_result_t) {
   }
   if(ready&&complete){
    complete=false;
+   if(atHome){
+    atHome=false;
+    if(!Air::homeHeard()&&!nw_wifi_scan(nullptr,0)){initDeadline=now()+30000;continue;}
+   }
    bool background=Air::background;
    Air::scanDone();
    if(background)continue;
