@@ -156,6 +156,7 @@ job "wrong: looks everywhere after a sleep" broken systemSleeps Worker.h 's/Air:
 job "wrong: does not look elsewhere" broken systemSleeps Worker.h 's/if\(!Air::homeHeard\(\)&&/if(0\&\&/'
 job "wrong: a scan without an answer" broken askedBefore AirWorker.h 's/ if\(waiting\)post\(10\);//'
 job "wrong: no news for macOS" broken stops AirWorker.h 's/background=nativeJoin=selectionClosed=false;\n notices=0;/background=nativeJoin=false;/'
+job "wrong: tells everybody the network's name" broken told Air.h 's/case Country:return 2/return 2; case Country:return 1/'
 job "wrong: hears nothing" broken silent Worker.h 's/Answers::received\}/pong_wifi_rx}/'
 job "wrong: the radio rests while nobody answers" broken silent Worker.h 's/!Answers::awake&&//'
 job "wrong: lets go without telling macOS" broken silent Watch.h 's/nw_wifi_let_go\(\);/;/'

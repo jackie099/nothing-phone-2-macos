@@ -299,6 +299,18 @@ bool awdlAnswers(int type,int32_t value,uint32_t n,const uint8_t *data){
 }
 } // namespace Air
 
+// Who may ask besides an administrator. 1: any program: is it on, how good is the link. 2: programs with Apple's right to the wireless driver
+// (System Information, which called Wi-Fi "Off" without it): also what tells where the phone is, the connected network's name and address and the
+// country. All others hear that from macOS' own daemon, if they may know the location. 0: nobody: changes, and the list of a scan, which has one reader.
+extern "C" int pong_air_public(int32_t type){
+ using namespace Air;
+ switch(type){
+ case Power:case State:case Mode:case PowerSave:case Rate:case Mcs:case Phy:case Caps:case Hardware:case Driver:case Channel:case Rssi:case Noise:
+ case Channels:case HardwareChannels:case ChannelsInfo:return 1;
+ case Name:case Peer:case Current:case Auth:case Country:return 2;
+ default:return 0;
+ }
+}
 extern "C" int pong_air_dispatch(bool set,int32_t type,int32_t *value,uint32_t *n,uint8_t *data,unsigned *cursor){
  if(!Air::lock || *n>0x3c00)return ENXIO;
  int error;

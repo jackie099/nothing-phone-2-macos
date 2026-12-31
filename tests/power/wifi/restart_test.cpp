@@ -238,7 +238,13 @@ static void btParked(){up();bluetooth();IOSleep(10000);btPark=1;IOSleep(1500);bt
 static void btOwnFault(){up();bluetooth();IOSleep(10000);btFault=1;IOSleep(30000);CHECK(btSessions==2,"its own fault as before");CHECK(phase==15&&starts==1,"Wi-Fi does not care");bt::stopBT=1;IOSleep(1000);CHECK(bt::phaseBT==11&&!level[81],"ends");}
 static void powerOff(){up();stopIt(1);CHECK(!power(0),"off in the pause");CHECK(until(6,60000),"starts all the same, state %u",phase);IOSleep(120000);CHECK(!powerIs()&&phase==6&&connects==1&&heard.power,"but does not join");CHECK(!power(1),"on");IOSleep(500);CHECK(!associate(),"macOS joins");CHECK(until(15,10000),"state %u",phase);}
 // What macOS shows about the link: channel 153, 80 MHz wide, 802.11ac, 780 Mbit/s at step 9, Germany.
-static void told(){up();uint32_t w[6]={};auto asks=[&](int type,unsigned n){memset(w,0,sizeof w);return air(false,type,n,reinterpret_cast<uint8_t *>(w));};
+extern "C" int pong_air_public(int32_t);
+static void told(){up();
+ for(int type:{Air::Power,Air::State,Air::Rate,Air::Channel,Air::Rssi,Air::Channels})CHECK(pong_air_public(type)==1,"everybody may ask %d",type);
+ for(int type:{Air::Name,Air::Peer,Air::Current,Air::Country,Air::Auth})CHECK(pong_air_public(type)==2,"tells where the phone is: %d",type);
+ for(int type:{Air::Row,Air::Scan,Air::Multiple,Air::Associate,Air::Connection,Air::Result})CHECK(!pong_air_public(type),"changes something, or has one reader: %d",type);
+ for(int type=0;type<600;type++)CHECK(pong_air_public(type)<=2&&(type<400||!pong_air_public(type)),"only what is known: %d",type);
+ uint32_t w[6]={};auto asks=[&](int type,unsigned n){memset(w,0,sizeof w);return air(false,type,n,reinterpret_cast<uint8_t *>(w));};
  CHECK(!asks(Air::Channel,16)&&w[2]==153&&w[3]==0x410,"channel %u flags %x",w[2],w[3]);CHECK(!asks(Air::Phy,12)&&w[1]==0x9f&&w[2]==0x80,"mode %x",w[2]);
  CHECK(!asks(Air::Rate,8)&&w[1]==780,"rate %u",w[1]);CHECK(!asks(Air::Mcs,8)&&w[1]==9,"step %u",w[1]);CHECK(!asks(Air::Country,3)&&!memcmp(w,"DE",3),"country");
  CHECK(!asks(Air::Channels,1000)&&w[4]==0x92,"a channel of the list is 20 MHz: %x",w[4]);

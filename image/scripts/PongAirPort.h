@@ -8,6 +8,7 @@
 #include "PongAirFrame.h"
 static_assert(sizeof(IOEthernetInterface)==PONG_ETHERNET_INTERFACE_SIZE);
 extern "C" int pong_air_admin(void);
+extern "C" int pong_air_public(int32_t);
 #include "PongAwdlPort.h"
 
 struct AirBuffer {
@@ -87,6 +88,20 @@ public:
 };
 OSDefineMetaClassAndStructors(PongAirClient, IOUserClient)
 
+// Apple's right to the wireless driver's own connection, which System Information and the Wi-Fi settings have. As on a Mac it is enough for questions.
+static bool airTrusted()
+{
+    auto right=IOUserClient::copyClientEntitlement(current_task(),"com.apple.security.iokit-user-client-class");
+    auto list=OSDynamicCast(OSArray,right);
+    bool yes=false;
+    for (unsigned i=0;list && i<list->getCount();i++) {
+        auto name=OSDynamicCast(OSString,list->getObject(i));
+        yes|=name && name->isEqualTo("IO80211APIUserClient");
+    }
+    OSSafeReleaseNULL(right);
+    return yes;
+}
+
 class PongAirInterface : public IOEthernetInterface {
     OSDeclareDefaultStructors(PongAirInterface)
     unsigned ioctlCursor = 0;
@@ -109,8 +124,11 @@ public:
     SInt32 performCommand(IONetworkController *controller,unsigned long cmd,void *arg0,void *arg1) override {
         if (cmd!=AirSet && cmd!=AirGet)
             return IOEthernetInterface::performCommand(controller,cmd,arg0,arg1);
-        if (!pong_air_admin()) return EPERM;
         auto q=static_cast<AirRequest *>(arg1);
+        if (!pong_air_admin()) {
+            const int who=!awdl && cmd==AirGet && q ? pong_air_public(q->type) : 0;     // 1 everybody, 2 programs with Apple's right
+            if (who!=1 && !(who==2 && airTrusted())) return EPERM;
+        }
         if (!q || q->length>AirMax || (q->length && !q->address)) return EINVAL;
         AirBuffer storage;
         auto f=storage.frame;
