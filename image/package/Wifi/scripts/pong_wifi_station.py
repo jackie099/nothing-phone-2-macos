@@ -363,7 +363,7 @@ static void sign(const u8 *kck,""")
     # A derived PMK is a separate internal entry. A 32 byte passphrase
     # still follows the normal derivation path. No text/hex aliasing.
     replace('struct join_request { int kind;', 'struct join_request { int raw_pmk; int kind;')
-    replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else if (!C.sae.on) nw_pbkdf2_sha1(g_join.pass,')
+    replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (C.sae.on) { }   /* SAE makes the key itself */\n    else if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else nw_pbkdf2_sha1(g_join.pass,')
     replace('int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {',
             'static int station_queue(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen,int raw) {')
     replace('g_req.kind = REQ_CONNECT;', 'g_req.kind = REQ_CONNECT; g_req.raw_pmk=raw==1;')
