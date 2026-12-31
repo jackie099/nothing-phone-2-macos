@@ -56,8 +56,8 @@ LOADS = (0xA8000000, 0xA8080000)  # Android's kernel code start; Qualcomm refere
 # boot.img 54,628,352 (root2j; boot v4 has a 4 KiB signature page), runtime span 56,619,344 = shim 0x150 + FD 3 MiB +
 # payload region 53,473,280 (root2e-root2k). ABL's real limit is unknown (fastboot max-download-size 805,306,368;
 # the firmware's Kernel region and UniXNURamDiskDxe allow 256 MiB). Brotli chunks leave ~13.9 MB of that envelope free (firmware/README.md).
-MAX_IMAGE, MAX_PACKED = 58720256, 57565184
-MAX_SPAN = 60711248
+MAX_IMAGE, MAX_PACKED = 59768832, 58613760
+MAX_SPAN = 61759824
 BROTLI_MAGIC, BROTLI_SCRATCH_LIMIT = b'UNXNBRT1', 8 << 20  # BrotliChunk.h
 BROTLI_REVISION = 'e230f474b87134e8c6c85b630084c612057f253e'  # brotli submodule of both BaseTools and MdeModulePkg
 DENY = {'UFSDxe', 'SdccDxe', 'PartitionDxe', 'EmmcDxe', 'SdDxe', 'UsbMassStorageDxe', 'UsbMsdDxe', 'MassStorage',

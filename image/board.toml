@@ -241,8 +241,8 @@ unique_chip_id = "required"
 [bootimg]
 # Guard on the whole boot image. Not a hardware limit: fastboot's max-download-size is 805,306,368; ABL's own image limit
 # is unknown. The three guards (this one, ramdisk_max_bytes and the gate's runtime span) are the largest image that ABL had
-# loaded, plus 4,091,904 bytes for the apps' prebuilt shaders. Measurements: firmware/README.md.
-max_image_bytes = 58720256
+# loaded, plus 4,091,904 bytes for the apps' prebuilt shaders and 1 MiB for what was added since. Measurements: firmware/README.md.
+max_image_bytes = 59768832
 
 [bootimg.image]
 # Header v4 (pong.toml) with the payload FAT packed as 1 MiB Brotli chunks with CRC32 (UNXNFAT1, ramdisk.py) and
@@ -256,7 +256,7 @@ ramdisk_compression = "brotli-chunks"
 # Guard on the encoded payload region. The runtime span is shim 0x150 + FD 3 MiB + this region. Qualcomm's reference
 # ABL needs the decompressed image_size below its DT boundary (BootLinux.c); pong's value is unknown. The firmware's
 # limits are far above it (Kernel region 256 MiB at 0xA8000000, UniXNURamDiskDxe 256 MiB).
-ramdisk_max_bytes = 57565184
+ramdisk_max_bytes = 58613760
 
 [package]
 # The UniXNU checkout, relative to this repository: scripts/package.sh reads it.

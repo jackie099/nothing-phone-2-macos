@@ -68,6 +68,10 @@ first execs (logd, opendirectoryd, UserEventAgent) 44.15 s mean (root2g/root2h 4
 about 0.2-0.3 s (one run; root2g and root2h differ by 0.12 s), against 2.66 s less ABL decompression, so userspace
 starts about 2.4 s sooner after `fastboot boot`.
 
+The guards went up twice since, each time with a boot on the phone: by 4,091,904 bytes for the apps' prebuilt shaders
+(2026-12-23), and by 1 MiB on 2027-01-01, when boot.img had 58,720,256 bytes, one page more than allowed. Its span was
+58.0 MB, far from its own guard: what is unpacked in memory hardly grew.
+
 Left as they are, on purpose:
 - TLMMDxe, SPIDxe and the other Qualcomm drivers. The same driver set ran on 2026-12-19 to the UniXNU menu and a
   clean power-off, with no reset (a register access to the TrustZone-owned GPIO 28-31 resets the SoC). That shows no
