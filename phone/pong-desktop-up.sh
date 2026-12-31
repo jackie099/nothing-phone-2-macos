@@ -26,8 +26,18 @@ if [ "$(cat $S.first 2>/dev/null)" != "$b" ]; then
   [ -d /private/var/root/.pong-finger/firmware ] && sysctl -w kern.pong_tee=1 >/dev/null 2>&1
 fi
 sysctl -n kern.pong_ltpo >/dev/null 2>&1 || exit 0
-case "$(sysctl -n kern.pong_dpu_climb 2>/dev/null)" in *" level=4 phase=running "*) ;; *) exit 0;; esac
 [ "$(sysctl -n kern.pong_panel_state)" = 2 ] && [ "$(sysctl -n kern.pong_panel_ui_ready)" = 1 ] || exit 0
+# The keys first: they must work with the screen dark, too. 1 = only watched, 2 = passed on to macOS, and only if none looks pressed.
+for k in powerkey volkeys; do
+  [ "$(sysctl -n kern.pong_$k)" = 0 ] || continue
+  sysctl -w kern.pong_$k=1 >/dev/null; sleep 1
+  [ "$(sysctl -n kern.pong_${k}_state)" = 1 ] && sysctl -w kern.pong_$k=2 >/dev/null
+done
+# All the rest needs a lit screen. After a restart from the lock screen macOS locks again and puts it out after 30 s, just before this: light it once.
+case "$(sysctl -n kern.pong_dpu_climb 2>/dev/null)" in *" level=4 phase=running "*) ;; *)
+  up=$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+),.*/\1/')
+  [ $(($(date +%s)-up)) -ge 75 ] && [ "$(cat $S.lit 2>/dev/null)" != "$b" ] && echo "$b" > $S.lit && caffeinate -u -t 5
+  exit 0;; esac
 echo "$b" > $S
 # Memory clock by load (notes/next/memvote). Images before merge8p-1222201957 lose an answer after some minutes and then stay slow: for them 2736 MHz, fixed.
 if sysctl -n kern.pong_memvote_stats 2>/dev/null | grep -q "proven by"; then sysctl -w kern.pong_memvote=1 >/dev/null 2>&1
@@ -49,11 +59,6 @@ L=/System/Volumes/Data/MobileSoftwareUpdate/restore.log; [ "$(stat -f %z $L 2>/d
 # Screen buffers compressed, same pixels: 2 to 3 % more frames in Maps and window drags (notes/ubwc).
 sysctl -w hw.unixnu_dpu_ubwc_scanout=2 >/dev/null 2>&1
 sysctl -w kern.pong_panel=3 >/dev/null; sleep 1
-sysctl -w kern.pong_powerkey=1 >/dev/null; sleep 1
-[ "$(sysctl -n kern.pong_powerkey_state)" = 1 ] && sysctl -w kern.pong_powerkey=2 >/dev/null
-# The volume buttons, the same way: 1 = only watched, 2 = passed on, and only if neither looks pressed.
-sysctl -w kern.pong_volkeys=1 >/dev/null; sleep 1
-[ "$(sysctl -n kern.pong_volkeys_state)" = 1 ] && sysctl -w kern.pong_volkeys=2 >/dev/null
 sysctl -w kern.pong_ltpo=1 >/dev/null
 # Wi-Fi rests: 1 the link between transfers, 2 the radio while the screen is dark (our choice). Answers then take 12 ms and not 2.
 [ -e /private/var/tmp/pong-wifi-rest.pause ] || sysctl -w kern.pong_wifi_rest=3 >/dev/null 2>&1
