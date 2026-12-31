@@ -154,6 +154,10 @@ static void own_rsn(u8 *out) {
             '''  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);
   static const u8 wmm[]={221,7,0,0x50,0xf2,2,0,1,0};
   skb_put_data(skb,wmm,sizeof wmm);''')
+    # The radio reports that it can listen with one antenna. Said to the access point it means that we do: it then sends one stream instead of two.
+    # Linux says what is the case, both antennas on (3, ieee80211_add_ht_ie).
+    replace('cpu_to_le16(sb->ht_cap.cap & ~(wide ? 0 : IEEE80211_HT_CAP_SUP_WIDTH_20_40))',
+            'cpu_to_le16((sb->ht_cap.cap & ~(wide ? 0 : IEEE80211_HT_CAP_SUP_WIDTH_20_40)) | IEEE80211_HT_CAP_SM_PS)')
     replace('    if (seq != 2) return;', '    if (seq != 2 || m->u.auth.auth_alg) return;')
     replace('  C.chanctx_up = 1;', '  C.chanctx_up = 0;')
     replace('  r = add_station();', '  C.chanctx_up = 1;\n  r = add_station();')

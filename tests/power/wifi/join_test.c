@@ -34,7 +34,7 @@ static void op_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned lo
 static void op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned q, bool drop) { CHECK(!drop, "flush"); t("flush"); waiting = 0; }
 void key_call(int what) { if (what) t(what == 1 ? "key" : "nokey"); }
 /* What the radio does with a frame. A 5 GHz radio has no CCK: this is where we think the firmware stops. */
-static int data_out, data_clear;
+static int data_out, data_clear, said_ht;
 static int silent(struct ieee80211_hdr *h, struct sk_buff *skb) {
   if (skb->mark == 1) { data_out++; data_clear += !IEEE80211_SKB_CB(skb)->control.hw_key; return 1; }
   if (!ieee80211_is_mgmt(h->frame_control) || ieee80211_is_action(h->frame_control)) return 0;
@@ -43,7 +43,7 @@ static int silent(struct ieee80211_hdr *h, struct sk_buff *skb) {
   if (ieee80211_is_deauth(h->frame_control)) { CHECK(skb->len == 26 && skb->data[24] == 3 && !skb->data[25] && !memcmp(h->addr3, AP, 6), "goodbye"); t("bye"); return 1; }
   if (ieee80211_is_auth(h->frame_control)) { auths++; if (auths == 1) t("auth"); }
   if (!answers || memcmp(h->addr1, AP, 6)) return 1;
-  if (ieee80211_is_assoc_req(h->frame_control)) t("assoc"); return 0; }
+  if (ieee80211_is_assoc_req(h->frame_control)) { t("assoc"); const u8 *e = cfg80211_find_ie(WLAN_EID_HT_CAPABILITY, skb->data + 28, skb->len - 28); said_ht = e ? e[2] | e[3] << 8 : -1; } return 0; }
 static char lines[4 << 20]; static void heard_line(const char *s) { strlcat(lines, s, sizeof lines); strlcat(lines, "\n", sizeof lines); }
 
 /* ---- beacons ---- */
@@ -143,6 +143,13 @@ static void open_network(void) {
   /* with a password nothing in the clear is taken */
   plain = 0; whole(5765); data_out = data_clear = 0; CHECK(!say_something() && data_out == 1 && !data_clear, "with the key"); CHECK(heard(STA, other, 0x800, good) == 1, "decrypted");
   CHECK(!heard(STA, other, 0x800, 0) && !heard(all, other, 0x806, 0) && !heard(STA, other, 0x800, RX_FLAG_DECRYPTED), "in the clear, or an old number"); leave(); }
+/* What the radio can do is not what we do: whichever way it can save an antenna, the access point hears that both listen. The rest is as the radio says. */
+static void both_antennas(void) {
+  for (int five = 0; five < 2; five++) { struct ieee80211_sta_ht_cap *h = &g_hw->wiphy->bands[five ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ]->ht_cap, was = *h;
+    whole(five ? 5765 : 2437); CHECK(said_ht == -1, "a radio without it says nothing");
+    for (int saves = 0; saves < 4; saves++) { h->ht_supported = true; h->cap = IEEE80211_HT_CAP_SGI_20 | IEEE80211_HT_CAP_LDPC_CODING | saves << IEEE80211_HT_CAP_SM_PS_SHIFT; h->mcs.rx_mask[0] = h->mcs.rx_mask[1] = 0xff;
+      whole(five ? 5765 : 2437); CHECK(said_ht == (IEEE80211_HT_CAP_SGI_20 | IEEE80211_HT_CAP_LDPC_CODING | WLAN_HT_CAP_SM_PS_DISABLED << IEEE80211_HT_CAP_SM_PS_SHIFT), "radio %d, we say %x", saves, said_ht); }
+    leave(); *h = was; } }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -159,4 +166,4 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_wifi_first_mhz = 5765; nw_sta_ready(hw); spin(5); CHECK(looked.n == 1 && looked.mhz == 5765, "the first scan"); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(open_network); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(open_network); RUN(both_antennas); RUN(words); return 0; }

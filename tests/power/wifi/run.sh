@@ -103,6 +103,7 @@ job "wrong: strength from beside" wrong join 's/  if \(b\.freq != st->freq/  if 
 job "wrong: every join a ghost" wrong join 's/__atomic_exchange_n\(&nw_wifi_ghost,0u,__ATOMIC_ACQ_REL\)/nw_wifi_ghost/'
 job "wrong: hears nobody while connected" wrong join 's/C\.state<NW_STA_AUTH\|\|g_scan_running/C.state<NW_STA_AUTH/'
 job "wrong: keeps everybody it hears" wrong join 's/if\(C\.state<NW_STA_AUTH\|\|g_scan_running\)note_bss/note_bss/'
+job "wrong: one antenna" wrong join 's/ \| IEEE80211_HT_CAP_SM_PS\)/)/'
 job "wrong: no key is no password" broken withoutPassword Air.h 's/if\(upper \|\| a->cipher\)return EOPNOTSUPP;//'
 job "wrong: half the authentication" broken withoutPassword Air.h 's/n==592\?word\(p\+8\)&0xffff:word\(p\+12\)/word(p+8)\&0/'
 job "wrong: the open one instead" wrong join 's/!\(b->caps&WLAN_CAPABILITY_PRIVACY\) != !g_join\.has_pass \|\| /0 || /'
