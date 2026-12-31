@@ -121,9 +121,10 @@ extern "C" int pong_dpu_scale_format(char *buf,size_t capacity) {
 namespace Colour {
 static IOLock *lock;
 static PongColour::Wish wish=PongColour::Nothing;
-static PongColour::Matrix asked=PongColour::Plain;
+static PongColour::Matrix asked=PongColour::carried(PongColour::Nothing,PongColour::White);
 static Counter calls,changes,bad,ready,mixer,left,on;
-static unsigned off;    // kern.pong_colour=0
+static unsigned mode=1; // kern.pong_colour: 0 nothing, 1 macOS's wishes on a D65 white, 2 the same on the panel's own white
+static void carry() {asked=PongColour::carried(wish,mode==1?PongColour::White:PongColour::Bare);}
 static bool enter() {
     IOLock *p=__atomic_load_n(&lock,__ATOMIC_ACQUIRE);
     if(!p) {
@@ -136,7 +137,7 @@ static bool enter() {
     return true;
 }
 static PongColour::Matrix wanted() {
-    if(__atomic_load_n(&off,__ATOMIC_RELAXED) || !calls.get() || !enter())return PongColour::Plain;
+    if(!__atomic_load_n(&mode,__ATOMIC_RELAXED) || !enter())return PongColour::Plain;
     const PongColour::Matrix m=asked;
     IOLockUnlock(lock);
     return m;
@@ -145,7 +146,7 @@ static PongColour::Matrix wanted() {
 template<typename F> static int pong_dpu_wish(F change) {
     if(!Colour::enter())return kIOReturnNoMemory;
     change(Colour::wish);
-    Colour::asked=PongColour::carried(Colour::wish);
+    Colour::carry();
     IOLockUnlock(Colour::lock);
     Colour::calls.add();
     return kIOReturnSuccess;
@@ -166,9 +167,12 @@ extern "C" int pong_dpu_remap(uint32_t mode) {
     return pong_dpu_wish([&](PongColour::Wish &w) {w.inverse=mode==1 || mode==4;});
 }
 extern "C" int pong_dpu_colour(int v) {
-    if(v<0)return !__atomic_load_n(&Colour::off,__ATOMIC_RELAXED);
-    if(v>1)return EINVAL;
-    __atomic_store_n(&Colour::off,unsigned(!v),__ATOMIC_RELAXED);
+    if(v<0)return int(__atomic_load_n(&Colour::mode,__ATOMIC_RELAXED));
+    if(v>2)return EINVAL;
+    if(!Colour::enter())return ENOMEM;
+    __atomic_store_n(&Colour::mode,unsigned(v),__ATOMIC_RELAXED);
+    Colour::carry();
+    IOLockUnlock(Colour::lock);
     return 0;
 }
 // Factors in ten-thousandths: as macOS sent them, and as the controller gets them.

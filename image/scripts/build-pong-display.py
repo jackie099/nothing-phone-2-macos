@@ -53,6 +53,7 @@ SUBSTITUTIONS = [
      '        if(primary) {\n'
      '            setProperty("SupportsRotation",kOSBooleanFalse);\n'
      '            setProperty("IOMFBSupportsRotation",kOSBooleanFalse);\n'
+     '            setProperty("IOMFBSupportsICC",kOSBooleanFalse);\n'  # as OPPO's dpout: CoreAnimation takes no answer for a yes
      '        }\n'
      '        IOService::registerService(options);native_legacy_registration_observed(this);\n'),
     ('#include "PongVsync.h"', '#include "PongVsync.h"\nextern "C" bool pong_panel_skip(void);'),

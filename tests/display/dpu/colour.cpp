@@ -41,6 +41,21 @@ static void numbers() {
     for(double s=1/64.;s<3;s*=1.01)assert(std::fabs(PongColour::lift(uint32_t(s*65536))/65536./std::pow(uint32_t(s*65536)/65536.,-6/11.)-1)<2e-4);
     printf("PASS numbers, largest error %.1e\n",worst);
 }
+// The panel's white (docs/colours.md): its primaries in these shares are D65, and all three in full are the bluish white that Android's tables start from.
+static void panel() {
+    const double p[4][2]={{.6873,.3119},{.2485,.7175},{.1381,.0512},{.3127,.3290}};
+    double X[3][4];for(unsigned i=0;i<4;i++) {const double x=p[i][0],y=p[i][1];X[0][i]=x/y;X[1][i]=1;X[2][i]=(1-x-y)/y;}
+    auto d=[&](unsigned a,unsigned b,unsigned c) {return X[0][a]*(X[1][b]*X[2][c]-X[1][c]*X[2][b])-X[0][b]*(X[1][a]*X[2][c]-X[1][c]*X[2][a])+X[0][c]*(X[1][a]*X[2][b]-X[1][b]*X[2][a]);};
+    const double det=d(0,1,2),share[3]={d(3,1,2)/det,d(0,3,2)/det,d(0,1,3)/det};
+    double w[3]={};for(unsigned c=0;c<3;c++)for(unsigned r=0;r<3;r++)w[r]+=X[r][c]*share[c]*65536/PongColour::White[c];
+    const double x=w[0]/(w[0]+w[1]+w[2]),y=w[1]/(w[0]+w[1]+w[2]);
+    assert(std::fabs(x-.3030)<2e-3 && std::fabs(y-.3148)<2e-3);
+    const Matrix m=PongColour::carried(PongColour::Nothing,PongColour::White);
+    for(unsigned i=0;i<9;i++)assert(i%4?!m.word[i]:std::fabs(value(m.word[i])-std::pow(PongColour::White[i/4]/65536.,1/2.2))<2e-4);
+    Wish turned=PongColour::Nothing;turned.inverse=true;const Matrix t=PongColour::carried(turned,PongColour::White);
+    for(unsigned i=0;i<3;i++)assert(std::fabs(double(t.add[i])/PongColour::One-value(m.word[4*i]))<1e-3);
+    printf("PASS panel: its own white %.4f %.4f, factors %05x %05x %05x\n",x,y,m.word[0],m.word[4],m.word[8]);
+}
 static void again() { // through(4) once more, later on the same clock
     assert(!pong_dpu_request(1));device.tick(&boot,true);
     setTime(us+SampleUs);device.tick(&boot,true);assert(stats.ready.get()==1);
@@ -71,7 +86,11 @@ static void flips() {
     step(0);back();assert(!shownColour.on && !r[Pcc]);                           // the firmware gets its picture back untinted
     again();assert(show(0) && shownColour.on);                // and the next climb has the colour from its first frame
     char msg[600];assert(pong_dpu_colour_format(msg,sizeof(msg))>0 && strstr(msg,"ready=1") && strstr(msg," on=1") && strstr(msg,"bad=0"));puts(msg);
-    assert(pong_dpu_colour(0)==0 && show(1) && !shownColour.on && pong_dpu_colour(1)==0 && show(0) && shownColour.on);
+    assert(pong_dpu_colour(0)==0 && show(1) && !shownColour.on && pong_dpu_colour(2)==0 && show(0) && shownColour.on && pong_dpu_colour(3)==EINVAL);
+    assert(pong_dpu_colour(1)==0 && show(1));Wish warm={};fixed(Warm,warm.night);fixed(Same,warm.filter);const Matrix d65=PongColour::carried(warm,PongColour::White);
+    for(unsigned i=0;i<9;i++)assert(shownColour.word[i]==d65.word[i]);
+    assert(ask(Same) && show(0) && shownColour.on && shownColour.word[0]==0x8000 && shownColour.word[8]<0x7a00);
+    assert(ask(Warm) && pong_dpu_colour(2)==0 && show(1) && shownColour.word[8]==want.word[8]);
     step(0);back();assert(ask(Same));
     // Only place 9, only a matrix.
     assert(pong_dpu_matrix(6,&raw)!=kIOReturnSuccess && pong_dpu_matrix(9,nullptr)!=kIOReturnSuccess);
@@ -105,4 +124,9 @@ static void strangers() {
     assert(ask(Same));
     puts("PASS foreign state is left alone, a lost store rolls back");
 }
-int main() {setbuf(stdout,nullptr);assert(!pong_dpu_request(9));numbers();flips();strangers();}
+// Without a word from macOS the white is right from the first frame.
+static void first() {
+    handoff();ignoreHint=true;through(4);assert(pong_dpu_colour(-1)==1 && show(0) && shownColour.on && shownColour.word[0]==0x8000 && shownColour.word[8]<0x7a00);
+    step(0);back();assert(!shownColour.on && !r[Pcc] && !pong_dpu_colour(2));
+}
+int main() {setbuf(stdout,nullptr);assert(!pong_dpu_request(9));numbers();panel();first();flips();strangers();}

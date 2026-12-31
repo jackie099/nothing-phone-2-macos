@@ -21,7 +21,7 @@ State of 31 December 2026, on one phone with 12 GB of memory.
 |---|---|
 | Start, 8 cores, all CPU clocks | works; started from a computer into memory (`fastboot boot`), nothing is flashed |
 | Storage (UFS) | works: read-only system, permanent user data on a partition of its own |
-| Screen, 1080x2412 | works: up to about 115 pictures a second, slower while nothing moves, all directions, automatic brightness, True Tone, Night Shift |
+| Screen, 1080x2412 | works: up to about 115 pictures a second, slower while nothing moves, all directions, automatic brightness, True Tone, Night Shift, the panel's measured colours |
 | Graphics (Adreno 730) | works: Metal through [NativeMetal](https://github.com/UniXNU/NativeMetal), windows, Safari, WebGL, games of macOS. A single very long job still holds up the desktop |
 | Touch | works, with gestures; on-screen keyboard from the OPPO project |
 | Wi-Fi | works: 2.4 and 5 GHz, WPA2 (also mixed with WPA), joined from System Settings, about 300 Mbit/s. Not there: WPA3 and networks with a user name (802.1X). Open networks not tried |

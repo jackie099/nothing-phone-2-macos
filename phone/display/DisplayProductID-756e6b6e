@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>DisplayBluePointX</key>
+	<real>0.1381</real>
+	<key>DisplayBluePointY</key>
+	<real>0.0512</real>
+	<key>DisplayGreenPointX</key>
+	<real>0.2485</real>
+	<key>DisplayGreenPointY</key>
+	<real>0.7175</real>
+	<key>DisplayProductID</key>
+	<integer>1970170734</integer>
+	<key>DisplayRedPointX</key>
+	<real>0.6873</real>
+	<key>DisplayRedPointY</key>
+	<real>0.3119</real>
+	<key>DisplayVendorID</key>
+	<integer>1552</integer>
+	<key>DisplayWhiteGamma</key>
+	<real>2.2</real>
+	<key>DisplayWhitePointX</key>
+	<real>0.3127</real>
+	<key>DisplayWhitePointY</key>
+	<real>0.329</real>
+</dict>
+</plist>

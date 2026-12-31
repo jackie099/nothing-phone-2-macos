@@ -22,6 +22,9 @@ struct Wish {
     int64_t night[9],filter[9];
     bool inverse;
 };
+// This panel's own white is bluish (0.303, 0.315). With these shares of green and blue, in 16.16 numbers, it is D65: from the sRGB and the P3 table of
+// Android's calibration (docs/colours.md).
+constexpr uint32_t White[3]={65536,64833,58011},Bare[3]={65536,65536,65536};
 constexpr int64_t Unity=1ll<<32;
 constexpr Wish Nothing={{Unity,0,0,0,Unity,0,0,0,Unity},{Unity,0,0,0,Unity,0,0,0,Unity},false};
 // x^(-6/11), which is x^(1/2.2-1), for 16.16 numbers from 1/64 on. The logarithm by squaring, the power by its series.
@@ -44,15 +47,15 @@ constexpr uint32_t lift(uint32_t x) {
 }
 constexpr int64_t held(int64_t v,int64_t most) {return v>most?most:v<-most?-most:v;}
 // The controller only sees encoded values, so each line is multiplied by its sum^(1/2.2-1): exact for every grey, and the
-// first-order form of the linear matrix for the colours around it. Inverted, the picture is turned around first.
-inline Matrix carried(const Wish &wish) {
+// first-order form of the linear matrix for the colours around it. Inverted, the picture is turned around first. The panel's white comes last.
+constexpr Matrix carried(const Wish &wish,const uint32_t (&panel)[3]=Bare) {
     Matrix out={};
     for(unsigned row=0;row<3;row++) {
         int64_t part[3],sum=0,white=0;
         for(unsigned i=0;i<3;i++) {
             int64_t v=0;
             for(unsigned k=0;k<3;k++)v+=held(wish.filter[3*row+k]>>16,8<<16)*held(wish.night[3*k+i]>>16,8<<16)>>16;
-            part[i]=held(v,8<<16);
+            part[i]=held(v*panel[row]>>16,8<<16);
             sum+=part[i];
         }
         const int64_t by=sum>0?lift(uint32_t(sum)):65536;

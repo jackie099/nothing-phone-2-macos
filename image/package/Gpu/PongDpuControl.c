@@ -136,7 +136,7 @@ static int sysctl_pong_colour SYSCTL_HANDLER_ARGS
     return value < 0 ? EINVAL : pong_dpu_colour(value);
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_colour, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_pong_colour, "I", "Night Shift and colour filters: 1 the display controller applies them, 0 nothing does");
+    NULL, 0, sysctl_pong_colour, "I", "Night Shift, colour filters and the panel's white: 1 all of it, 2 without the white, 0 none");
 extern int pong_dpu_colour_format(char *, size_t);
 static int sysctl_pong_colour_stats SYSCTL_HANDLER_ARGS
 {
