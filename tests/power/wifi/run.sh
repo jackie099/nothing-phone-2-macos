@@ -1,6 +1,6 @@
 #!/bin/bash
 # wifi/run.sh: joins and leaves, mixed WPA/WPA2 networks, received aggregates, waits under load, link counters, key renewal, and the restart after a dead firmware with
-# Bluetooth's part in it, and AWDL (kern.pong_awdl) from the worker's calls to the radio's commands. The driver as its build makes it, made-up networks and keys only. After each test, mistakes that it has to notice.
+# Bluetooth's part in it, WPA3 with its sums and protected management frames, and AWDL (kern.pong_awdl) from the worker's calls to the radio's commands. The driver as its build makes it, made-up networks and keys only. After each test, mistakes that it has to notice.
 # V=1: with the log of every test.
 # The driver is built from an older Linux port that is not in this repository (the build host has it in the track's folders legacy and linux).
 # PONG_WIFI_REF is the folder with both, by default notes/astra-wifi2/ref beside the main checkout of this repository.
@@ -37,7 +37,10 @@ changed() { ! cmp -s "$1" "$2" || { echo "nothing changed"; return 1; }; }
 
 compile() { local d=$1; shift; clang -std=gnu11 -w -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
   -include lx_pci.h -I "$l/shim/include" -I "$l/include" -I "$work/pinned" -I "$l/src" -I "$d" -I "$work" -I "$work/wifi/drivers/PongWifi/ath11k" "$@"; }
-station() { compile "$1" "$here/$2_test.c" "$here/stubs.c" "$l"/src/{nw_crypto,nw_mac80211,nw_net}.c "$l/shim/src/lx_rt.c" -o "$1/$2"; }
+# sae is the test that has the real sums of WPA3; $3: the folder of the driver with them
+sums() { clang++ -std=gnu++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -I "$1" "${@:2}"; }
+station() { local o=; if [[ $2 == sae ]]; then o=$1/Sae.o; sums "$work/wifi/drivers/PongWifi" -c "$work/wifi/drivers/PongWifi/Sae.cpp" -o "$o" || return 1; fi
+  compile "$1" "$here/$2_test.c" "$here/stubs.c" $o "$l"/src/{nw_crypto,nw_mac80211,nw_net}.c "$l/shim/src/lx_rt.c" -o "$1/$2"; }
 runtime() { compile "$1" -I "$work/wifi/drivers/PongWifi/ath11k/compat" "$here/wait_test.c" "$1/lx_rt_pong.c" "$l/src/nw_net.c" -o "$1/wait"; }
 counters() { compile "$1" "$here/count_test.c" "$l/src/nw_net.c" "$l/shim/src/lx_rt.c" -o "$1/count"; }
 # The dispatcher (Worker.h), Restart.h, Air and Bluetooth's thread; $1/wifi has the sources
@@ -66,8 +69,15 @@ spoiled() { cp -R "$work/first/." "$dir/"; local f=$dir/$1; [[ -f $f ]] || retur
   awdl_one "$dir" "$f" && awdl_link "$dir" || return 1
   if timed 100 "$dir/awdl" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR\|runtime error' "$dir/log" | head -1)"; fi; }
 
+# The sums of WPA3 against vectors of others and an access point written in Python. miscalculated FILE CHANGE: with a mistake.
+roots='-DPONG_SAE_ROOT()=({extern unsigned roots;++roots;})'
+maths() { sums "$1" "$roots" "$here/sae_maths.cpp" "$1/Sae.cpp" -o "$2/maths" && timed 200 python3 -I "$here/sae_maths.py" "$2/maths" ${3:-60}; }
+miscalculated() { mkdir "$dir/s"; cp "$work"/wifi/drivers/PongWifi/{Sae.cpp,Sae.h,Opd2515Sae.h} "$dir/s/"; perl -0pi -e "$2" "$dir/s/$1"; changed "$work/wifi/drivers/PongWifi/$1" "$dir/s/$1" || return 1
+  sums "$dir/s" "$roots" -Wno-unused -Wno-unused-parameter "$here/sae_maths.cpp" "$dir/s/Sae.cpp" -o "$dir/t" || return 1
+  if timed 200 python3 -I "$here/sae_maths.py" "$dir/t" 60 >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|Error\|ERROR' "$dir/log" | tail -1)"; fi; }
+
 # wrong TEST CHANGE: the station with a mistake. stuck: the dispatcher. broken SCENARIO FILE CHANGE: the restart. The change is for perl.
-wrong() { local t=${1:-agg}; cp "$work"/{nw_sta_pong.c,harness.inc,join.inc} "$dir/"; perl -0pi -e "$2" "$dir/nw_sta_pong.c"
+wrong() { local t=${1:-agg}; cp "$work"/{nw_sta_pong.c,harness.inc,join.inc,sae.inc} "$dir/"; perl -0pi -e "$2" "$dir/nw_sta_pong.c"
   changed "$work/nw_sta_pong.c" "$dir/nw_sta_pong.c" && station "$dir" $t || return 1
   if timed 100 "$dir/$t" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR\|runtime error' "$dir/log" | head -1)"; fi; }
 miscounted() { mkdir -p "$dir/a/b"; cp "$work/wifi/drivers/PongWifi/LinkNow.h" "$dir/a/"; cp "$work/wifi/drivers/PongWifi/ath11k/LinkCount.c" "$dir/a/b/"; perl -0pi -e "$1" "$dir/a/b/LinkCount.c"
@@ -84,13 +94,13 @@ lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; 
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
 rules() { clang++ -std=gnu++20 -O1 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$work/wifi/drivers/PongWifi" "$here/watch_rules.cpp" -o "$dir/t" && "$dir/t"; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken sending unfair lives forgetful stray rules
+export here work ref l i; export -f sums maths miscalculated awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken sending unfair lives forgetful stray rules
 
-job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey
+job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey; job "WPA3, build" station "$work" sae
 job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "sending, build" sending "$work/wifi/drivers/PongWifi/ScanNet.cpp" "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
 mkdir "$work/first" && cp -R "$wifi" "$work/first/wifi"; job "AWDL, build" awdl_first "$work/first"
 go; [[ $bad == 0 ]] || exit 1
-job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits under load" timed 100 "$work/wait"; job "key renewal" "$work/rekey"
+job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits under load" timed 100 "$work/wait"; job "key renewal" "$work/rekey"; job "WPA3" timed 100 "$work/sae"; job "WPA3, sums" maths "$work/wifi/drivers/PongWifi" "$work" 120
 job "counters" "$work/count"; job "sending" "$work/send"; job "second life" lives 24; job "rules of the watch" rules
 job "AWDL" timed 100 "$work/first/awdl"; job "AWDL, shared interface tests" shared p2p_awdl; job "AWDL, shared protocol tests" shared awdl_proto
 for t in $("$work/restart"); do job "$t" timed 60 "$work/restart" $t; done
@@ -157,6 +167,47 @@ job "wrong: stays agreed with a new key" wrong "" 's/    ba_stop_all\(1\);\n//'
 job "wrong: a leave with open windows" wrong "" 's/    ba_stop_all\(0\);\n//'
 job "wrong: switch only for new requests" wrong "" 's/ba_tick\(\); pairwise/pairwise/'
 job "wrong: short requests" wrong "" 's/if\(n<\(b\[1\]==WLAN_ACTION_DELBA\?6:9\)\)/if(0)/'
+job "wrong: WPA3 where WPA2 is offered" wrong sae 's/\|\|psk\|\|end-p<2/||end-p<2/;s/C\.sae\.on = rsn_check\(rsn\) != 0/C.sae.on = !sae_check(rsn)/'
+job "wrong: WPA3 before WPA2 of the same name" wrong sae 's/return !rsn_check\(e\)\?2:/return !rsn_check(e)?1:/;s/!sae_check\(e\)\?1:0/!sae_check(e)?2:0/'
+job "wrong: WPA3 with a derived key" wrong sae 's/!g_join\.raw_pmk&&!sae_check/!sae_check/'
+job "wrong: WPA3 without protected goodbyes" wrong sae 's/\|\|!\(p\[0\]&0x80\)\)return -2/)return -2/'
+job "wrong: WPA3, the radio not told of protection" wrong sae 's/  sta->mfp = C\.sae\.on;\n//'
+job "wrong: WPA3, the hashed point unasked" wrong sae 's/C\.sae\.h2e=C\.ap\.rsnxe\[1\][^;]*;/C.sae.h2e=1;/'
+job "wrong: WPA3, the hashed point not mentioned" wrong sae 's/if \(!C\.sae\.h2e\) return 0; memcpy/return 0; memcpy/'
+job "wrong: WPA3, half a beacon" wrong sae 's/ie, skb->len - hdr, 0, 0, 0\);\n  if \(more/ie, len, 0, 0, 0);\n  if (more/'
+job "wrong: WPA3, another beacon than in message 3" wrong sae 's/C\.sae\.on&&\*match&&C\.ap\.rsnxe\[1\]&&!more\?0:found/found/'
+job "wrong: WPA3, no patience" wrong sae 's/STEP_TIMEOUT_MS:SaeAnswerMs/STEP_TIMEOUT_MS:STEP_TIMEOUT_MS/'
+job "wrong: WPA3, tokens for ever" wrong sae 's/if\(\+\+C\.sae\.tokens>SaeTokens\)connect_done\(NW_RES_REJECTED\);else //'
+job "wrong: WPA3, a bad commit ends it" wrong sae 's/\}else lx_log\(4,"wifi: SAE commit of no use/}else connect_done(NW_RES_REJECTED);if(0)lx_log(4,"wifi: SAE commit of no use/'
+job "wrong: WPA3, a confirm before the commit" wrong sae 's/if\(step!=2\|\|!C\.sae\.confirm\)return;/if(step!=2)return;/'
+job "wrong: WPA3, another password is a silence" wrong sae 's/connect_done\(NW_RES_BAD_KEY\)/connect_done(NW_RES_TIMEOUT)/'
+job "wrong: WPA3, in whatever it says" wrong sae 's/int is=status\?SaeWrong:nw_sae_heard_confirm\([^;]*;/int is=SaeConfirmed;/'
+job "wrong: WPA3, the exchange stays in memory" wrong sae 's/memset\(C\.sae\.room,0,sizeof C\.sae\.room\);//'
+job "wrong: WPA3, does not come again" wrong sae 's/    if \(status && sae_comeback\(skb, status\)\) return;\n//'
+job "wrong: WPA3, signed as WPA2" wrong sae 's/  if \(C\.sae\.on\) return nw_aes_cmac\(kck, 0, 0, p, n, mac\);\n//'
+job "wrong: a goodbye in the clear" wrong sae 's/    if\(end&&skb->len>=26\)sa_doubt[^\n]*\n    return 0;/    return end;/'
+job "wrong: a goodbye heard twice" wrong sae 's/  if\(pn<=C\.robust_heard\)return 0;\n//'
+job "wrong: a goodbye that is not decrypted" wrong sae 's/if\(!decrypted\|\|!C\.ptk_key\|\|/if(!C.ptk_key||/'
+job "wrong: a goodbye to all without proof" wrong sae 's/&&goodbye_valid\(skb\)//'
+job "wrong: an old goodbye to all" wrong sae 's/  if\(n<=C\.igtk\[at\]\.pn\)return 0;\n//'
+job "wrong: our goodbyes in the clear" wrong sae 's/ info->control\.hw_key = robust_out\(skb\);//'
+job "wrong: action frames before the keys" wrong sae 's/if\(!C\.ptk_key\)return end;/if(!C.ptk_key)return 1;/'
+job "wrong: numbers go on with a new key" wrong sae 's/  if \(pairwise\) C\.robust_sent = C\.robust_heard = 0;\n//'
+job "wrong: goodbyes keep the first key" wrong sae 's/    if\(igtk\)take_igtk\(igtk\);\n    if\(group\)/    if(group)/'
+job "wrong: a known key for goodbyes counts anew" wrong sae 's/  if\(C\.igtk\[at\]\.on&&!differs[^\n]*\n//'
+job "wrong: any number for that key" wrong sae 's/kd\[i\+6\]<4\|\|kd\[i\+6\]>5\|\|kd\[i\+7\]/0/'
+job "wrong: does not ask who forgot us" wrong sae 's/sa_doubt\(skb->data\[24\]\|skb->data\[25\]<<8\)/(void)0/'
+job "wrong: takes any answer to that" wrong sae 's/&&\(u16\)\(\(b\[2\]\|b\[3\]<<8\)-C\.query\.first\)<C\.query\.asked//'
+job "wrong: does not answer that question" wrong sae 's/if\(b\[1\]==WLAN_ACTION_SA_QUERY_REQUEST\)sa_query\([^;]*;/if(b[1]==WLAN_ACTION_SA_QUERY_REQUEST);/'
+job "wrong: WPA3, its own commit back" miscalculated Opd2515Sae.h 's/    if \(u256Cmp\(s->peerScalar, s->ownScalar\) == 0[^\n]*\n//'
+job "wrong: WPA3, a point beside the curve" miscalculated Opd2515Sae.h 's/    if \(!ecIsOnCurve\(s->peerElem\)\) return kSaeRxFailed;\n//'
+job "wrong: WPA3, a scalar out of range" miscalculated Opd2515Sae.h 's/    if \(u256Cmp\(s->peerScalar, kTwo\) < 0[^\n]*\n//'
+job "wrong: WPA3, ends with the first point" miscalculated Opd2515Sae.h 's/\(found \? 40u : 64u\)/(found ? 0u : 64u)/'
+job "wrong: WPA3, the second root only when needed" miscalculated Opd2515Sae.h 's/const bool second = fpSqrt/const bool second = !first && fpSqrt/'
+job "wrong: WPA3, the other one of two points" miscalculated Opd2515Sae.h 's/\(y\.w\[0\] & 1ULL\) != \(pwdSeed/(y.w[0] \& 1ULL) == (pwdSeed/'
+job "wrong: WPA3, confirms with one number" miscalculated Sae.cpp 's/ session\(room\)->sendConfirm\+\+;\n//'
+job "wrong: macOS not told of WPA3" broken withoutPassword Air.h 's/,48,49,75,76\}/}/'
+job "wrong: macOS shown WPA2 instead" broken withoutPassword Air.h 's/nw_wifi_sae\(\)\?0x40://'
 job "wrong: a wait stops at a full queue" stuck 's/if \(own\) break;/break;/'
 job "wrong: the round does not stop" stuck 's/if \(own\) break;//'
 job "wrong: a wait looks as rarely as a quiet link" stuck 's/own\?PongWifiPollMs\(\):1/PongWifiPollMs()/'

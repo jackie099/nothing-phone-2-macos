@@ -120,7 +120,7 @@ int nw_wifi_start(const lx_platform *p,const nw_board *){
 int nw_wifi_scan_want(const nw_scan_want *w){if(!running||scanning)return -1;scanning=1;narrow=false;scansAsked++;lastWant=*w;due=ms+(lastWant.channels?lastWant.channels*100:3000);nw_wifi_stats.scans++;return 0;}
 int nw_wifi_scan(const uint8_t *,size_t){const nw_scan_want all{};return nw_wifi_scan_want(&all);}
 int nw_wifi_bss_count(void){return running&&!(narrow&&moved)?1:0;}
-static unsigned openJoins;static bool openNow;
+static unsigned openJoins;static bool openNow,saeNow;int nw_wifi_sae(void){return sta==NW_STA_UP&&saeNow;}
 int nw_wifi_bss_get(int i,struct nw_bss_info *b){if(i)return -1;memset(b,0,sizeof *b);b->ssid_len=4;memcpy(b->ssid,"test",4);b->caps=openNow?1:0x11;b->freq_mhz=5765;b->bssid[0]=2;return 0;}
 static int connect(){if(!running||firmwareError)return -1;connects++;secret=1;sta=NW_STA_AUTH;due=ms+400;return 0;}
 int nw_wifi_connect(const uint8_t *,size_t,const uint8_t *,const char *,size_t){return connect();}
@@ -260,7 +260,9 @@ static void withoutPassword(){up();uint32_t w[4]={};auto kind=[&]{memset(w,0,siz
  for(unsigned size:{592u,656u})for(uint32_t upper:{1u,4u,8u,0x10u,0x40u,0x80u,0x1000u,0x8000u})CHECK(associateOpen(size,1,upper,0)==EOPNOTSUPP,"authentication %x in %u bytes",upper,size);
  for(unsigned size:{592u,656u})for(uint32_t cipher:{1u,5u,6u,10u})CHECK(associateOpen(size,1,0,cipher)==EOPNOTSUPP,"cipher %u without a key",cipher);
  CHECK(!openJoins&&phase==15,"still the old link");
- for(unsigned size:{592u,656u}){const unsigned n=openJoins;openNow=false;CHECK(!associateOpen(size,1,0,0),"%u bytes",size);IOSleep(3000);CHECK(until(15,20000)&&openJoins==n+1,"joined, state %u",phase);CHECK(!kind(),"no password: %x",w[2]);}}
+ for(unsigned size:{592u,656u}){const unsigned n=openJoins;openNow=false;CHECK(!associateOpen(size,1,0,0),"%u bytes",size);IOSleep(3000);CHECK(until(15,20000)&&openJoins==n+1,"joined, state %u",phase);CHECK(!kind(),"no password: %x",w[2]);}
+ openNow=false;saeNow=true;CHECK(kind()==0x40,"WPA3: %x",w[2]);CHECK(!power(0),"off");IOSleep(300);CHECK(kind()==0x10,"no link: %x",w[2]);saeNow=false;
+ uint8_t can[23];memset(can,0xee,sizeof can);CHECK(!air(false,Air::Caps,23,can),"what we can do");for(unsigned bit:{1u,3u,10u,48u,49u,75u,76u})CHECK(can[bit/8]>>bit%8&1,"says %u",bit);for(unsigned bit:{13u,32u,50u,77u})CHECK(!(can[bit/8]>>bit%8&1),"does not say %u",bit);}
 // The scans of macOS' services: only the channels asked for, and none for what was just heard.
 static void scans(){
  native=false;CHECK(!requestWifi(1,true),"start");CHECK(until(6,60000),"first scan");IOSleep(5000);unsigned n=scansAsked,done=heard.scanDone;

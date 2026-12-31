@@ -34,7 +34,8 @@ void nw_sta_rx(struct sk_buff *skb){
   int group=is_multicast_ether_addr(h->addr1);
   if(!group&&memcmp(h->addr1,g_vif->addr,6))return;
   if(ieee80211_is_mgmt(h->frame_control)){
-    if(!group&&skb->len>=26&&!memcmp(h->addr3,C.ap.bssid,6))on_mgmt(skb);
+    if(memcmp(h->addr3,C.ap.bssid,6)||(C.sta&&C.sta->mfp?!robust_in(skb,group,decrypted):group))return;
+    if(skb->len>=26)on_mgmt(skb);
     return;
   }
   if(!ieee80211_is_data(h->frame_control)||(skb->data[1]&3)!=2)return;

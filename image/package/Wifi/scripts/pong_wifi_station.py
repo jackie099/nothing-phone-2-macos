@@ -168,7 +168,7 @@ static void own_rsn(u8 *out) {
   struct ieee80211_hdr''')
     span('/* Once a second while connected:', '/* ---- association results ---- */',
          (glue/'Rest.inc').read_text()+(glue/'Aggregate.inc').read_text()+(glue/'Personal.inc').read_text()+
-         (glue/'Rules.inc').read_text()+(glue/'He.inc').read_text()+(glue/'Join.inc').read_text())
+         (glue/'Rules.inc').read_text()+(glue/'He.inc').read_text()+(glue/'Join.inc').read_text()+(glue/'Sae.inc').read_text())
     span('void nw_sta_rx(struct sk_buff *skb)', '/* ---- the connection', (glue/'Receive.inc').read_text())
     replace('case NW_STA_UP: heartbeat(now);','case NW_STA_UP:')
     replace('if (C.hs_stage == 3) C.m4_done = 1;', 'if (C.hs_stage == 3 && acked) C.m4_done = 1;')
@@ -312,13 +312,58 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace('    lx_log(4, "wifi: peer silent after loss indication");', '    C.gone = 1; lx_log(4, "wifi: peer silent after loss indication");')
     for kind in ('AUTH', 'ASSOC_REQ'):
         replace('mgmt_header(skb, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_' + kind + ');', 'mgmt_header(skb, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_' + kind + '); skb->mark = 5;')
+    # WPA3-Personal, see Sae.inc. Of a beacon only the beginning is kept: the second RSN element comes behind much else and is taken from the whole.
+    replace('struct bss { u8 bssid[6];', (glue.parent/'Sae.h').read_text().replace('#pragma once\n', '') + 'struct bss { u8 rsnxe[18]; u8 bssid[6];')
+    replace('  b.seen = lx_now_ms(); b.ie_len = len;', """  const struct element *more = cfg80211_find_elem_match(WLAN_EID_RSNX, ie, skb->len - hdr, 0, 0, 0);
+  if (more && more->datalen + 2 <= sizeof b.rsnxe) memcpy(b.rsnxe, more, more->datalen + 2);
+  b.seen = lx_now_ms(); b.ie_len = len;""")
+    replace('int rsn_ok, gone;', """int rsn_ok, gone;
+  struct { int on, h2e, confirm, tokens, comebacks; unsigned unacked; u64 wait, room[SaeWords]; } sae;
+  struct { int on; u64 pn; u8 key[16]; } igtk[2]; u64 robust_sent, robust_heard;
+  struct { u64 begun, last; unsigned asked, reason; u16 first; } query;""")
+    replace('static void tx_frame(struct sk_buff *skb);\n', """static void tx_frame(struct sk_buff *skb);
+static void sae_send(void); static struct ieee80211_key_conf *robust_out(struct sk_buff *); static void take_igtk(const u8 *); static void sa_heard(const u8 *, unsigned);
+""")
+    replace('enum { OwnRsn = 22 };\nstatic void own_rsn(u8 *out) {', """enum { OwnRsn = 22, OwnSae = 28, OwnMost = OwnSae + 3 };
+static unsigned own_rsn(u8 *out) {
+  static const u8 sae[OwnSae] = { WLAN_EID_RSN, 26, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 8, 0xc0, 0, 0, 0, 0x00, 0x0f, 0xac, 6 };
+  if (C.sae.on) { memcpy(out, sae, sizeof sae); return sizeof sae; }""")
+    replace('  memcpy(out, rsn, sizeof rsn); if (group_tkip()) out[7] = 2; }', """  memcpy(out, rsn, sizeof rsn); if (group_tkip()) out[7] = 2; return sizeof rsn; }
+static unsigned own_rsnxe(u8 *out) { if (!C.sae.h2e) return 0; memcpy(out, "\\xf4\\x01\\x20", 3); return 3; }   /* the hashed point was used */
+/* The low bits of a handshake message name its MIC: 2 is HMAC-SHA1. With SAE it is 0, the one that belongs to SAE. */
+static unsigned key_info(unsigned wpa2) { return C.sae.on ? wpa2 & ~7u : wpa2; }""")
+    replace('  if (C.secure) own_rsn(skb_put(skb, OwnRsn));\n', '  u8 own[OwnMost]; if (C.secure) skb_put_data(skb, own, own_rsn(own));\n')
+    replace('  he_say(skb);', '  he_say(skb);\n  skb_put_data(skb, own, own_rsnxe(own));')
+    replace('static void send_auth(void) {\n', 'static void send_auth(void) {\n  if (C.sae.on) { sae_send(); return; }\n')
+    replace('  sta->wme = C.kinds =', '  sta->mfp = C.sae.on;\n  sta->wme = C.kinds =')
+    replace("  info->control.vif = g_vif;\n  if (skb->protocol", "  info->control.vif = g_vif; info->control.hw_key = robust_out(skb);\n  if (skb->protocol")
+    replace('  u8 data[76]; const u8 *a = g_vif->addr, *b = C.ap.bssid;', """  if (C.sae.on) { nw_sae_ptk(C.pmk, C.ap.bssid, g_vif->addr, C.anonce, C.snonce, C.state == NW_STA_UP ? C.next_ptk : C.ptk); C.ptk_ready = 1; return; }
+  u8 data[76]; const u8 *a = g_vif->addr, *b = C.ap.bssid;""")
+    replace('k->info[1] != 10)', 'k->info[1] != (u8)key_info(10))')
+    replace('static void sign(const u8 *kck,', """static int mic_of(const u8 *kck, const u8 *p, unsigned n, u8 mac[20]) {
+  if (C.sae.on) return nw_aes_cmac(kck, 0, 0, p, n, mac);
+  nw_hmac_sha1(kck, 16, p, n, mac); return 0; }
+static void sign(const u8 *kck,""")
+    replace('  u8 h[20]; memset(k->mic, 0, 16); nw_hmac_sha1(kck, 16, (const u8 *)k, total, h);', '  u8 h[20] = { 0 }; memset(k->mic, 0, 16); mic_of(kck, (const u8 *)k, total, h);')
+    replace('  *slot = kc; if (old)', '  if (pairwise) C.robust_sent = C.robust_heard = 0;\n  *slot = kc; if (old)')
+    replace('  if (C.state == NW_STA_AUTH && ieee80211_is_auth(m->frame_control) &&', """  if (C.sae.on && C.state == NW_STA_AUTH && ieee80211_is_auth(m->frame_control)) { sae_heard(skb); return; }
+  if (C.state == NW_STA_AUTH && ieee80211_is_auth(m->frame_control) &&""")
+    replace('    if (status) { lx_log(4, "wifi: association refused: %u", status);', '    if (status && sae_comeback(skb, status)) return;\n    if (status) { lx_log(4, "wifi: association refused: %u", status);')
+    replace('  case NW_STA_AUTH: if (now', '  case NW_STA_AUTH: if (C.sae.on) { sae_tick(now); break; } if (now')
+    replace('case NW_STA_ASSOC: if (now - C.last_tx >= STEP_TIMEOUT_MS) {', 'case NW_STA_ASSOC: if (now - C.last_tx >= (C.sae.wait ? C.sae.wait : STEP_TIMEOUT_MS)) { C.sae.wait = 0;')
+    replace('if (C.state == NW_STA_UP) beacon_miss_check(now); break;', 'if (C.state == NW_STA_UP) sa_tick(now); if (C.state == NW_STA_UP) beacon_miss_check(now); break;')
+    a = source.index('    if (!best || (rsn_check('); b = source.index(' best=b; }', a)
+    source = source[:a] + '    if (!best || worth(b) > worth(best) || (worth(b) == worth(best) && b->signal > best->signal))' + source[b:]
+    replace('    if (rsn_check(rsn)) { lx_log(4, "wifi: network security', '    C.sae.on = rsn_check(rsn) != 0;\n    if (!worth(&C.ap)) { lx_log(4, "wifi: network security')
+    # The point is made from the password, so while there is one, and from the address that is really asked.
+    replace('  ghost();\n', '  ghost();\n  if (C.sae.on && !sae_begin()) { connect_done(NW_RES_FAILED); return; }\n')
     # In case the scan request itself cannot be allocated, complete it
     # as a failed scan, rather than killing the worker at its deadline.
     replace('if (!rq) return;', 'if (!rq) { nw_wifi_stats.last_err=-ENOMEM; if(g_ev.scan_done)g_ev.scan_done(); return; }')
     # A derived PMK is a separate internal entry. A 32 byte passphrase
     # still follows the normal derivation path. No text/hex aliasing.
     replace('struct join_request { int kind;', 'struct join_request { int raw_pmk; int kind;')
-    replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else nw_pbkdf2_sha1(g_join.pass,')
+    replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else if (!C.sae.on) nw_pbkdf2_sha1(g_join.pass,')
     replace('int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {',
             'static int station_queue(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen,int raw) {')
     replace('g_req.kind = REQ_CONNECT;', 'g_req.kind = REQ_CONNECT; g_req.raw_pmk=raw==1;')

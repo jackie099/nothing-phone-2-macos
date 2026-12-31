@@ -1,4 +1,4 @@
-/* WPA2-Personal, RSN descriptor v2. No open/legacy fallback. In a mixed WPA/WPA2
+/* WPA2-Personal, RSN descriptor v2, and with SAE descriptor v0 (Sae.inc). No open/legacy fallback. In a mixed WPA/WPA2
  * network only the broadcasts come in TKIP, see group_tkip in pong_wifi_station.py.
  * Renewals on a live link: a new group key goes in beside the one in use,
  * a new four-way handshake replaces the pairwise key once the access point
@@ -59,10 +59,12 @@ static void set_group_pn(unsigned idx,const u8 *rsc){
 }
 /* The unwrapped key data of message 3 or of a group message: one
  * group key, and no RSN element but the one of the scan. Returns the key's
- * index byte, a reserved byte and the key. Our RSN element does not offer
- * management frame protection, so there is no IGTK to take. */
-static const u8 *group_kde(const u8 *kd,unsigned len,int *match){
+ * index byte, a reserved byte and the key. With SAE also the key for the
+ * goodbyes to everybody, and the second RSN element (RSNXE) has to be that of
+ * the scan too: who cut it out of the beacons wanted the weaker exchange. */
+static const u8 *group_kde(const u8 *kd,unsigned len,int *match,const u8 **igtk){
   const u8 *found=0,*rsn=find_rsn(C.ap.ie,C.ap.ie_len);
+  int more=0;
   for(unsigned i=0;i+2<=len;){
     unsigned tag=kd[i],sz=kd[i+1];
     if(tag==221&&!sz)break;
@@ -75,9 +77,17 @@ static const u8 *group_kde(const u8 *kd,unsigned len,int *match){
       if(found||sz!=6+group_len()||!(kd[i+6]&3))return 0;
       found=kd+i+6;
     }
+    if(C.sae.on&&tag==WLAN_EID_RSNX){
+      if(more||sz+2>sizeof C.ap.rsnxe||memcmp(kd+i,C.ap.rsnxe,sz+2))return 0;
+      more=1;
+    }
+    if(C.sae.on&&tag==221&&sz>=4&&!memcmp(kd+i+2,OUI_RSN,3)&&kd[i+5]==9){
+      if(*igtk||sz!=28||kd[i+6]<4||kd[i+6]>5||kd[i+7])return 0;
+      *igtk=kd+i+6;
+    }
     i+=sz+2;
   }
-  return found;
+  return C.sae.on&&*match&&C.ap.rsnxe[1]&&!more?0:found;
 }
 /* The group key of a live link. The same key again, from a repeated message
  * or in message 3 of a pairwise renewal, only gets its answer: installing it
@@ -111,12 +121,14 @@ static void renewal_failed(void){
 }
 /* Messages 2 and 4, the answer to a group message and our own requests. */
 static void reply(const u8 *kck,unsigned info,const u8 *replay,int with_rsn){
-  u8 buf[sizeof(struct eapol_key)+OwnRsn]={0};
+  u8 buf[sizeof(struct eapol_key)+OwnMost]={0};
   struct eapol_key *o=(void *)buf;
-  unsigned n=with_rsn?OwnRsn:0;
+  unsigned n=with_rsn?own_rsn(o->data):0;
+  if(n)n+=own_rsnxe(o->data+n);
+  info=key_info(info);
   o->ver=2;o->type=3;o->desc=2;o->len[1]=sizeof *o-4+n;
   o->info[0]=info>>8;o->info[1]=info;memcpy(o->replay,replay,8);
-  if(n){memcpy(o->nonce,C.snonce,32);o->datalen[1]=n;own_rsn(o->data);}
+  if(n){memcpy(o->nonce,C.snonce,32);o->datalen[1]=n;}
   sign(kck,o,sizeof *o+n);
   send_eapol(o,sizeof *o+n);
 }
@@ -138,7 +150,7 @@ static void handle_eapol(const u8 *p,unsigned len,int decrypted){
   const u8 *ptk=up?C.next_ptk:C.ptk;
   /* Message 1 has no MIC. On a live link only the old key's encryption shows
    * that it comes from the access point. It may carry the secure bit then. */
-  if(info==0x008a||(up&&info==0x028a)){
+  if(info==key_info(0x008a)||(up&&info==key_info(0x028a))){
     if(k->keylen[0]||k->keylen[1]!=16||(!up&&C.hs_stage>1))return;
     if(up){
       if(!(nw_wifi_rekey&2)||(C.hs_stage==3&&!memcmp(C.anonce,k->nonce,32)))return;
@@ -154,15 +166,14 @@ static void handle_eapol(const u8 *p,unsigned len,int decrypted){
     lx_log(6,"wifi: M1 received, M2 submitted");return;
   }
   /* A group message, its reserved bits (index, install) ignored as 802.11 asks. */
-  int group=(info&~0x70u)==0x1382;
-  if(!C.ptk_ready||(!group&&info!=0x13ca))return;
+  int group=(info&~0x70u)==key_info(0x1382);
+  if(!C.ptk_ready||(!group&&info!=key_info(0x13ca)))return;
   if(group)ptk=C.ptk;
   else if(C.hs_stage!=1&&C.hs_stage!=3)return;
   u8 buf[512]={0};
   memcpy(buf,p,total);memset(((struct eapol_key *)buf)->mic,0,16);
   u8 mac[20];
-  nw_hmac_sha1(ptk,16,buf,total,mac);
-  if(differs(mac,k->mic,16)){
+  if(mic_of(ptk,buf,total,mac)||differs(mac,k->mic,16)){
     if(up)rekeys[RekeyBadMic]++;
     lx_log(4,"wifi: MIC rejected");return;
   }
@@ -173,19 +184,21 @@ static void handle_eapol(const u8 *p,unsigned len,int decrypted){
   if(!group&&(memcmp(C.anonce,k->nonce,32)||k->keylen[0]||k->keylen[1]!=16))return;
   u8 plain[400];
   int match=0;
-  const u8 *kde=0;
+  const u8 *kde=0,*igtk=0;
   if(dlen>=24&&dlen<=408&&!(dlen&7)&&!nw_aes_unwrap(ptk+16,k->data,dlen,plain))
-    kde=group_kde(plain,dlen-8,&match);
+    kde=group_kde(plain,dlen-8,&match,&igtk);
   if(up){
     /* The MIC is right: this is the access point's key, and without it the
      * link is of no use. */
     if(!kde||(!group&&!match)||renew_group(kde,k->rsc)){renewal_failed();goto erase;}
     C.replay=rc;
+    if(igtk)take_igtk(igtk);
     if(group){reply(ptk,0x0302,k->replay,0);goto erase;}
   }else{
     if(!kde||!match)goto erase;
     if(C.hs_stage==3&&(C.gtk_idx!=(kde[0]&3)||differs(C.gtk,kde+2,16)))goto erase;
     C.replay=rc;
+    if(igtk)take_igtk(igtk);
   }
   if(C.hs_stage==1){
     if(!up){
