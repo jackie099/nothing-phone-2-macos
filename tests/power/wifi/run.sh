@@ -101,6 +101,8 @@ job "wrong: channel of the reception" wrong join 's/  return own;/  return heard
 job "wrong: a disabled channel" wrong join 's/!ch\|\|\(ch->flags&IEEE80211_CHAN_DISABLED\)/!ch/'
 job "wrong: strength from beside" wrong join 's/  if \(b\.freq != st->freq/  if (0/'
 job "wrong: every join a ghost" wrong join 's/__atomic_exchange_n\(&nw_wifi_ghost,0u,__ATOMIC_ACQ_REL\)/nw_wifi_ghost/'
+job "wrong: hears nobody while connected" wrong join 's/C\.state<NW_STA_AUTH\|\|g_scan_running/C.state<NW_STA_AUTH/'
+job "wrong: keeps everybody it hears" wrong join 's/if\(C\.state<NW_STA_AUTH\|\|g_scan_running\)note_bss/note_bss/'
 job "wrong: MIC keys as they come" wrong rekey 's/memcpy\(kc->key \+ 16, key \+ 24, 8\); memcpy\(kc->key \+ 24, key \+ 16, 8\);//'
 job "wrong: a TKIP key as CCMP" wrong rekey 's/kc->cipher = WLAN_CIPHER_SUITE_TKIP;//'
 job "wrong: TKIP numbers as CCMP" wrong rekey 's/int tkip=group_tkip\(\);/int tkip=0;/'

@@ -109,6 +109,13 @@ static void list_stays(void) {
   leave(); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); u32 five = 5765; struct nw_scan_want w = want(1, &five); nw_wifi_scan_want(&w); spin(2);
   CHECK(g_nbss == 1 && g_bss[0].freq == 2437 && nw_wifi_stats.bss_seen == 1, "the other channel's network stays"); CHECK(!g_bss[1].freq, "the place is empty"); hear(5765, -1, -1); nw_sta_scan_done(false); CHECK(g_nbss == 2, "heard again");
   nw_wifi_scan((const u8 *)"abc", 3); spin(2); CHECK(looked.names == 2 && !strcmp(looked.last, "abc"), "one name"); CHECK(!g_nbss, "a scan of all begins with nothing"); nw_sta_scan_done(false); hear(2437, -1, -1); g_ms += 60001; nw_wifi_scan_want(&w); spin(2); CHECK(!g_nbss, "too old"); nw_sta_scan_done(false); }
+/* A scan while connected fills the list too, and the connection does not notice. Without a scan the others on the channel are not kept. */
+static void scan_while_connected(void) {
+  whole(5765); u32 two = 2437; hear(2437, -1, -1); CHECK(g_nbss == 1, "nobody asked"); hear(5765, -1, -1);
+  nw_wifi_scan(0, 0); spin(2); CHECK(!g_nbss && g_scan_running, "begins with nothing"); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both heard: %d", g_nbss); nw_sta_scan_done(false);
+  struct nw_bss_info b; CHECK(!nw_wifi_bss_get(1, &b) && b.freq_mhz == 5765 && b.ssid_len == strlen(SSID), "our own too");
+  struct nw_scan_want w = want(1, &two); nw_wifi_scan_want(&w); spin(2); CHECK(g_nbss == 1 && g_bss[0].freq == 5765, "ours stays"); hear(2437, -1, -1); nw_sta_scan_done(false); CHECK(g_nbss == 2, "and the other");
+  CHECK(C.state == NW_STA_UP && C.ap.freq == 5765 && !lost && vdev_up, "still connected"); leave(); }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -125,4 +132,4 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_wifi_first_mhz = 5765; nw_sta_ready(hw); spin(5); CHECK(looked.n == 1 && looked.mhz == 5765, "the first scan"); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(words); return 0; }

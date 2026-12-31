@@ -20,8 +20,8 @@ void nw_sta_rx(struct sk_buff *skb){
   struct ieee80211_hdr *h=(void *)skb->data;
   if(ieee80211_is_beacon(h->frame_control)||ieee80211_is_probe_resp(h->frame_control)){
     nw_wifi_stats.beacons++;
-    if(C.state<NW_STA_AUTH)note_bss(skb);
-    else if(C.state==NW_STA_UP&&skb->len>=36&&ieee80211_is_beacon(h->frame_control)&&
+    if(C.state<NW_STA_AUTH||g_scan_running)note_bss(skb);  /* a scan while connected clears the list as well: it has to fill it again */
+    if(C.state==NW_STA_UP&&skb->len>=36&&ieee80211_is_beacon(h->frame_control)&&
             !memcmp(h->addr2,C.ap.bssid,6)&&!memcmp(h->addr3,C.ap.bssid,6))
       peer_beacon(skb->data+24);
     return;
