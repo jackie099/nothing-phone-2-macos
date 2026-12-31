@@ -94,7 +94,7 @@ lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; 
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
 rules() { clang++ -std=gnu++20 -O1 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$work/wifi/drivers/PongWifi" "$here/watch_rules.cpp" -o "$dir/t" && "$dir/t"; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work ref l i; export -f sums maths miscalculated awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken sending unfair lives forgetful stray rules
+export here work ref l i roots; export -f sums maths miscalculated awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken sending unfair lives forgetful stray rules
 
 job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey; job "WPA3, build" station "$work" sae
 job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "sending, build" sending "$work/wifi/drivers/PongWifi/ScanNet.cpp" "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
