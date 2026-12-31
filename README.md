@@ -28,7 +28,7 @@ State of 31 December 2026, on one phone with 12 GB of memory.
 | Bluetooth | works: finding and pairing. Bluetooth sound not tried |
 | Loudspeakers, microphones, vibration motor | work |
 | Cameras: ultrawide, main, front | work for apps, 30 pictures a second, one at a time |
-| Video decoder | works: H.264, HEVC and VP9 up to 4K |
+| Video decoder | works: H.264, HEVC and VP9 up to 4K. Larger films, HEVC 4:2:2 and 4:4:4 and ProRes play on the processor. H.264 with 10 bits or 4:2:2 does not play: macOS has no decoder for it outside Apple's own chip |
 | Battery | works: level, health, charge limit from System Settings |
 | Sleep | works: the power key turns the screen off and on, a touch does not. Deep sleep of the whole system works with the clock's alarm; waking it with the power key is not tried |
 | Rotation, light sensor, torch, lights on the back | work. Distance sensor, gyroscope and compass are not used |
