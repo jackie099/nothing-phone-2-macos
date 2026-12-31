@@ -167,7 +167,8 @@ static void own_rsn(u8 *out) {
   if (skb->protocol == cpu_to_be16(ETH_P_PAE)) info->flags|=IEEE80211_TX_CTL_REQ_TX_STATUS;
   struct ieee80211_hdr''')
     span('/* Once a second while connected:', '/* ---- association results ---- */',
-         (glue/'Rest.inc').read_text()+(glue/'Aggregate.inc').read_text()+(glue/'Personal.inc').read_text()+(glue/'Join.inc').read_text())
+         (glue/'Rest.inc').read_text()+(glue/'Aggregate.inc').read_text()+(glue/'Personal.inc').read_text()+
+         (glue/'Rules.inc').read_text()+(glue/'Join.inc').read_text())
     span('void nw_sta_rx(struct sk_buff *skb)', '/* ---- the connection', (glue/'Receive.inc').read_text())
     replace('case NW_STA_UP: heartbeat(now);','case NW_STA_UP:')
     replace('if (C.hs_stage == 3) C.m4_done = 1;', 'if (C.hs_stage == 3 && acked) C.m4_done = 1;')
@@ -274,9 +275,16 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace('  if (C.sta) {\n    if (C.ptk_key)', '  if (C.sta) {\n    ba_stop_all(0);\n    if (C.ptk_key)')
     replace('case NW_STA_UP: pairwise_tick(now);', 'case NW_STA_UP: rest_tick(); ba_tick(); pairwise_tick(now);')
     replace('  build_cap_ies(band);', '  build_cap_ies(band); note_ap();')
+    # What the access point asks of its stations, see Rules.inc.
+    replace('  sta->wme = true;', '  sta->wme = C.kinds = !(nw_wifi_fix & 32) || has_kinds();')
+    replace('  skb_put_data(skb,wmm,sizeof wmm);', '  if (C.kinds) skb_put_data(skb,wmm,sizeof wmm);')
+    replace('skb_put_data(skb, e, len); skb->protocol', 'skb_put_data(skb, e, len); skb->priority = number_of(); skb->protocol')
+    replace(' g_vif->bss_conf.use_short_slot = true;', ' g_vif->bss_conf.use_short_slot = true; const u64 asked = nw_wifi_fix & 32 ? rules_join() : BSS_CHANGED_ERP_SLOT;')
+    replace('BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT);', 'BSS_CHANGED_BEACON_INT | asked);')
+    replace(' | WLAN_CAPABILITY_SHORT_SLOT_TIME;', ' | WLAN_CAPABILITY_SHORT_SLOT_TIME | (C.ap.freq < 4900 ? WLAN_CAPABILITY_SHORT_PREAMBLE : 0);')
     # Joins and leaves as Linux does them, see Join.inc.
-    replace('static void tx_frame(struct sk_buff *skb);','static void tx_frame(struct sk_buff *skb);\nextern unsigned nw_wifi_fix;\nstatic u32 home_channel(u32, const u8 *, unsigned);\nextern void PongWifiRandom(void *, size_t);')
-    replace('int rsn_ok; u16 aid;', 'int rsn_ok, gone; u16 aid;')
+    replace('static void tx_frame(struct sk_buff *skb);','static void tx_frame(struct sk_buff *skb);\nextern unsigned nw_wifi_fix;\nstatic u8 number_of(void); static bool has_kinds(void); static void rules_begin(void); static u64 rules_join(void);\nstatic u32 home_channel(u32, const u8 *, unsigned);\nextern void PongWifiRandom(void *, size_t);')
+    replace('int rsn_ok; u16 aid;', 'int rsn_ok, gone; bool kinds; u16 aid;')
     replace('  b.freq = st->freq; b.signal', """  b.freq = home_channel(st->freq, ie, len); if (!b.freq) return;
   b.signal""")
     # cfg80211: the strength of a beacon heard beside its channel says nothing about the channel.
@@ -285,7 +293,7 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace('    if (g_join.has_bssid && memcmp(b->bssid, g_join.bssid, 6)) continue;',
             '    if (nw_wifi_band ? other_band(b->freq) : g_join.has_bssid && memcmp(b->bssid, g_join.bssid, 6)) continue;')
     replace('  nw_wifi_bss_set(C.ap.bssid, chan_for(C.ap.freq), C.ap.ie, C.ap.ie_len);', '  ghost();\n  nw_wifi_bss_set(C.ap.bssid, chan_for(C.ap.freq), C.ap.ie, C.ap.ie_len);')
-    replace('  C.chanctx_up = 1;\n  r = add_station();', '  C.chanctx_up = 1;\n  tell_rates(); join_begins();\n  r = add_station();')
+    replace('  C.chanctx_up = 1;\n  r = add_station();', '  C.chanctx_up = 1;\n  tell_rates(); rules_begin(); join_begins();\n  r = add_station();')
     a = source.index('    g_vif->bss_conf.basic_rates = 0; for (int i = 0;')
     b = source.index('    g_vif->bss_conf.assoc_capability', a)
     source = source[:a] + '    g_vif->bss_conf.basic_rates = basic_rates();\n' + source[b:]

@@ -7,6 +7,7 @@
 #include <sys/kpi_mbuf.h>
 #include <sys/errno.h>
 #include "nw_abi.h"
+extern "C" void nw_wifi_kind(unsigned);   // of the next packet, mbuf_traffic_class_t
 extern "C" {
 void pong_wifi_kick(void);
 int pong_wifi_port(const uint8_t *);
@@ -89,6 +90,7 @@ extern "C" bool pong_wifi_drain(void){
   IOSimpleLockUnlockEnableInterrupt(guard,intr);
   if(!p.packet)return false;
   auto len=mbuf_pkthdr_len(p.packet);
+  nw_wifi_kind(unsigned(mbuf_get_traffic_class(p.packet)));
   if(usable&&len>=14&&len<=sizeof bytes&&!mbuf_copydata(p.packet,0,len,bytes)&&
      !(bytes[12]==0x88&&bytes[13]==0x8e)&&!nw_wifi_tx(bytes,len)){
    note(bytes,len,1);++tx;pong_wifi_sent(bytes,len);

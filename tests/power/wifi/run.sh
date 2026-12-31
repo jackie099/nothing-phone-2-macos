@@ -91,7 +91,7 @@ job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits un
 job "counters" "$work/count"; job "second life" lives 24; job "rules of the watch" rules
 job "AWDL" timed 100 "$work/first/awdl"; job "AWDL, shared interface tests" shared p2p_awdl; job "AWDL, shared protocol tests" shared awdl_proto
 for t in $("$work/restart"); do job "$t" timed 60 "$work/restart" $t; done
-job "wrong: rates after the interface starts" wrong join 's/  tell_rates\(\); join_begins\(\);\n  r = add_station\(\);/  join_begins();\n  r = add_station(); tell_rates();/'
+job "wrong: rates after the interface starts" wrong join 's/  tell_rates\(\); (.*)\n  r = add_station\(\);/  $1\n  r = add_station(); tell_rates();/'
 job "wrong: rates not told" wrong join 's/  tell_rates\(\);/ /'
 job "wrong: down before the station goes" wrong join 's/!\(nw_wifi_fix & 8\)/1/'
 job "wrong: goodbye to one who ended it" wrong join 's/\|\|C\.gone//'
@@ -104,6 +104,13 @@ job "wrong: every join a ghost" wrong join 's/__atomic_exchange_n\(&nw_wifi_ghos
 job "wrong: hears nobody while connected" wrong join 's/C\.state<NW_STA_AUTH\|\|g_scan_running/C.state<NW_STA_AUTH/'
 job "wrong: keeps everybody it hears" wrong join 's/if\(C\.state<NW_STA_AUTH\|\|g_scan_running\)note_bss/note_bss/'
 job "wrong: one antenna" wrong join 's/ \| IEEE80211_HT_CAP_SM_PS\)/)/'
+job "wrong: the rules of the network before" wrong join 's/rules_begin\(\); join_begins/join_begins/'
+job "wrong: voice and video changed places" wrong join 's/IEEE80211_AC_BE, IEEE80211_AC_BK, IEEE80211_AC_VI, IEEE80211_AC_VO \};   /IEEE80211_AC_BE, IEEE80211_AC_BK, IEEE80211_AC_VO, IEEE80211_AC_VI };   /'
+job "wrong: rules that make no sense" wrong join 's/if \(seen != 15\) \{ closed/if (0) { closed/'
+job "wrong: does not ask, sends all the same" wrong join 's/while \(rules\.closed/while (0 \&\& rules.closed/'
+job "wrong: all packets alike" wrong join 's/skb->priority = number_of\(\);//'
+job "wrong: deaf to new rules" wrong join 's/rules_beacon\(skb->data\+24,skb->len-24\);//'
+job "wrong: does not warn old devices" wrong join 's/b->use_cts_prot = warn;//'
 job "wrong: no key is no password" broken withoutPassword Air.h 's/if\(upper \|\| a->cipher\)return EOPNOTSUPP;//'
 job "wrong: half the authentication" broken withoutPassword Air.h 's/n==592\?word\(p\+8\)&0xffff:word\(p\+12\)/word(p+8)\&0/'
 job "wrong: the open one instead" wrong join 's/!\(b->caps&WLAN_CAPABILITY_PRIVACY\) != !g_join\.has_pass \|\| /0 || /'

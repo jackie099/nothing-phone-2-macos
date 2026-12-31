@@ -6,8 +6,9 @@
  *  2 the rates of a network are known before the first frame to it
  *  4 the channel of a network is the one it names, not the one it was heard on
  *  8 a link ends in the order of mac80211
- * 16 the access point is told when we leave */
-unsigned nw_wifi_fix = 31;
+ * 16 the access point is told when we leave
+ * 32 the network's rules for sending, Rules.inc */
+unsigned nw_wifi_fix = 63;
 unsigned nw_wifi_ghost;          /* kern.pong_wifi_ghost: the next join, once, goes to an address that nobody has. 2: with the other band's rate too */
 unsigned nw_wifi_band;           /* kern.pong_wifi_band: 0 any, 2 or 5: joins only in that band */
 unsigned nw_wifi_join_acked[2];  /* authentication, association and goodbye frames that nobody / somebody acknowledged */
@@ -127,6 +128,8 @@ static void join_ends(int result){
 }
 /* For kern.pong_wifi_link and the statistics request, from any thread. */
 int nw_wifi_join_text(char *out,unsigned n){
-  return snprintf(out,n,"fix=%u joins=%u joined=%u goodbyes=%u frames(acked/not)=%u/%u channelMoved=%u channelRefused=%u fullWaits=%u rateCode=%x band=%u",
-    nw_wifi_fix,joins,joined,goodbyes,nw_wifi_join_acked[1],nw_wifi_join_acked[0],channel_moved,channel_refused,nw_wifi_full_waits,nw_wifi_mgmt_rate(),nw_wifi_band);
+  return snprintf(out,n,"fix=%u joins=%u joined=%u goodbyes=%u frames(acked/not)=%u/%u channelMoved=%u channelRefused=%u fullWaits=%u rateCode=%x band=%u "
+    "rules=%d/%x warn=%d sent(normal/background/video/voice)=%u/%u/%u/%u",
+    nw_wifi_fix,joins,joined,goodbyes,nw_wifi_join_acked[1],nw_wifi_join_acked[0],channel_moved,channel_refused,nw_wifi_full_waits,nw_wifi_mgmt_rate(),nw_wifi_band,
+    rules.count,rules.closed,g_vif?g_vif->bss_conf.use_cts_prot:0,rules.sent[0],rules.sent[1],rules.sent[2],rules.sent[3]);
 }

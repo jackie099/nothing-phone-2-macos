@@ -27,7 +27,7 @@ void nw_sta_rx(struct sk_buff *skb){
     if(C.state<NW_STA_AUTH||g_scan_running)note_bss(skb);  /* a scan while connected clears the list as well: it has to fill it again */
     if(C.state==NW_STA_UP&&skb->len>=36&&ieee80211_is_beacon(h->frame_control)&&
             !memcmp(h->addr2,C.ap.bssid,6)&&!memcmp(h->addr3,C.ap.bssid,6))
-      peer_beacon(skb->data+24);
+     {peer_beacon(skb->data+24);rules_beacon(skb->data+24,skb->len-24);}
     return;
   }
   if(C.state<NW_STA_AUTH||memcmp(h->addr2,C.ap.bssid,6))return;

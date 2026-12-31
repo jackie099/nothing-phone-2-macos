@@ -67,7 +67,8 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_agg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
     NULL, 0, sysctl_pong_wifi_agg, "I", "Wi-Fi: received aggregates, 0 off 1 on 2-64 most frames");
 /* What joins, leaves and waits do as Linux does, a bit each (Join.inc):
  * 1 waits go on under load 2 rates before the first frame 4 the network's own
- * channel 8 order of a leave 16 goodbye. Boot argument pong-wifi-fix. Two
+ * channel 8 order of a leave 16 goodbye 32 the network's rules for sending
+ * (Rules.inc). Boot argument pong-wifi-fix. Two
  * tests: ghost, for the next join only, joins an address that nobody has, 2
  * also at the rate the other band would have left behind; band keeps all
  * further joins in one band. */
@@ -86,7 +87,7 @@ sysctl_pong_wifi_join SYSCTL_HANDLER_ARGS
     return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_fix, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    &nw_wifi_fix, 31, sysctl_pong_wifi_join, "I", "Wi-Fi as Linux: 1 waits under load 2 rates 4 channel 8 leave order 16 goodbye");
+    &nw_wifi_fix, 63, sysctl_pong_wifi_join, "I", "Wi-Fi as Linux: 1 waits under load 2 rates 4 channel 8 leave order 16 goodbye 32 the network's rules");
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_ghost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &nw_wifi_ghost, 2, sysctl_pong_wifi_join, "I", "Wi-Fi test: 1 the next join goes to nobody 2 and starts at the other band's rate");
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_band, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
