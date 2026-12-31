@@ -64,6 +64,8 @@ PROGRAMS = '''        if v2.GATE in changed:
                 write(path, v2.rewrite(path.read_text(), pairs))
         if plugin:
 '''
+NAMES = ("        parent = re.findall(r'^PASS (.*)$', (self.pristine / 'image.log').read_text(), re.M)\n",
+         "        import expect\n        parent = expect.names(re.findall(r'^PASS (.*)$', (self.pristine / 'image.log').read_text(), re.M), passed)\n")
 EXPECT = '''        import expect
         expect.apply(self, write, say, die)
         self.display(before, changed)
@@ -109,7 +111,7 @@ def root():
         # Our own programs in the trust list follow the gate, and the checks that count ours follow the board.
         for name in ('programs.py', 'expect.py'):
             shutil.copyfile(HERE / name, BASE / 'loop/kit' / name)
-        swap(BASE / 'loop/kit/loop.py', ('        if plugin:\n', PROGRAMS), ('        self.display(before, changed)\n        self.pins(before, changed)\n', EXPECT))
+        swap(BASE / 'loop/kit/loop.py', NAMES, ('        if plugin:\n', PROGRAMS), ('        self.display(before, changed)\n        self.pins(before, changed)\n', EXPECT))
     (Path.home() / 'loop.py').write_text(KIT)
 
 

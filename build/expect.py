@@ -13,6 +13,17 @@ EXPECT = [
 ]
 
 
+# A check of the parent image whose words are no longer true, and the one that has taken its place: the old one counts as passed when the new one has.
+RENAMED = {
+    '/defaults kern.maxvnodes 32768 (bcm2837 config caps the computed size at 1024) and vmm-present 1':
+    '/defaults vmm-present 1, no kern.maxvnodes: the kernel has the tables of a Mac and counts them itself',
+}
+
+
+def names(parent, passed):
+    return [RENAMED[n] if RENAMED.get(n) in passed else n for n in parent]
+
+
 # What the board tells XnuPrelink about Apple's modules, beside UniXNU's own lists of the same kind.
 SITES = ['scripts/fileset-26C5035r-nfs-symbols.json']
 

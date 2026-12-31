@@ -1,4 +1,18 @@
 # Place in board/patches/xnu-12377/ and list last for root only. Relative to patched XNU.
+# The size of the kernel's tables. UniXNU's profile for this family is made for a Raspberry Pi and says "xsmall", as Apple's for watches and phones. The
+# kernel of every Mac is "medium": files stay known by Apple's formula of the memory (160,000 here, before 1024), twice the clusters of a file that are
+# written behind, twice the programs, 4096 places for TCP connections instead of 128, twice the room for messages between programs.
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -17,7 +17,7 @@
+ #  -------- ----- -- ---------------
+ #
+ #  ARM_EXTRAS_BASE = [ config_pmap_ppl nos_arm_asm nos_arm_pmap ]
+-#  KERNEL_BASE =    [ arm64 xsmall msgb_small config_embedded config_code_signature_reconstitution config_requires_u32_munging config_darkboot ARM_EXTRAS_BASE ]
++#  KERNEL_BASE =    [ arm64 medium msgb_large config_embedded config_code_signature_reconstitution config_requires_u32_munging config_darkboot ARM_EXTRAS_BASE ]
+ #  KERNEL_RELEASE = [ KERNEL_BASE release ]
+ #  KERNEL_DEV =     [ KERNEL_BASE development mach_assert config_xnupost proc_ref_debug config_proc_resource_limits config_ext_paniclog ]
+ #  KERNEL_DEBUG =   [ KERNEL_BASE debug mach_assert config_xnupost config_waitq_stats config_workloop_debug config_proc_resource_limits config_ext_paniclog ]
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
 @@ -794,6 +794,8 @@

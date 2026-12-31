@@ -1149,8 +1149,8 @@ check(all(mm.get(n) == bytes(16) for n in ('TrustCache', 'RootPolicies', 'Packed
       and 'RAMDisk' not in mm and 'ephemeral-storage' not in chosen,
       'four required handoffs, no ephemeral claim, no dense RAM disk')
 defaults = node(root, 'defaults')
-check(defaults.get('kern.maxvnodes') == struct.pack('<I', 32768) and defaults.get('vmm-present') == struct.pack('<I', 1),
-      '/defaults kern.maxvnodes 32768 (bcm2837 config caps the computed size at 1024) and vmm-present 1')
+check('kern.maxvnodes' not in defaults and defaults.get('vmm-present') == struct.pack('<I', 1),
+      '/defaults vmm-present 1, no kern.maxvnodes: the kernel has the tables of a Mac and counts them itself')
 os_id = b'84581E99-85BE-4957-AC53-2947E887B3E4'
 check(os_id in chosen['root-matching'] and all(chosen[k].rstrip(bytes(1)) == os_id
       for k in ('boot-uuid', 'apfs-preboot-uuid')), 'OS UUID remains the root and Preboot identity')

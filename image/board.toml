@@ -269,9 +269,7 @@ unixnu = "../UniXNU"
 # No Apple PMGR or SEP: report a virtual platform, as the reference port does, so AMFI does not wait for an ApplePMGRNub.
 "vmm-present" = 1
 "sleep-disabled" = 1
-# XNU is built from the xsmall bcm2837 config (CONFIG_VNODES=1024): with it "vnode: table is full 1024 desired", and vnode
-# jetsam killed keybagd and others with 3.4 GB free. 32768 = the sheng macOS 27.3 value.
-"kern.maxvnodes" = 32768
+# No "kern.maxvnodes", which the reference ports need: patches/xnu-12377/pong-root.patch gives the kernel a Mac's tables.
 
 [adt.chosen.u32]
 # This SoC has no CTRR: kernel text stays writable by hardware, which XNU must be told (iBoot writes this on Apple SoCs).
