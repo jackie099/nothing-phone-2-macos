@@ -12,7 +12,7 @@ extern "C" unsigned pong_data_extent(IOMemoryDescriptor *,uint64_t,uint64_t,unsi
 extern "C" bool pong_memvote_disk(void); // package/Gpu/PongMemVote.h
 extern "C" void pong_memvote_ufs_done(void);
 class IOService;
-extern "C" void pong_storage_priorities(IOService *); // NativeUfs.cpp
+extern "C" bool pong_storage_identity(IOService *); // NativeUfs.cpp
 // This link drops frames when DRAM is slow (Linux patch 0154). Fast DRAM from before the first command of a request until 500 ms after its
 // last answer. Waits for it (about 0.1 ms after a pause) when the memory may be at its slowest, kern.pong_memvote_floor=1.
 struct PongFastMemory {

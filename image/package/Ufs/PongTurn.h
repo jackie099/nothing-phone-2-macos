@@ -9,7 +9,7 @@
 // Who uses the flash next. A plain lock goes to whoever asks first once it is free, and that is the program that has just given it back: four
 // background readers kept an important 4 KB read waiting for up to 3.9 s. Here the holder hands its turn over: to the most urgent waiter, and
 // after Patience times to a less urgent one. Whoever waits lends the holder its priority. The kernel relies on such an order: it stops slowing
-// background programs down after each disk access (25 ms) once a disk says it knows priorities (pong_storage_priorities).
+// background programs down after each disk access (25 ms) once a disk says it knows priorities (pong_storage_identity).
 struct PongTurn {
   enum : unsigned { Urgent, Low, Background, Classes, Patience=8 };
   IOLock *lock=nullptr;

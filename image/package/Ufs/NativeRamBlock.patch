@@ -105,7 +105,7 @@
    for (const auto &limit : kLimits) {
      if (OSNumber *number = OSNumber::withNumber(limit.value, 64)) { setProperty(limit.key, number); number->release(); }
    }
-+  pong_storage_priorities(this);
++  pong_storage_identity(this);
    online = true;
    native_ram_block_ready = 1;
    registerService();

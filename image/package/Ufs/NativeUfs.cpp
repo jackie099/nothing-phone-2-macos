@@ -589,16 +589,31 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
   return block->authenticatesVolume (uuid, digest) ? 1 : 0;
 }
 
+// What a disk of ours tells macOS about itself, before anybody looks: internal, UFS, and that it keeps to priorities.
+// Internal: Disk Arbitration otherwise defers the mounts until login and can unmount the App cryptex during boot.
+// UFS and not "Virtual Interface": XNU takes a volume on that for a disk image (MNTK_VIRTUALDEV, MNT_REMOVABLE). It then lets only a
+// few of its requests run at a time, reads less ahead and refuses it to programs that may not use removable volumes.
 // Every Apple SSD has the Priority feature. Without it XNU holds back utility and background disk access itself, 15 and 25 ms after
 // each one while anybody else uses the disk (throttle_lowpri_io), also in a service that somebody urgent waits for. Both devices do
 // keep to the priority of a request: PongTurn.h.
-extern "C" void pong_storage_priorities (IOService *device)
+extern "C" bool pong_storage_identity (IOService *device)
 {
+  OSDictionary *protocol = OSDictionary::withCapacity (2);
+  OSString *location = OSString::withCString (kIOPropertyInternalKey);
+  OSString *interconnect = OSString::withCString ("UFS");
+  const bool identified = protocol && location && interconnect &&
+      protocol->setObject (kIOPropertyPhysicalInterconnectLocationKey, location) &&
+      protocol->setObject (kIOPropertyPhysicalInterconnectTypeKey, interconnect) &&
+      device->setProperty (kIOPropertyProtocolCharacteristicsKey, protocol);
+  OSSafeReleaseNULL (interconnect);
+  OSSafeReleaseNULL (location);
+  OSSafeReleaseNULL (protocol);
   OSDictionary *features = OSDictionary::withCapacity (1);
   if (features && features->setObject (kIOStorageFeaturePriority, kOSBooleanTrue)) {
     device->setProperty (kIOStorageFeaturesKey, features);
   }
   OSSafeReleaseNULL (features);
+  return identified;
 }
 
 bool NativeUfsBlock::start (IOService *provider)
@@ -606,19 +621,7 @@ bool NativeUfsBlock::start (IOService *provider)
   if (!bounceFree || !windowLock || !IOBlockStorageDevice::start (provider)) {
     return false;
   }
-  // These windows belong to internal UFS. Disk Arbitration otherwise defers
-  // their mounts until login and can unmount the App cryptex during boot.
-  OSDictionary *protocol = OSDictionary::withCapacity (2);
-  OSString *location = OSString::withCString (kIOPropertyInternalKey);
-  OSString *interconnect = OSString::withCString (kIOPropertyPhysicalInterconnectTypeVirtual);
-  const bool identified = protocol && location && interconnect &&
-      protocol->setObject (kIOPropertyPhysicalInterconnectLocationKey, location) &&
-      protocol->setObject (kIOPropertyPhysicalInterconnectTypeKey, interconnect) &&
-      setProperty (kIOPropertyProtocolCharacteristicsKey, protocol);
-  OSSafeReleaseNULL (interconnect);
-  OSSafeReleaseNULL (location);
-  OSSafeReleaseNULL (protocol);
-  if (!identified) return false;
+  if (!pong_storage_identity (this)) return false;
   // The medium is flash. IOMediaBSDClient answers DKIOCISSOLIDSTATE from this dictionary, found from any media above this device;
   // without it XNU treats the disk as rotating (throttle periods, read-ahead and page-in cluster sizes, the mount's MNTK_SSD).
   OSDictionary *characteristics = OSDictionary::withCapacity (1);
@@ -628,7 +631,6 @@ bool NativeUfsBlock::start (IOService *provider)
   }
   OSSafeReleaseNULL (medium);
   OSSafeReleaseNULL (characteristics);
-  pong_storage_priorities (this);
   online = true;
   registerService ();
   return true;
