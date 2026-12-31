@@ -68,6 +68,38 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def back(ssh):
+    """Waits for the build host: the tunnel is sometimes away for a minute."""
+    for _ in range(20):
+        time.sleep(6)
+        if not subprocess.run([*ssh, 'true'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            return
+    sys.exit('the build host does not answer; what runs there goes on')
+
+
+def distant(ssh, folder, command):
+    """Runs a command over there that does not end with the connection, shows what it says and returns its exit code.
+    folder: for its log, new for each run. command: for sh, without single quotes."""
+    start = f"mkdir -p {Path(folder).parent}; mkdir -m 700 {folder} 2>/dev/null || exit 0; " \
+            f"setsid nohup sh -c 'echo $$ > {folder}/pid; ({command}) > {folder}/log 2>&1; echo $? > {folder}/code.new; mv {folder}/code.new {folder}/code' < /dev/null > /dev/null 2>&1 &"
+    while subprocess.run([*ssh, start], stdin=subprocess.DEVNULL).returncode == 255:  # once more is harmless: the folder is there already
+        back(ssh)
+    read = 0
+    while True:
+        p = subprocess.Popen([*ssh, f'until [ -s {folder}/pid ] && [ -e {folder}/log ]; do sleep 0.2; done; tail -c +{read + 1} -f --pid=$(cat {folder}/pid) {folder}/log'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        while part := p.stdout.read1(65536):
+            read += len(part)
+            sys.stdout.buffer.write(part)
+            sys.stdout.flush()
+        if not p.wait():  # tail ends well when the run has ended
+            code = subprocess.run([*ssh, f'cat {folder}/code'], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if code.returncode != 255:
+                return int(code.stdout or 1)  # no code: it was killed
+        print('    connection lost, reading on', flush=True)
+        back(ssh)
+
+
 def build_base(loop, items):
     """The kit's own incremental build with all checks; what only Xcode can compile goes through pong-loop's relay. Returns its name."""
     loop['request'].__globals__['fold'] = lambda data: (data, {})  # leave the cache of pong-loop's transfers alone
@@ -93,10 +125,7 @@ def build_base(loop, items):
             continue
         if p.returncode == 255 and not result:  # ssh lost the connection; what runs there would wait for ever and hold up every later build
             print('    connection lost, once more')
-            for _ in range(20):  # the tunnel is sometimes away for a minute
-                time.sleep(6)
-                if not subprocess.run([*loop['SSH'], 'true'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-                    break
+            back(loop['SSH'])
             subprocess.run([*loop['SSH'], f"pkill -f '[l]oop.py build {OLD} --as {SRC} --tag {tag}'"], stdin=subprocess.DEVNULL)
             continue
         if not result or p.returncode or result['blocked'] or result['needs_accept'] or result['accepted']:
@@ -128,7 +157,7 @@ def build_track(loop, base):
         subprocess.run(['rsync', '-rt', '--delete', '-e', ' '.join(ssh[:-1]), f'{t}/', f'{ssh[-1]}:{there}/'], check=True, stdin=subprocess.DEVNULL)
 
     def make(step=''):
-        return subprocess.run([*ssh, f'HOME=$HOME/{home} PONG_DOCKER="$(cat {home}/docker-limits 2>/dev/null)" nice -n 10 python3 -IB {there}/make.py {step}'], stdin=subprocess.DEVNULL).returncode
+        return distant(ssh, f'{there}.run/{time.strftime("%m%d%H%M%S")}', f'HOME=$HOME/{home} PONG_DOCKER="$(cat {home}/docker-limits 2>/dev/null)" nice -n 10 python3 -IB {there}/make.py {step}')
     code = make()
     for _ in range(3):  # one source at a time: the build stops at the first that only Xcode can compile
         if code != 75:
