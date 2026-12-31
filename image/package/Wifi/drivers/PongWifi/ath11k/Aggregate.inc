@@ -33,6 +33,8 @@ static void ba_stop(unsigned tid,int tell){
   ba_counts[BaWeEnded]++;back_frame(body,sizeof body);
 }
 static void ba_stop_all(int tell){for(unsigned tid=0;tid<ARRAY_SIZE(C.ba);tid++)ba_stop(tid,tell);}
+/* Watch.h: the access point starts again, with a window of its own. */
+void nw_wifi_ba_again(void){if(C.state==NW_STA_UP)ba_stop_all(1);}
 /* The switch was turned off on a live link. */
 static void ba_tick(void){if(!ba_limit())ba_stop_all(1);}
 static void ba_request(const u8 *b){

@@ -24,6 +24,10 @@ void nw_sta_link_lost(void) {
     }
   } else if (C.state >= NW_STA_AUTH) connect_done(NW_RES_REJECTED);
 }
+/* Watch.h: nothing comes back. Reason 4, inactivity. */
+void nw_wifi_let_go(void) {
+  if (C.state == NW_STA_UP) teardown(1, 4);
+}
 static void beacon_miss_check(u64 now) {
   if (C.acked != nw_wifi_data_acked) {
     C.acked = nw_wifi_data_acked;

@@ -12,6 +12,7 @@ void pong_wifi_kick(void);
 int pong_wifi_port(const uint8_t *);
 bool pong_wifi_carrier(bool);
 bool pong_wifi_input(mbuf_t,unsigned);
+void pong_wifi_sent(const uint8_t *,size_t);
 extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
 }
 namespace {
@@ -90,7 +91,7 @@ extern "C" bool pong_wifi_drain(void){
   auto len=mbuf_pkthdr_len(p.packet);
   if(usable&&len>=14&&len<=sizeof bytes&&!mbuf_copydata(p.packet,0,len,bytes)&&
      !(bytes[12]==0x88&&bytes[13]==0x8e)&&!nw_wifi_tx(bytes,len)){
-   note(bytes,len,1);++tx;
+   note(bytes,len,1);++tx;pong_wifi_sent(bytes,len);
   }else drop();
   mbuf_freem(p.packet);
  }

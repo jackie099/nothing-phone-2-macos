@@ -6,7 +6,7 @@
  * packet counter is ever reset. Anything a renewal cannot finish drops the
  * link, and the retry joins again, as with the switch off. */
 unsigned nw_wifi_rekey;       /* kern.pong_wifi_rekey: 1 group key, 2 pairwise key */
-unsigned nw_wifi_rekey_test;  /* kern.pong_wifi=7..9: 1 made-up key, 2 ask for a group key, 3 for a handshake */
+unsigned nw_wifi_rekey_test;  /* kern.pong_wifi=7..9: 1 made-up key, 2 ask for a group key, 3 for a handshake; =13: 4 */
 enum {RekeyGroup,RekeySame,RekeyPair,RekeyFailed,RekeyBadMic,RekeyReplayed,RekeyPlain,
       RekeyAsked,RekeyMs,RekeyOldFrames,RekeyFrames,RekeyCounts=RekeyFrames+4};
 static unsigned rekeys[RekeyCounts];
@@ -225,9 +225,18 @@ static void pairwise_tick(u64 now){
  * now, to see that the radio takes a second group key while traffic flows.
  * It never sends with it, and its next key for that index replaces it.
  * 2, 3: an EAPOL-Key request, the standard way of a station to ask for new
- * keys. It is signed with this link's key, not with the passphrase. */
+ * keys. It is signed with this link's key, not with the passphrase.
+ * 4: a random pairwise key. The radio and the access point go on as if all were
+ * well, and nothing comes back: for Watch.h. */
 static void rekey_test(unsigned what){
   if(C.state!=NW_STA_UP||C.hs_stage!=4)return;
+  if(what==4){
+    u8 key[16];
+    PongWifiRandom(key,sizeof key);
+    if(install_key(1,0,key,sizeof key))renewal_failed();
+    memset(key,0,sizeof key);
+    return;
+  }
   if(what==1){
     u8 kde[2+32]={0};
     static const u8 rsc[8];

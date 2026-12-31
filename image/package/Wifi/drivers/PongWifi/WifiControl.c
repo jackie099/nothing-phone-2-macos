@@ -152,6 +152,34 @@ sysctl_pong_wifi_link SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_link, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, sysctl_pong_wifi_link, "A", "Wi-Fi: aggregates, rates and air time of the link");
 
+/* A connection on which nothing comes back any more: 0 nobody looks, 1 it is
+ * repaired, 2 only counted. Watch.h. kern.pong_wifi=13 makes one, to try it. */
+extern int pong_wifi_watch(int);
+extern int pong_wifi_watch_text(char *,unsigned);
+static int
+sysctl_pong_wifi_watch SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    int value = pong_wifi_watch(-1);
+    int error = sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    return value < 0 ? EINVAL : pong_wifi_watch(value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_watch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_watch, "I", "Wi-Fi without answers: 1 repair 2 count 0 off");
+static int
+sysctl_pong_wifi_watch_status SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+    char text[400];
+    pong_wifi_watch_text(text,sizeof text);
+    return SYSCTL_OUT(req,text,strlen(text)+1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_watch_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pong_wifi_watch_status, "A", "Wi-Fi without answers: how often, and what helped");
+
 /* 1: the radio thread sleeps until an interrupt or a timer, 0: it looks at
  * all rings every 2 ms. Idle.h. Boot argument pong-wifi-irq. */
 extern int pong_wifi_irq_allow(int);

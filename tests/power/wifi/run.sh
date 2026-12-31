@@ -79,15 +79,16 @@ broken() { local f=wifi/drivers/PongWifi/$2; cp -R "$work/wifi" "$dir/wifi"; per
   if timed 60 "$dir/restart" $1 >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|runtime error' "$dir/log" | head -1)"; fi; }
 lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; head -1 "$dir/lives"; grep -q "PASS .* lives" "$dir/lives"; }
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
+rules() { clang++ -std=gnu++20 -O1 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$work/wifi/drivers/PongWifi" "$here/watch_rules.cpp" -o "$dir/t" && "$dir/t"; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken lives forgetful stray
+export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken lives forgetful stray rules
 
 job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey
 job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
 mkdir "$work/first" && cp -R "$wifi" "$work/first/wifi"; job "AWDL, build" awdl_first "$work/first"
 go; [[ $bad == 0 ]] || exit 1
 job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits under load" timed 100 "$work/wait"; job "key renewal" "$work/rekey"
-job "counters" "$work/count"; job "second life" lives 24
+job "counters" "$work/count"; job "second life" lives 24; job "rules of the watch" rules
 job "AWDL" timed 100 "$work/first/awdl"; job "AWDL, shared interface tests" shared p2p_awdl; job "AWDL, shared protocol tests" shared awdl_proto
 for t in $("$work/restart"); do job "$t" timed 60 "$work/restart" $t; done
 job "wrong: rates after the interface starts" wrong join 's/  tell_rates\(\); join_begins\(\);\n  r = add_station\(\);/  join_begins();\n  r = add_station(); tell_rates();/'
@@ -155,6 +156,10 @@ job "wrong: looks everywhere after a sleep" broken systemSleeps Worker.h 's/Air:
 job "wrong: does not look elsewhere" broken systemSleeps Worker.h 's/if\(!Air::homeHeard\(\)&&/if(0\&\&/'
 job "wrong: a scan without an answer" broken askedBefore AirWorker.h 's/ if\(waiting\)post\(10\);//'
 job "wrong: no news for macOS" broken stops AirWorker.h 's/background=nativeJoin=selectionClosed=false;\n notices=0;/background=nativeJoin=false;/'
+job "wrong: hears nothing" broken silent Worker.h 's/Answers::received\}/pong_wifi_rx}/'
+job "wrong: the radio rests while nobody answers" broken silent Worker.h 's/!Answers::awake&&//'
+job "wrong: lets go without telling macOS" broken silent Watch.h 's/nw_wifi_let_go\(\);/;/'
+job "wrong: repairs when it should count" broken silent Watch.h 's/watch\.mode=[^\n]*/watch.mode=opd2515_watch::kRepair;/'
 job "wrong: the radio rests under AWDL" broken awdl Worker.h 's/ if\(rest\)pong_awdl_turn\(false\);//'
 job "wrong: AWDL in a dark room" broken awdl Worker.h 's/pong_awdl_turn\(!counter\(&nw_wifi_rest\)&&/pong_awdl_turn(/'
 job "wrong: AWDL with Wi-Fi off" broken awdl Worker.h 's/&&__atomic_load_n\(&Air::view\.on,__ATOMIC_RELAXED\)\);/);/'

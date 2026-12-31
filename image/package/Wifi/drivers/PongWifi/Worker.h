@@ -25,6 +25,9 @@ unsigned pong_awdl_wait(unsigned);
 unsigned nw_wifi_resting(void);
 bool pong_panel_dark(void);
 void nw_wifi_dump_words(void);
+extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
+void nw_wifi_ba_again(void);
+void nw_wifi_let_go(void);
 }
 unsigned joinRequest,enableData,stats,autoDisabled;
 #include "Retry.h"
@@ -62,6 +65,7 @@ void summary(){
 bool permitted(){return !cancel()&&!counter(&autoDisabled)&&pong_wifi_flag(0);}
 #include "Air.h"
 #include "AirWorker.h"
+#include "Watch.h"
 void down(int result=NW_RES_FAILED,bool lostLink=false,int reason=0){
  initDeadline=0;
  autoData=manualData=false;
@@ -78,6 +82,7 @@ void joined(int result){
  if(result)down(result);
  else{
   retry.connected(now());
+  Answers::watch.linkUp();
   autoData=autoJoin;
   if(Air::nativeJoin && Air::wantsData()){manualData=true;attachUntil=0;}
   state(13);
@@ -160,7 +165,7 @@ void restTick(){
  const unsigned want=counter(&pong_wifi_rest);
  if(bool(want&1)!=linkRests&&!linkRest(want&1)){log(3,"the link has no rest states");__atomic_fetch_and(&pong_wifi_rest,~1u,__ATOMIC_RELAXED);}
  linkLook();
- const bool rest=want&4||(want&2&&pong_panel_dark());
+ const bool rest=!Answers::awake&&(want&4||(want&2&&pong_panel_dark()));
  if(rest)pong_awdl_turn(false);       // AWDL goes before the radio rests
  __atomic_store_n(&nw_wifi_rest,rest,__ATOMIC_RELAXED);
 }
@@ -259,7 +264,7 @@ void worker(void *automatic,wait_result_t) {
  if(!wifiRoute(true))finish(true);
  state(3);
  if(cancel())finish(false);
- static const nw_wifi_events events={scanned,joined,lost,pong_wifi_rx};
+ static const nw_wifi_events events={scanned,joined,lost,Answers::received};
  nw_wifi_set_events(&events);
  receiver=true;
  if(!armMsi())finish(true);
@@ -282,7 +287,7 @@ void worker(void *automatic,wait_result_t) {
   if(counter(&asleep)&&canRestart())finish(false,true);
   if(__atomic_exchange_n(&stats,0u,__ATOMIC_ACQ_REL))summary();
   serviceRequests();
-  if(ready)restTick();
+  if(ready){Answers::tick();restTick();}
   bool more=pong_wifi_drain();
   int busy=nw_wifi_step();
   if(busy<0||nw_wifi_firmware_error())finish(true);
@@ -337,6 +342,22 @@ extern "C" int pong_wifi_rest_text(char *text,unsigned size){
  const unsigned r=nw_wifi_resting();
  return snprintf(text,size,"rest=%u link=%u awake/asleep=%u/%u radio=%u changes=%u",counter(&pong_wifi_rest),linkRests,counter(&linkAwake),counter(&linkAsleep),r&1,r>>1);
 }
+// What goes out, as Ethernet. On the dispatcher, from ScanNet.cpp.
+extern "C" void pong_wifi_sent(const uint8_t *frame,size_t len){if(Answers::watch.on())Answers::watch.sent(frame,unsigned(len),now());}
+extern "C" int pong_wifi_watch(int set){
+ if(set<0)return int(counter(&Answers::wanted));
+ if(set>2)return EINVAL;
+ __atomic_store_n(&Answers::wanted,unsigned(set),__ATOMIC_RELAXED);
+ return 0;
+}
+extern "C" int pong_wifi_watch_text(char *text,unsigned size){
+ using namespace opd2515_watch;
+ const Watch &w=Answers::watch;const Counters &n=w.n;
+ unsigned known=0;for(const auto &who:w.who)known+=who.heardMs!=0;
+ return snprintf(text,size,"watch=%u now=%s asked=%u neighbours=%u suspicions=%u blind=%u answered=%u dead=%u held=%u done/helped: awake=%u/%u blockAck=%u/%u join=%u/%u last: acked=%u notAcked=%u group=%u",
+   counter(&Answers::wanted),stepName(w.at),w.askSeconds,known,n.suspicions,n.blind,n.answered,n.dead,n.held,
+   n.steps[kWakeUp],n.helped[kWakeUp],n.steps[kBlockAck],n.helped[kBlockAck],n.steps[kJoinAgain],n.helped[kJoinAgain],n.acked,n.notAcked,n.group);
+}
 extern "C" int pong_wifi_restart_text(char *text,unsigned size){
  return snprintf(text,size,"restarts=%u allowed=%u state=%u sleeps=%u heapKB=%u",restarts,counter(&pong_wifi_restart),counter(&phase),sleeps,unsigned(heapBytes/1024));
 }
@@ -378,6 +399,10 @@ static int requestWifi(unsigned command,bool automatic) {
  if(command>=7&&command<=9){
   if(v!=13&&v!=15)return EBUSY;
   __atomic_store_n(&nw_wifi_rekey_test,command-6,__ATOMIC_RELEASE);signalWorker();return 0;
+ }
+ if(command==13){
+  if(v!=15)return EBUSY;
+  __atomic_store_n(&nw_wifi_rekey_test,4u,__ATOMIC_RELEASE);signalWorker();return 0;
  }
  if(command==10){
   __atomic_store_n(&nw_wifi_count_again,1u,__ATOMIC_RELEASE);signalWorker();return 0;
