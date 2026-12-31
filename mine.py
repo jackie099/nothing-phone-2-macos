@@ -29,6 +29,8 @@ def board(name='board', here=HERE):
     if p.returncode:
         shutil.rmtree(out)
         sys.exit(f'{patch} does not fit any more:\n{p.stdout}{p.stderr}')
+    for copy in out.rglob('*.~*~'):  # macOS' patch leaves one, -V none or not, where lines came or went above a place
+        copy.unlink()
     known = digests(image)
     while new := {known[n]: d for n, d in digests(out).items() if known[n] != d}:  # scripts name files by digest
         old, known = known, digests(out)
