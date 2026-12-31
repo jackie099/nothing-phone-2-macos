@@ -383,11 +383,16 @@ inline void fpInv(const U256 &a, U256 *out) {
     fpPow(a, kPm2, out);
 }
 
+// pong: the time to the point must not depend on the password, see derivePweHp() and sswuMapP256(). The tests count the roots here.
+#ifndef PONG_SAE_ROOT
+#define PONG_SAE_ROOT()
+#endif
 // Compute sqrt(a) mod p (since p == 3 mod 4, candidate = a^((p+1)/4)); returns true iff a is a QR
 __attribute__((noinline))
 inline bool fpSqrt(const U256 &a, U256 *out) {
     static constexpr U256 kPp1Div4 = {{ 0x0000000000000000ULL, 0x0000000040000000ULL, 0x4000000000000000ULL, 0x3fffffffc0000000ULL }};
     U256 r, sq;
+    PONG_SAE_ROOT();
     fpPow(a, kPp1Div4, &r);
     fpSqr(r, &sq);
     if (u256Cmp(sq, a) != 0) return false;
@@ -579,14 +584,16 @@ inline bool sswuMapP256(const U256 &u, EcPoint *out) {
     fpMul(kP256_A, x1, &t); fpAdd(gx, t, &gx);
     fpAdd(gx, kP256_B, &gx);
 
-    if (!fpSqrt(gx, &y)) {
-        // Fallback x2 = Z * u^2 * x1
-        fpMul(zu2, x1, &x1);
-        fpSqr(x1, &t); fpMul(t, x1, &gx);
-        fpMul(kP256_A, x1, &t); fpAdd(gx, t, &gx);
-        fpAdd(gx, kP256_B, &gx);
-        if (!fpSqrt(gx, &y)) return false;
-    }
+    // Fallback x2 = Z * u^2 * x1. pong: worked out always, half of the passwords need it.
+    U256 x2, y2 = {};
+    const bool first = fpSqrt(gx, &y);
+    fpMul(zu2, x1, &x2);
+    fpSqr(x2, &t); fpMul(t, x2, &gx);
+    fpMul(kP256_A, x2, &t); fpAdd(gx, t, &gx);
+    fpAdd(gx, kP256_B, &gx);
+    const bool second = fpSqrt(gx, &y2);
+    if (!first && !second) return false;
+    if (!first) { x1 = x2; y = y2; }
     // Parity match: LSB(y) == LSB(u) (IEEE 802.11-2020 §12.4.4.3.2)
     if ((y.w[0] & 1ULL) != (u.w[0] & 1ULL)) fpNeg(y, &y);
     out->x = x1;
@@ -607,7 +614,9 @@ inline bool derivePweHp(const uint8_t macA[6], const uint8_t macB[6],
     }
     uint8_t pBe[32];
     u256ToBe(kP256_P, pBe);
-    for (uint8_t ctr = 1u; ctr <= 64u; ++ctr) {
+    // pong: 40 rounds at least, as wpa_supplicant does it. Ending with the first point tells a listener something about the password.
+    bool found = false;
+    for (uint8_t ctr = 1u; ctr <= (found ? 40u : 64u); ++ctr) {
         uint8_t pwdSeed[32], pwdVal[32];
         hmacSha256(addrs, 12u, pass, passLen, &ctr, 1u, pwdSeed);
         kdfSha256(pwdSeed, 32u, "SAE Hunting and Pecking", pBe, 32u, 256u, pwdVal);
@@ -617,12 +626,12 @@ inline bool derivePweHp(const uint8_t macA[6], const uint8_t macB[6],
         fpSqr(x, &x2); fpMul(x2, x, &x3);
         fpMul(kP256_A, x, &ax);
         fpAdd(x3, ax, &rhs); fpAdd(rhs, kP256_B, &rhs);
-        if (!fpSqrt(rhs, &y)) continue;
+        if (!fpSqrt(rhs, &y) || found) continue;
         if ((y.w[0] & 1ULL) != (pwdSeed[31] & 1u)) fpNeg(y, &y);
         pweOut->x = x; pweOut->y = y; pweOut->inf = false;
-        return true;
+        found = true;
     }
-    return false;
+    return found;
 }
 
 // Keep address derivation separate from the two SSWU points on the kernel stack.

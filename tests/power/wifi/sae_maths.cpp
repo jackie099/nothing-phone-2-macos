@@ -9,6 +9,7 @@
 #include "Opd2515Sae.h"
 #include "Sae.h"
 using namespace opd2515_sae;
+namespace opd2515_sae{unsigned roots;}
 static uint8_t entropy[64];
 extern "C" void PongWifiRandom(void *p,size_t n){if(n>sizeof entropy)abort();memcpy(p,entropy,n);}
 #define CHECK(ok,...) do{checks++;if(!(ok)){printf("FAIL %s:%d: ",__func__,__LINE__);printf(__VA_ARGS__);puts("");exit(1);}}while(0)
@@ -32,8 +33,18 @@ static void vectors(){
  EcPoint a,b;ecMul({{2,0,0,0}},G,&a);ecAdd(G,G,&b);CHECK(ecIsOnCurve(G)&&ecIsOnCurve(a)&&!u256Cmp(a.x,b.x)&&!u256Cmp(a.y,b.y),"twice");ecMul(kP256_Q,G,&a);CHECK(a.inf,"its order");ecNeg(G,&a);ecAdd(G,a,&b);CHECK(b.inf,"and its opposite");
 }
 
+// Whoever listens can take the time. The roots are nearly all of it, and each password needs the same number of them.
+static void sameForAll(){
+ const uint8_t a[]={2,0,0,0,0,1},b[]={2,0,0,0,0,2};EcPoint p{};
+ for(int i=0;i<64;i++){
+  char pass[16];const size_t n=size_t(snprintf(pass,sizeof pass,"password%d",i));
+  opd2515_sae::roots=0;CHECK(derivePweHp(a,b,text(pass),n,&p)&&opd2515_sae::roots==40,"%s, searched point: %u roots",pass,opd2515_sae::roots);
+  opd2515_sae::roots=0;CHECK(derivePweH2e(text("net"),3,a,b,text(pass),n,&p)&&opd2515_sae::roots==4,"%s, hashed point: %u roots",pass,opd2515_sae::roots);
+ }
+}
+
 int main(){
- vectors();printf("vectors %d\n",checks);fflush(stdout);
+ vectors();sameForAll();printf("vectors %d\n",checks);fflush(stdout);
  static char line[4096],w[8][1024];static uint64_t room[SaeWords];uint8_t f[256]={},out[SaeFrame];
  while(fgets(line,sizeof line,stdin)){
   sscanf(line,"%1023s %1023s %1023s %1023s %1023s %1023s %1023s",w[0],w[1],w[2],w[3],w[4],w[5],w[6]);

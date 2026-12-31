@@ -10,7 +10,7 @@ SaeSession *session(uint64_t *room){return reinterpret_cast<SaeSession *>(room);
 const SaeSession *session(const uint64_t *room){return reinterpret_cast<const SaeSession *>(room);}
 void wipe(void *p,size_t n){auto v=static_cast<volatile uint8_t *>(p);while(n--)*v++=0;}
 // The sums leave the password's point and our two random numbers in their stack frames.
-__attribute__((noinline)) void wipeStack(){uint8_t below[1920];wipe(below,sizeof below);}
+__attribute__((noinline)) void wipeStack(){uint8_t below[2176];wipe(below,sizeof below);}
 }
 
 extern "C" int nw_sae_begin(uint64_t *room,const uint8_t own[6],const uint8_t peer[6],const uint8_t *ssid,size_t n,const char *pass,size_t len,int h2e){

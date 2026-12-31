@@ -70,9 +70,10 @@ spoiled() { cp -R "$work/first/." "$dir/"; local f=$dir/$1; [[ -f $f ]] || retur
   if timed 100 "$dir/awdl" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR\|runtime error' "$dir/log" | head -1)"; fi; }
 
 # The sums of WPA3 against vectors of others and an access point written in Python. miscalculated FILE CHANGE: with a mistake.
-maths() { sums "$1" "$here/sae_maths.cpp" "$1/Sae.cpp" -o "$2/maths" && timed 200 python3 -I "$here/sae_maths.py" "$2/maths" ${3:-60}; }
+roots='-DPONG_SAE_ROOT()=({extern unsigned roots;++roots;})'
+maths() { sums "$1" "$roots" "$here/sae_maths.cpp" "$1/Sae.cpp" -o "$2/maths" && timed 200 python3 -I "$here/sae_maths.py" "$2/maths" ${3:-60}; }
 miscalculated() { mkdir "$dir/s"; cp "$work"/wifi/drivers/PongWifi/{Sae.cpp,Sae.h,Opd2515Sae.h} "$dir/s/"; perl -0pi -e "$2" "$dir/s/$1"; changed "$work/wifi/drivers/PongWifi/$1" "$dir/s/$1" || return 1
-  sums "$dir/s" -Wno-unused -Wno-unused-parameter "$here/sae_maths.cpp" "$dir/s/Sae.cpp" -o "$dir/t" || return 1
+  sums "$dir/s" "$roots" -Wno-unused -Wno-unused-parameter "$here/sae_maths.cpp" "$dir/s/Sae.cpp" -o "$dir/t" || return 1
   if timed 200 python3 -I "$here/sae_maths.py" "$dir/t" 60 >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|Error\|ERROR' "$dir/log" | tail -1)"; fi; }
 
 # wrong TEST CHANGE: the station with a mistake. stuck: the dispatcher. broken SCENARIO FILE CHANGE: the restart. The change is for perl.
@@ -201,6 +202,8 @@ job "wrong: does not answer that question" wrong sae 's/if\(b\[1\]==WLAN_ACTION_
 job "wrong: WPA3, its own commit back" miscalculated Opd2515Sae.h 's/    if \(u256Cmp\(s->peerScalar, s->ownScalar\) == 0[^\n]*\n//'
 job "wrong: WPA3, a point beside the curve" miscalculated Opd2515Sae.h 's/    if \(!ecIsOnCurve\(s->peerElem\)\) return kSaeRxFailed;\n//'
 job "wrong: WPA3, a scalar out of range" miscalculated Opd2515Sae.h 's/    if \(u256Cmp\(s->peerScalar, kTwo\) < 0[^\n]*\n//'
+job "wrong: WPA3, ends with the first point" miscalculated Opd2515Sae.h 's/\(found \? 40u : 64u\)/(found ? 0u : 64u)/'
+job "wrong: WPA3, the second root only when needed" miscalculated Opd2515Sae.h 's/const bool second = fpSqrt/const bool second = !first && fpSqrt/'
 job "wrong: WPA3, the other one of two points" miscalculated Opd2515Sae.h 's/\(y\.w\[0\] & 1ULL\) != \(pwdSeed/(y.w[0] \& 1ULL) == (pwdSeed/'
 job "wrong: WPA3, confirms with one number" miscalculated Sae.cpp 's/ session\(room\)->sendConfirm\+\+;\n//'
 job "wrong: macOS not told of WPA3" broken withoutPassword Air.h 's/,48,49,75,76\}/}/'
