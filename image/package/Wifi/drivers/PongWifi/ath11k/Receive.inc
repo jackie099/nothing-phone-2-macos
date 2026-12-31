@@ -1,3 +1,7 @@
+/* For us, or for everybody and not our own words again. In a network without a password there is neither a key nor a packet number. */
+static int open_frame(const u8 *e){
+  return !memcmp(e,g_vif->addr,6)||(is_multicast_ether_addr(e)&&memcmp(e+6,g_vif->addr,6));
+}
 void nw_sta_rx(struct sk_buff *skb){
   if(!g_vif)return;
   struct ieee80211_rx_status *st=IEEE80211_SKB_RXCB(skb);
@@ -10,8 +14,8 @@ void nw_sta_rx(struct sk_buff *skb){
     if(e[12]==0x88&&e[13]==0x8e){
       if(!memcmp(e,g_vif->addr,6)&&!memcmp(e+6,C.ap.bssid,6))
         handle_eapol(e+14,skb->len-14,decrypted);
-    }else if(C.state==NW_STA_UP&&decrypted&&(st->flag&RX_FLAG_PN_VALIDATED)&&
-             !memcmp(e,g_vif->addr,6)&&g_ev.rx){peer_frames++;g_ev.rx(e,skb->len);}
+    }else if(C.state==NW_STA_UP&&g_ev.rx&&(C.secure?decrypted&&(st->flag&RX_FLAG_PN_VALIDATED)&&!memcmp(e,g_vif->addr,6):
+             !decrypted&&open_frame(e))){peer_frames++;g_ev.rx(e,skb->len);}
     else if(C.state==NW_STA_UP)ba_counts[BaUnusable]++;
     return;
   }

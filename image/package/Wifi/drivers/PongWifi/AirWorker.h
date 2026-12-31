@@ -298,7 +298,7 @@ void tick(){
   for(auto octet:a.peer){fixed|=octet!=0;broadcast&=octet==255;}
   if(broadcast)fixed=false;
   const uint8_t *ap=fixed? a.peer:nullptr;
-  int error=!wifi_crypto_ready()?ENOTSUP:
+  int error=!a.bytes?nw_wifi_connect_open(a.name,a.length,ap):!wifi_crypto_ready()?ENOTSUP:
      a.cipher==6?nw_wifi_connect_pmk(a.name,a.length,ap,a.credential):
      nw_wifi_connect(a.name,a.length,ap,reinterpret_cast<char *>(a.credential),a.bytes);
   wipe(&a,sizeof a);

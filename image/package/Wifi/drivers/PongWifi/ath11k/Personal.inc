@@ -122,7 +122,7 @@ static void reply(const u8 *kck,unsigned info,const u8 *replay,int with_rsn){
 }
 static void handle_eapol(const u8 *p,unsigned len,int decrypted){
   const struct eapol_key *k=(const void *)p;
-  if((C.state!=NW_STA_KEYS&&C.state!=NW_STA_UP)||len<sizeof *k||
+  if(!C.secure||(C.state!=NW_STA_KEYS&&C.state!=NW_STA_UP)||len<sizeof *k||
      (k->ver!=1&&k->ver!=2&&k->ver!=3)||k->type!=3||k->desc!=2)return;
   int up=C.state==NW_STA_UP;
   unsigned info=k->info[0]<<8|k->info[1], dlen=k->datalen[0]<<8|k->datalen[1];

@@ -121,10 +121,10 @@ void nw_wifi_scrub(void){
         j=source.index(b,i)
         source=source[:i]+body+source[j:]
     # The radio encrypts and decrypts. Our own frames are always CCMP: enforce the
-    # matching RSN suites and reject open requests, 64-byte aliases, and disabled bands.
+    # matching RSN suites and reject 64-byte aliases and disabled bands. No password only by nw_wifi_connect_open().
     # A mixed WPA/WPA2 network sends its broadcasts in TKIP, for its oldest stations.
     # They are taken; a network with nothing better for our own frames is not.
-    replace('plen > 64 || (pass && plen < 8)','!pass || plen > 63 || plen < 8')
+    replace('plen > 64 || (pass && plen < 8)','(raw == 2 ? pass || plen : !pass || plen > 63 || plen < 8)')
     span('if (end - p < 2) return -1; p += 2;', '  if (end - p < 2) return -1; unsigned n',
          '''if (end-p<6 || p[0]!=1 || p[1] || memcmp(p+2,OUI_RSN,3) || (p[5]!=4 && p[5]!=2)) return -1;
   p+=6;
@@ -145,7 +145,7 @@ static void own_rsn(u8 *out) {
   if (!pairwise && group_tkip()) { kc->cipher = WLAN_CIPHER_SUITE_TKIP; kc->icv_len = 4; memcpy(kc->key + 16, key + 24, 8); memcpy(kc->key + 24, key + 16, 8); }''')
     replace('if (!ch) return -ENODEV;', 'if (!ch || (ch->flags & IEEE80211_CHAN_DISABLED)) return -ENODEV;')
     replace('if (!best || b->signal > best->signal) best = b;',
-            '''if (!is_valid_ether_addr(b->bssid) || b->freq>=5925 || !(b->caps&WLAN_CAPABILITY_PRIVACY)) continue;
+            '''if (!is_valid_ether_addr(b->bssid) || b->freq>=5925 || !(b->caps&WLAN_CAPABILITY_PRIVACY) != !g_join.has_pass || (!g_join.has_pass && find_rsn(b->ie,b->ie_len))) continue;
     if (!best || (rsn_check(find_rsn(best->ie,best->ie_len)) && !rsn_check(find_rsn(b->ie,b->ie_len))) ||
         ((!rsn_check(find_rsn(best->ie,best->ie_len)) == !rsn_check(find_rsn(b->ie,b->ie_len))) && b->signal>best->signal)) best=b;''')
     span('    if (g_join.pass_len == 64)', 'nw_pbkdf2_sha1(', '    ')
@@ -205,7 +205,7 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace('new_frame(len); if (!skb) return;\n  skb->mark=1;', 'new_frame(len); if (!skb) return -1;\n  skb->mark=1;')
     replace('g_ops->tx(g_hw, &ctl, skb); }\n\n/* ---- the access point', 'g_ops->tx(g_hw, &ctl, skb); return 0; }\n\n/* ---- the access point')
     span('static void send_queued(void)', '/* ---- requests from the board', '''int nw_wifi_tx(const uint8_t *eth, size_t len) {
-  if (C.state != NW_STA_UP || !C.ptk_key || len < 14 || len > 1514) return -1;
+  if (C.state != NW_STA_UP || (C.secure && !C.ptk_key) || len < 14 || len > 1514) return -1;
   return tx_eth(eth, len);
 }
 
@@ -303,12 +303,16 @@ extern unsigned nw_wifi_data_acked,nw_wifi_data_unacked;
     replace('    nw_pbkdf2_sha1(g_join.pass,', '    if (g_join.raw_pmk) memcpy(C.pmk,g_join.pass,32);\n    else nw_pbkdf2_sha1(g_join.pass,')
     replace('int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {',
             'static int station_queue(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen,int raw) {')
-    replace('g_req.kind = REQ_CONNECT;', 'g_req.kind = REQ_CONNECT; g_req.raw_pmk=raw;')
+    replace('g_req.kind = REQ_CONNECT;', 'g_req.kind = REQ_CONNECT; g_req.raw_pmk=raw==1;')
     replace('void nw_wifi_disconnect(void) {', """int nw_wifi_connect(const uint8_t *s,size_t n,const uint8_t *b,const char *pass,size_t len){
   return station_queue(s,n,b,pass,len,0);
 }
 int nw_wifi_connect_pmk(const uint8_t *s,size_t n,const uint8_t *b,const uint8_t *pmk){
   return station_queue(s,n,b,(const char *)pmk,32,1);
+}
+/* A network without a password, and only one that says so itself: never instead of a protected one of the same name. */
+int nw_wifi_connect_open(const uint8_t *s,size_t n,const uint8_t *b){
+  return station_queue(s,n,b,NULL,0,2);
 }
 void nw_wifi_disconnect(void) {""")
     replace('  memset(&request, 0, sizeof request);',

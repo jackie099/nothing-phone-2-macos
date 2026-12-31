@@ -14,6 +14,7 @@ int pong_air_event(unsigned,void *,unsigned);
 #include "AirBoot.h"
 extern unsigned pong_air_counts[7],pong_awdl;
 int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *);
+int nw_wifi_connect_open(const uint8_t *,size_t,const uint8_t *);
 unsigned nw_wifi_channels(uint16_t *,unsigned);
 void nw_wifi_current(nw_bss_info *);
 }
@@ -181,8 +182,12 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(v.queued || v.started)return EBUSY;
  auto a=reinterpret_cast<const Target *>(p+(n==592?12:16));
  if(!a->length || a->length>32)return EINVAL;
- // Only WPA2 Personal. The station validates the RSN element itself: CCMP for our frames, CCMP or TKIP for broadcasts.
- if(a->cipher==10 && a->bytes>=8 && a->bytes<=63){
+ // WPA2 Personal: the station validates the RSN element itself, CCMP for our frames, CCMP or TKIP for broadcasts. Or no protection at all,
+ // when macOS asks for no authentication and brings no key: WPA3 or a user name, which we do not have, must not end up there.
+ const uint32_t upper=n==592?word(p+8)&0xffff:word(p+12);
+ if(!a->bytes){
+  if(upper || a->cipher)return EOPNOTSUPP;
+ }else if(a->cipher==10 && a->bytes>=8 && a->bytes<=63){
   for(unsigned i=0;i<a->bytes;i++)
    if(a->credential[i]<32 || a->credential[i]>126)return EINVAL;
  }else if(a->cipher!=6 || a->bytes!=32)return EOPNOTSUPP;
@@ -217,7 +222,7 @@ int get(int type,int32_t &value,uint32_t &n,uint8_t *data,unsigned *cursor){
   unsigned stage=counter(&phase);
   return scalar(!v.on || v.disconnect?0:stage==13?3:v.queued||v.started||stage==12?2:linked?4:v.scanning?1:0);
  }
- case Auth:w[2]=0x10;return bytes(w,16);
+ case Auth:w[2]=linked && !(b.caps&0x10)?0:0x10;return bytes(w,16);   // 0 is no password
  case Mode:return scalar(1);
  case PowerSave:return scalar(0);
  case Rate:return scalar(link.rate/10);
@@ -325,5 +330,8 @@ extern "C" int pong_air_dispatch(bool set,int32_t type,int32_t *value,uint32_t *
   }
  }
  if(set && !error)signalWorker();
+ if(set && type==Air::Associate && error==EOPNOTSUPP)
+  IOLog("PongWifi: no such protection here: authentication %x, cipher %u\n",Air::word(data+(*n==592?8:12)),
+    reinterpret_cast<const Air::Target *>(data+(*n==592?12:16))->cipher);
  return error;
 }

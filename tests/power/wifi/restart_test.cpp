@@ -120,10 +120,12 @@ int nw_wifi_start(const lx_platform *p,const nw_board *){
 int nw_wifi_scan_want(const nw_scan_want *w){if(!running||scanning)return -1;scanning=1;narrow=false;scansAsked++;lastWant=*w;due=ms+(lastWant.channels?lastWant.channels*100:3000);nw_wifi_stats.scans++;return 0;}
 int nw_wifi_scan(const uint8_t *,size_t){const nw_scan_want all{};return nw_wifi_scan_want(&all);}
 int nw_wifi_bss_count(void){return running&&!(narrow&&moved)?1:0;}
-int nw_wifi_bss_get(int i,struct nw_bss_info *b){if(i)return -1;memset(b,0,sizeof *b);b->ssid_len=4;memcpy(b->ssid,"test",4);b->freq_mhz=5765;b->bssid[0]=2;return 0;}
+static unsigned openJoins;static bool openNow;
+int nw_wifi_bss_get(int i,struct nw_bss_info *b){if(i)return -1;memset(b,0,sizeof *b);b->ssid_len=4;memcpy(b->ssid,"test",4);b->caps=openNow?1:0x11;b->freq_mhz=5765;b->bssid[0]=2;return 0;}
 static int connect(){if(!running||firmwareError)return -1;connects++;secret=1;sta=NW_STA_AUTH;due=ms+400;return 0;}
 int nw_wifi_connect(const uint8_t *,size_t,const uint8_t *,const char *,size_t){return connect();}
 int nw_wifi_connect_pmk(const uint8_t *,size_t,const uint8_t *,const uint8_t *){return connect();}
+int nw_wifi_connect_open(const uint8_t *,size_t,const uint8_t *){openJoins++;openNow=true;return connect();}
 unsigned nw_wifi_data_acked=0,nw_wifi_data_unacked=0;static unsigned windows,letGo,arps;static bool asked;
 void nw_wifi_ba_again(void){CHECK(sta==NW_STA_UP,"without a link");windows++;}
 void nw_wifi_let_go(void){CHECK(sta==NW_STA_UP,"without a link");letGo++;sta=NW_STA_IDLE;ev->link_lost(4);}
@@ -193,6 +195,9 @@ static bool until(unsigned want,unsigned most){for(uint64_t end=ms+most;ms<end;)
 static int air(bool set,int type,unsigned n,uint8_t *d){static unsigned cur;int32_t v=0;uint32_t len=n;return pong_air_dispatch(set,type,&v,&len,d,&cur);}
 static uint8_t big_[0x3c00];
 static int associate(){memset(big_,0,sizeof big_);uint32_t w=1;memcpy(big_,&w,4);auto t=reinterpret_cast<Air::Target *>(big_+16);t->length=4;memcpy(t->name,"test",4);t->cipher=6;t->bytes=32;return air(true,Air::Associate,656,big_);}
+// Without a password: key and cipher are 0, and so is the authentication. The old request has 16 bits for it, right after the lower half.
+static int associateOpen(unsigned size,uint32_t lower,uint32_t upper,uint32_t cipher){memset(big_,0,sizeof big_);uint32_t w=1;memcpy(big_,&w,4);if(size==592){w=lower<<16;memcpy(big_+4,&w,4);w=upper|0xabcd0000;memcpy(big_+8,&w,4);}else{memcpy(big_+8,&lower,4);memcpy(big_+12,&upper,4);}
+ auto t=reinterpret_cast<Air::Target *>(big_+(size==592?12:16));t->length=4;memcpy(t->name,"test",4);t->cipher=cipher;return air(true,Air::Associate,size,big_);}
 static int scan(){memset(big_,0,sizeof big_);return air(true,Air::Scan,0x38,big_);}
 // As airportd asks: request 86 with names, request 10 without, both with a list of channels (3 GHz bits wrong: a 6 GHz one).
 static int ask(std::initializer_list<unsigned> channels,std::initializer_list<const char *> names={}){
@@ -249,6 +254,13 @@ static void told(){up();
  CHECK(!asks(Air::Rate,8)&&w[1]==780,"rate %u",w[1]);CHECK(!asks(Air::Mcs,8)&&w[1]==9,"step %u",w[1]);CHECK(!asks(Air::Country,3)&&!memcmp(w,"DE",3),"country");
  CHECK(!asks(Air::Channels,1000)&&w[4]==0x92,"a channel of the list is 20 MHz: %x",w[4]);
  CHECK(!power(0),"off");IOSleep(300);CHECK(asks(Air::Channel,16)==ENOENT,"no channel");CHECK(!asks(Air::Rate,8)&&!w[1],"no rate");CHECK(!asks(Air::Phy,12)&&!w[2],"no mode");}
+// Only a request that says so itself is one for a network without a password. WPA3 and user names bring no key either, or one we do not know.
+static void withoutPassword(){up();uint32_t w[4]={};auto kind=[&]{memset(w,0,sizeof w);CHECK(!air(false,Air::Auth,16,reinterpret_cast<uint8_t *>(w)),"asked");return w[2];};
+ CHECK(kind()==0x10,"WPA2: %x",w[2]);
+ for(unsigned size:{592u,656u})for(uint32_t upper:{1u,4u,8u,0x10u,0x40u,0x80u,0x1000u,0x8000u})CHECK(associateOpen(size,1,upper,0)==EOPNOTSUPP,"authentication %x in %u bytes",upper,size);
+ for(unsigned size:{592u,656u})for(uint32_t cipher:{1u,5u,6u,10u})CHECK(associateOpen(size,1,0,cipher)==EOPNOTSUPP,"cipher %u without a key",cipher);
+ CHECK(!openJoins&&phase==15,"still the old link");
+ for(unsigned size:{592u,656u}){const unsigned n=openJoins;openNow=false;CHECK(!associateOpen(size,1,0,0),"%u bytes",size);IOSleep(3000);CHECK(until(15,20000)&&openJoins==n+1,"joined, state %u",phase);CHECK(!kind(),"no password: %x",w[2]);}}
 // The scans of macOS' services: only the channels asked for, and none for what was just heard.
 static void scans(){
  native=false;CHECK(!requestWifi(1,true),"start");CHECK(until(6,60000),"first scan");IOSleep(5000);unsigned n=scansAsked,done=heard.scanDone;
@@ -318,7 +330,7 @@ static void profile(){native=false;thread_t t;(void)t;CHECK(!requestWifi(1,true)
 static void noneLeft(){up();noThread=1;stopIt(1);CHECK(phase==11&&associate()==ENXIO,"no thread: state %u",phase);}
 int main(int,char **argv){
  setvbuf(stdout,nullptr,_IOLBF,0);th[0].c=PTHREAD_COND_INITIALIZER;pthread_mutex_lock(&big);level[95]=level[96]=true;
- static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"told",told},{"scans",scans},{"silent",silent},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"awdl",awdl},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
+ static const struct{const char *name;void (*f)();}all[]={{"stops",stops},{"told",told},{"withoutPassword",withoutPassword},{"scans",scans},{"silent",silent},{"off",off},{"screenOff",dark_},{"cancelled",cancelled},{"shutdown",shutdown_},{"firstStart",firstStart},{"route",route},{"routeStays",routeStays},{"routeLater",routeLater},{"pinStays",pinStays},{"btStays",btStays},{"btStarts",btStarts},{"btParked",btParked},{"btOwnFault",btOwnFault},{"powerOff",powerOff},{"powerTwice",powerTwice},{"systemSleeps",systemSleeps},{"awdl",awdl},{"askedBefore",askedBefore},{"profile",profile},{"noThread",noneLeft}};
  if(!argv[1]){for(auto &a:all)puts(a.name);return 0;}
  for(auto &a:all)if(!strcmp(a.name,argv[1])){a.f();printf("PASS %s %d checks, %llu s\n",a.name,checks,(unsigned long long)(ms/1000));fflush(stdout);_exit(0);}
  return 2;}

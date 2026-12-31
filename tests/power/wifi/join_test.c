@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /* Joins and leaves: the station of the driver, as built, against the made-up access point of the key renewal test (harness, see station.py)
  * and a model of what ath11k and the radio keep over a join. Made-up keys and addresses only. */
-static unsigned g_freq = 2437;
+static unsigned g_freq = 2437; static int plain;   /* the access point: 0 WPA2, 1 no password, 2 WEP, 3 says no password and has WPA2 */
 struct sk_buff; struct ieee80211_hw; struct ieee80211_vif; struct ieee80211_sta; struct ieee80211_bss_conf; struct ieee80211_hdr;
 static unsigned extra(unsigned char *); static int silent(struct ieee80211_hdr *, struct sk_buff *);
 static int op_sta(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, int, int);
@@ -34,7 +34,9 @@ static void op_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned lo
 static void op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *v, unsigned q, bool drop) { CHECK(!drop, "flush"); t("flush"); waiting = 0; }
 void key_call(int what) { if (what) t(what == 1 ? "key" : "nokey"); }
 /* What the radio does with a frame. A 5 GHz radio has no CCK: this is where we think the firmware stops. */
+static int data_out, data_clear;
 static int silent(struct ieee80211_hdr *h, struct sk_buff *skb) {
+  if (skb->mark == 1) { data_out++; data_clear += !IEEE80211_SKB_CB(skb)->control.hw_key; return 1; }
   if (!ieee80211_is_mgmt(h->frame_control) || ieee80211_is_action(h->frame_control)) return 0;
   CHECK(started && skb->mark == 5, "a running interface"); memcpy(last_to, h->addr1, 6); waiting++;
   if (used_rate == Cck1 && C.ap.freq >= 4900) dead = 1;
@@ -116,6 +118,31 @@ static void scan_while_connected(void) {
   struct nw_bss_info b; CHECK(!nw_wifi_bss_get(1, &b) && b.freq_mhz == 5765 && b.ssid_len == strlen(SSID), "our own too");
   struct nw_scan_want w = want(1, &two); nw_wifi_scan_want(&w); spin(2); CHECK(g_nbss == 1 && g_bss[0].freq == 5765, "ours stays"); hear(2437, -1, -1); nw_sta_scan_done(false); CHECK(g_nbss == 2, "and the other");
   CHECK(C.state == NW_STA_UP && C.ap.freq == 5765 && !lost && vdev_up, "still connected"); leave(); }
+/* A network without a password: joined only when asked for as that, and never instead of a protected one. */
+static int heard(const u8 *to, const u8 *from, unsigned type, u32 flags) {
+  int before = delivered; struct sk_buff *skb = alloc_skb(200, 0); skb_put_data(skb, to, 6); skb_put_data(skb, from, 6); u8 rest[40] = { type >> 8, type }; skb_put_data(skb, rest, 40);
+  rx(skb, RX_FLAG_8023 | flags); return delivered - before; }
+static int say_something(void) { u8 f[60] = { 0 }; memset(f, 0xff, 6); memcpy(f + 6, STA, 6); f[12] = 8; f[13] = 6; return nw_wifi_tx(f, sizeof f); }
+static void ask_open(void) { memset(&sent, 0, sizeof sent); nw_wifi_connect_open((const u8 *)SSID, strlen(SSID), 0); spin(5); }
+static void open_network(void) {
+  static const u8 all[6] = { 255, 255, 255, 255, 255, 255 }, other[6] = { 0x02, 1, 2, 3, 4, 5 }; const u32 good = RX_FLAG_DECRYPTED | RX_FLAG_PN_VALIDATED;
+  CHECK(nw_wifi_connect((const u8 *)SSID, strlen(SSID), 0, 0, 0) == -1 && nw_wifi_connect_pmk((const u8 *)SSID, strlen(SSID), 0, 0) == -1 && nw_wifi_connect_open(0, 0, 0) == -1, "a password that is missing is not none");
+  for (int five = 0; five < 2; five++) {
+    leave(); plain = 1; hear(five ? 5765 : 2437, -1, -1); data_out = data_clear = 0; CHECK(say_something() && !data_out, "not before the link"); ask_open();
+    CHECK(done == NW_RES_OK && C.state == NW_STA_UP && !C.secure && vdev_up && !sent.info, "joined: %d", done); IS("rates 0>1 info auth 1>2 assoc 2>3 rates* up 3>4 ");
+    CHECK(!say_something() && data_out == 1 && data_clear == 1, "sent without a key");
+    CHECK(heard(STA, other, 0x800, 0) == 1 && heard(all, other, 0x806, 0) == 1, "for us and for everybody"); CHECK(!heard(all, STA, 0x806, 0), "our own words"); CHECK(!heard(other, AP, 0x800, 0), "for another");
+    CHECK(!heard(STA, other, 0x800, good), "a key nobody has"); CHECK(!mcast(1, 5), "nor a group key");
+    ap.idx = 1; new_gtk(1); { unsigned was = nw_wifi_rekey; nw_wifi_rekey = 3; msg1(0x8a, 0); msg1(0x8a, 1); spin(5); nw_wifi_rekey = was; } CHECK(!sent.info && !lost && C.state == NW_STA_UP && !C.ptk_ready, "nobody starts a key exchange here");
+    trace[0] = 0; nw_wifi_disconnect(); spin(5); IS("bye flush 4>3 3>2 2>1 1>0 down "); CHECK(say_something() && data_out == 1, "nothing after the link"); }
+  /* the password's owner asks: the network without one is not it, however strong; and the other way round */
+  leave(); plain = 1; hear(2437, -1, -1); start(); CHECK(done == NW_RES_NOT_FOUND && !auths, "asked with a password, there is only one without");
+  for (int k = 0; k < 4; k++) if (k != 1) { leave(); plain = k; hear(2437, -1, -1); ask_open(); CHECK(done == NW_RES_NOT_FOUND && !auths, "asked without, there is kind %d", k); }
+  for (int with = 0; with < 2; with++) { leave(); plain = 0; hear(2437, -1, -1); plain = 1; hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); g_bss[with ? 0 : 1].signal = -80; plain = !with; if (with) start(); else ask_open();
+    CHECK(auths == 1 && C.ap.freq == (with ? 2437 : 5765) && C.secure == with, "the right one of two, with %d: %u", with, C.ap.freq); }
+  /* with a password nothing in the clear is taken */
+  plain = 0; whole(5765); data_out = data_clear = 0; CHECK(!say_something() && data_out == 1 && !data_clear, "with the key"); CHECK(heard(STA, other, 0x800, good) == 1, "decrypted");
+  CHECK(!heard(STA, other, 0x800, 0) && !heard(all, other, 0x806, 0) && !heard(STA, other, 0x800, RX_FLAG_DECRYPTED), "in the clear, or an old number"); leave(); }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -132,4 +159,4 @@ int main(void) {
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
   nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_wifi_first_mhz = 5765; nw_sta_ready(hw); spin(5); CHECK(looked.n == 1 && looked.mhz == 5765, "the first scan"); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(scan_while_connected); RUN(open_network); RUN(words); return 0; }
