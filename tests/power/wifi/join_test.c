@@ -97,10 +97,18 @@ static void channels(void) {
 static void bands(void) {
   for (int b = 0; b < 6; b++) { if (b != 0 && b != 2 && b != 5) continue; leave(); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); g_bss[b == 5].signal = -80; nw_wifi_band = b; start(); CHECK(b ? (C.ap.freq > 4900) == (b == 5) : C.ap.freq == 5765, "band %d: %u", b, C.ap.freq); }
   leave(); hear(5765, -1, -1); nw_wifi_band = 2; start(); CHECK(done == NW_RES_NOT_FOUND && !auths, "nothing there"); nw_wifi_band = 0; }
-/* After a sleep one scan looks at one channel. The next one, or one at a channel we may not use, looks at all: 11 and 4, one is disabled. */
-static void one_channel(void) {
-  static const int at[][3] = { { 5765, 1, 5765 }, { 0, 15, 2412 }, { 2437, 1, 2437 }, { 2467, 15, 2412 }, { 5500, 15, 2412 } }; leave();
-  for (unsigned i = 0; i < ARRAY_SIZE(at); i++) { nw_wifi_first_mhz = at[i][0]; looked.n = -1; CHECK(!nw_wifi_scan(0, 0), "asked"); spin(2); CHECK(looked.n == at[i][1] && looked.mhz == at[i][2] && !nw_wifi_first_mhz, "%d: %d channels from %d", at[i][0], looked.n, looked.mhz); nw_sta_scan_done(false); } }
+/* A scan looks at the channels asked for: 11 and 4 there are, one is disabled. One at channels we may not use looks at all. */
+static struct nw_scan_want want(int n, const u32 *mhz) { struct nw_scan_want w = { .channels = n }; memcpy(w.mhz, mhz, n * sizeof *mhz); return w; }
+static void some_channels(void) {
+  static const struct { int n; u32 mhz[3]; int looks, first; } at[] = { { 1, { 5765 }, 1, 5765 }, { 0, { 0 }, 15, 2412 }, { 3, { 5785, 2437, 2412 }, 3, 2412 }, { 2, { 2467, 2437 }, 1, 2437 }, { 2, { 2467, 5500 }, 15, 2412 } }; leave();
+  for (unsigned i = 0; i < ARRAY_SIZE(at); i++) { struct nw_scan_want w = want(at[i].n, at[i].mhz); looked.n = -1; CHECK(!(at[i].n ? nw_wifi_scan_want(&w) : nw_wifi_scan(0, 0)), "asked"); spin(2); CHECK(looked.n == at[i].looks && looked.mhz == at[i].first && looked.names == 1, "%u: %d channels from %d, %d names", i, looked.n, looked.mhz, looked.names); nw_sta_scan_done(false); }
+  struct nw_scan_want w = want(0, 0); w.names = 10; for (int i = 0; i < 10; i++) { w.length[i] = 32; memset(w.name[i], 'a' + i, 32); } CHECK(!nw_wifi_scan_want(&w), "ten names"); spin(2); CHECK(looked.names == 11 && !strcmp(looked.last, "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj"), "%d names, %s", looked.names, looked.last); nw_sta_scan_done(false);
+  w.names = 11; CHECK(nw_wifi_scan_want(&w) == -1, "eleven"); w.names = 1; w.length[0] = 33; CHECK(nw_wifi_scan_want(&w) == -1, "too long"); w.length[0] = 0; CHECK(nw_wifi_scan_want(&w) == -1, "empty"); w.names = 0; w.channels = 65; CHECK(nw_wifi_scan_want(&w) == -1, "65 channels"); }
+/* Only what lies on the visited channels is looked for again; a minute later the rest is gone too. */
+static void list_stays(void) {
+  leave(); hear(2437, -1, -1); hear(5765, -1, -1); CHECK(g_nbss == 2, "both"); u32 five = 5765; struct nw_scan_want w = want(1, &five); nw_wifi_scan_want(&w); spin(2);
+  CHECK(g_nbss == 1 && g_bss[0].freq == 2437 && nw_wifi_stats.bss_seen == 1, "the other channel's network stays"); CHECK(!g_bss[1].freq, "the place is empty"); hear(5765, -1, -1); nw_sta_scan_done(false); CHECK(g_nbss == 2, "heard again");
+  nw_wifi_scan((const u8 *)"abc", 3); spin(2); CHECK(looked.names == 2 && !strcmp(looked.last, "abc"), "one name"); CHECK(!g_nbss, "a scan of all begins with nothing"); nw_sta_scan_done(false); hear(2437, -1, -1); g_ms += 60001; nw_wifi_scan_want(&w); spin(2); CHECK(!g_nbss, "too old"); nw_sta_scan_done(false); }
 static void words(void) {   /* the reports have no names and no addresses */
   char addr[32]; snprintf(addr, sizeof addr, "%02x:%02x", AP[4], AP[5]); CHECK(strstr(lines, "join 1 on ") && strstr(lines, "failed in step authentication") && strstr(lines, "failed in step keys") && strstr(lines, "succeeded in step up"), "lines");
   CHECK(!strstr(lines, SSID) && !strstr(lines, PASS) && !strcasestr(lines, addr) && !strcasestr(lines, "1122334455"), "private"); char *s; for (unsigned n = 1; n < 400; n += 3) { s = malloc(n); nw_wifi_join_text(s, n); CHECK(strlen(s) < n, "text"); free(s); }
@@ -115,6 +123,6 @@ int main(void) {
   two.channels = c2; two.n_channels = 12; two.bitrates = rates_all; two.n_bitrates = 12; five.channels = c5; five.n_channels = 4; five.bitrates = rates_all + 4; five.n_bitrates = 8;
   struct ieee80211_hw *hw = ieee80211_alloc_hw_nm(64, &ops, "t"); hw->wiphy->bands[NL80211_BAND_2GHZ] = &two; hw->wiphy->bands[NL80211_BAND_5GHZ] = &five; hw->sta_data_size = 64; hw->vif_data_size = 64; hw->chanctx_data_size = 16;
   memcpy(hw->wiphy->perm_addr, STA, 6); struct nw_wifi_events ev = { ev_scan, ev_conn, ev_lost, ev_rx }; nw_wifi_set_events(&ev);
-  nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_sta_ready(hw); spin(5); nw_sta_scan_done(false);
+  nw_pbkdf2_sha1(PASS, strlen(PASS), (const u8 *)SSID, strlen(SSID), 4096, ap.pmk, 32); nw_wifi_first_mhz = 5765; nw_sta_ready(hw); spin(5); CHECK(looked.n == 1 && looked.mhz == 5765, "the first scan"); nw_sta_scan_done(false);
 #define RUN(t) do { int c = checks; t(); printf("PASS %-15s %d checks\n", #t, checks - c); } while (0)
-  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(one_channel); RUN(words); return 0; }
+  RUN(order); RUN(who_leaves); RUN(rates); RUN(ghosts); RUN(channels); RUN(bands); RUN(some_channels); RUN(list_stays); RUN(words); return 0; }

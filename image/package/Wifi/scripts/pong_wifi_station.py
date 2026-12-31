@@ -1,4 +1,5 @@
 """Adapt the shared station's request ownership to concurrent Apple80211 callers."""
+from pathlib import Path
 
 
 def adapt(source):
@@ -12,6 +13,13 @@ def adapt(source):
             'struct join_request { int kind; u8 ssid[32]; u8 ssid_len; u8 bssid[6]; int has_bssid; char pass[65]; int pass_len; int has_pass; };\n'
             'static struct join_request g_req, g_join;\n'
             'static int g_scan_pending;')
+    replace(' static int g_scan_directed; static u8 g_scan_ssid[32]; static u8 g_scan_ssid_len;', '\n' +
+            (Path(__file__).resolve().parents[1] / 'drivers/PongWifi/ScanWant.h').read_text().replace('#pragma once\n', '') + '''
+unsigned nw_wifi_first_mhz;
+static struct nw_scan_want g_want, g_looks;   /* asked for, under the lock; on the air */
+static bool looks_at(u32 mhz) {
+  for (unsigned i = 0; i < g_looks.channels; i++) if (g_looks.mhz[i] == mhz) return true;
+  return !g_looks.channels; }''')
     start = source.index('static void start_connect(void) {')
     end = source.index('/* ---- the data path ---- */', start)
     connect = source[start:end].replace('g_req.', 'g_join.')
@@ -22,14 +30,19 @@ def adapt(source):
     end = source.index('void nw_wifi_status_get(', start)
     source = source[:start] + '''/* Scans cannot replace an accepted join or its credentials. The worker owns
  * g_join until it finishes cancelling a running firmware scan. */
-int nw_wifi_scan(const uint8_t *ssid, size_t len) {
-  if (len > 32 || (len && !ssid)) return -1;
+int nw_wifi_scan_want(const struct nw_scan_want *w) {
+  if (w->names > ARRAY_SIZE(w->name) || w->channels > ARRAY_SIZE(w->mhz)) return -1;
+  for (unsigned i = 0; i < w->names; i++) if (!w->length[i] || w->length[i] > sizeof w->name[i]) return -1;
   lock();
   if (g_req.kind != REQ_NONE || g_connect_waits) { unlock(); return -2; }
-  g_scan_pending = 1; g_scan_directed = len != 0; g_scan_ssid_len = len;
-  memset(g_scan_ssid, 0, sizeof g_scan_ssid);
-  if (len) memcpy(g_scan_ssid, ssid, len);
+  g_scan_pending = 1; g_want = *w;
   unlock(); return 0;
+}
+int nw_wifi_scan(const uint8_t *ssid, size_t len) {
+  struct nw_scan_want w = { .names = len != 0 };
+  if (len > sizeof w.name[0] || (len && !ssid)) return -1;
+  w.length[0] = len; if (len) memcpy(w.name[0], ssid, len);
+  return nw_wifi_scan_want(&w);
 }
 int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {
   if (!ssid || !len || len > 32 || plen > 64 || (pass && plen < 8)) return -1;
@@ -51,11 +64,10 @@ void nw_wifi_disconnect(void) {
   /* Do not discard requests before add_interface has completed. Never let
    * another CPU mutate the join snapshot while the worker uses it. */
   if (!g_vif) return;
-  struct join_request request; u8 ssid[32], len = 0; int scan = 0;
+  struct join_request request; int scan = 0;
   lock(); request = g_req; memset(&g_req, 0, sizeof g_req);
   if (request.kind == REQ_NONE && !g_connect_waits && g_scan_pending) {
-    scan = 1; len = g_scan_directed ? g_scan_ssid_len : 0;
-    memcpy(ssid, g_scan_ssid, sizeof ssid); g_scan_pending = 0;
+    scan = 1; g_looks = g_want; g_scan_pending = 0;
   }
   unlock();
   if (request.kind == REQ_DISCONNECT) {
@@ -71,7 +83,7 @@ void nw_wifi_disconnect(void) {
         g_ops->cancel_hw_scan(g_hw, g_vif);
       }
     } else { g_connect_waits = 0; start_connect(); memset(&g_join, 0, sizeof g_join); }
-  } else if (scan) do_scan(len ? ssid : 0, len);
+  } else if (scan) do_scan();
   memset(&request, 0, sizeof request);
   if (g_connect_waits && !g_scan_running) {
     g_connect_waits = 0; start_connect(); memset(&g_join, 0, sizeof g_join);
@@ -79,14 +91,21 @@ void nw_wifi_disconnect(void) {
   if (C.state >= NW_STA_AUTH) send_queued();
 }
 ''' + source[end:]
-    # One scan on one channel, asked for by the driver before the start (Worker.h). A channel we may not use is as good as none.
-    replace('static void do_scan(const u8 *ssid, u8 len) {', '/* The first scan looks at this channel only, 0: at all. */\nunsigned nw_wifi_first_mhz;\nstatic void do_scan(const u8 *ssid, u8 len) {')
-    replace('  int k = 0;\n', '  int k = 0; const u32 only = nw_wifi_first_mhz; nw_wifi_first_mhz = 0;\n')
+    # Only the channels asked for, and every name. If we may use none of the channels: all, as without a list.
+    replace('static void do_scan(const u8 *ssid, u8 len) {', 'static void do_scan(void) {')
+    replace(' * n + 2 * sizeof(struct cfg80211_ssid), 1)', ' * n + (1 + ARRAY_SIZE(g_looks.name)) * sizeof(struct cfg80211_ssid), 1)')
     replace('if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED)) rq->req.channels[k++] = &sb->channels[i]; }\n',
-            'if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED) && (!only || sb->channels[i].center_freq == only)) rq->req.channels[k++] = &sb->channels[i]; }\n'
-            '  if (!k && only) { lx_free(rq); do_scan(ssid, len); return; }\n')
+            'if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED) && looks_at(sb->channels[i].center_freq)) rq->req.channels[k++] = &sb->channels[i]; }\n'
+            '  if (!k && g_looks.channels) { g_looks.channels = 0; lx_free(rq); do_scan(); return; }\n')
+    replace('  if (len) { memcpy(ss[1].ssid, ssid, len); ss[1].ssid_len = len; rq->req.n_ssids++; }\n',
+            '  for (unsigned i = 0; i < g_looks.names; i++) { struct cfg80211_ssid *own = &ss[rq->req.n_ssids++]; own->ssid_len = g_looks.length[i]; memcpy(own->ssid, g_looks.name[i], own->ssid_len); }\n')
+    # What was heard on the channels that it visits goes, and what is a minute old. The other channels' networks stay.
+    replace('  g_scan_running = 1; nw_wifi_stats.stage = 5;', '''  lock(); k = 0;
+  for (int i = 0; i < g_nbss; i++) if (!looks_at(g_bss[i].freq) && lx_now_ms() - g_bss[i].seen < 60000) { if (k != i) g_bss[k] = g_bss[i]; k++; }
+  memset(g_bss + k, 0, sizeof g_bss - k * sizeof *g_bss); g_nbss = k; unlock(); nw_wifi_stats.bss_seen = k; nw_wifi_stats.last_err = 0;
+  k = rq->req.n_channels; g_scan_running = 1; nw_wifi_stats.stage = 5;''')
     replace('  g_req.kind = REQ_SCAN; g_scan_directed = 0;',
-            '  lock(); if (g_req.kind == REQ_NONE) { g_scan_pending = 1; g_scan_directed = 0; } unlock();')
+            '  lock(); if (g_req.kind == REQ_NONE) { g_scan_pending = 1; memset(&g_want, 0, sizeof g_want); g_want.channels = nw_wifi_first_mhz != 0; g_want.mhz[0] = nw_wifi_first_mhz; } unlock();')
     source += """
 void nw_wifi_scrub(void){
  memset(&g_req,0,sizeof g_req);memset(&g_join,0,sizeof g_join);
@@ -95,7 +114,6 @@ void nw_wifi_scrub(void){
  memset(&C,0,sizeof C);
 }
 """
-    from pathlib import Path
     glue=Path(__file__).resolve().parents[1]/'drivers/PongWifi/ath11k'
     def span(a,b,body):
         nonlocal source

@@ -2,7 +2,6 @@
 #include "WcnLease.h"
 bool receiver,complete;
 extern "C" int nw_wifi_scan_aborted;
-extern "C" unsigned nw_wifi_first_mhz;
 extern "C" {
 int pong_wifi_flag(int);
 int pong_wifi_join(void);
@@ -121,7 +120,7 @@ void servicePort(){
 void scanAgain(){
  Air::scanStart();
  initDeadline=now()+30000;
- if(nw_wifi_scan(nullptr,0))finish(true);
+ if(Air::look(nullptr))finish(true);
 }
 void serviceRequests(){
  if(__atomic_exchange_n(&rescan,0u,__ATOMIC_ACQ_REL)){
@@ -304,7 +303,7 @@ void worker(void *automatic,wait_result_t) {
    complete=false;
    if(atHome){
     atHome=false;
-    if(!Air::homeHeard()&&!nw_wifi_scan(nullptr,0)){initDeadline=now()+30000;continue;}
+    if(!Air::homeHeard()&&!Air::look(nullptr)){initDeadline=now()+30000;continue;}
    }
    bool background=Air::background;
    Air::scanDone();

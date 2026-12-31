@@ -25,6 +25,26 @@ bool homeHeard(){
   if(!nw_wifi_bss_get(i,&b) && b.ssid_len==home.length && !memcmp(b.ssid,home.name,home.length))return true;
  return false;
 }
+// The scan on the air, and when each channel had its last whole one (WifiScanPolicy.h).
+nw_scan_want asked;
+sheng_wifi_air visited;
+int look(const nw_scan_want *want){
+ asked=want?*want:nw_scan_want{};
+ return want?nw_wifi_scan_want(want):nw_wifi_scan(nullptr,0);
+}
+// Not needed, the held networks answer. A join or a new link keeps the radio on its channel. A link that has settled asks again for what is 20 s old. With no
+// link 3 s are enough: macOS' services ask one after the other for the same channels. A name that nobody has answered to is worth a scan of its own.
+bool answered(const nw_scan_want &want,unsigned v,uint64_t t){
+ if(!view.on || view.queued || view.started || v==12 || v==13)return true;
+ const bool up=v==15;
+ for(unsigned i=0,k;!up && i<want.names;i++){
+  for(k=0;k<view.rows;k++)
+   if(view.list[k].ssid_len==want.length[i] && !memcmp(view.list[k].ssid,want.name[i],want.length[i]))break;
+  if(k==view.rows)return false;
+ }
+ return !sheng_wifi_scan_on_air(&visited,ShengWifiLinkUp,up?t-linkAt:SHENG_WIFI_LINK_SETTLE_MS,view.rows!=0,want.mhz,want.channels,
+                                up?t:t+SHENG_WIFI_RESCAN_MS-3000);
+}
 void initialSelection(){
  fallbackAt=now()+BootSelectionMs;
 }
@@ -59,6 +79,7 @@ bool open(){
  memcpy(view.channels,channels,n*sizeof(uint16_t));
  if(first)view.on=true; // later it is as macOS has set it
  view.away=false;view.scanning=true;
+ asked={};asked.channels=slept && home.mhz;asked.mhz[0]=home.mhz; // as the start has it (Worker.h)
  return true;
 }
 void scanStart(){if(lock){Guard guard;view.scanning=true;}}
@@ -79,6 +100,7 @@ void scanDone(){
   memcpy(view.list,scratch,sizeof(scratch));
  }
  lastScan=now();
+ if(!nw_wifi_scan_aborted)sheng_wifi_air_mark(&visited,asked.mhz,asked.channels,lastScan);
  background=false;
  post(10);
 }
@@ -153,6 +175,7 @@ void again(bool afterSleep){
  background=nativeJoin=selectionClosed=false;
  notices=0;
  notifyAt=lastScan=linkAt=sampleAt=fallbackAt=backgroundUntil=0;
+ visited={};
 }
 // A system sleep does what the switch in the settings does. The wake undoes it, unless macOS has said something else since.
 void systemSleep(bool down){
@@ -225,8 +248,8 @@ void tick(){
  if(background && t>=backgroundUntil)finish(true);
  unsigned v=counter(&phase);
  bool power=false,switchPeer=false,leave=false,join=false,expired=false,scan=false,held=false;
- uint8_t directed[32]={};unsigned len=0;
  Target a={};
+ static nw_scan_want want;
  {
   Guard guard;
   power=view.powerEvent;view.powerEvent=false;
@@ -259,13 +282,8 @@ void tick(){
    }
   }else if(view.scan && !view.scanning){
    view.scan=false;
-   len=view.directedLen;
-   memcpy(directed,view.directed,len);
-   view.directedLen=0;
-   held=!view.on || view.queued || view.started || v==12 || v==13 ||
-        (v==15 && (t<linkAt+15000 || t<lastScan+20000)) ||
-        (view.rows && t<lastScan+3000 && !len);
-   if(!held){scan=true;view.scanning=true;}
+   held=answered(view.want,v,t);
+   if(!held){scan=true;view.scanning=true;want=view.want;}
   }
  }
  if(power)post(1);
@@ -288,7 +306,7 @@ void tick(){
   return;
  }
  if(scan){
-  if(nw_wifi_scan(len?directed:nullptr,len)){
+  if(look(&want)){
    {Guard guard;view.scanning=false;}
    held=true;
   }else{background=true;backgroundUntil=t+30000;}

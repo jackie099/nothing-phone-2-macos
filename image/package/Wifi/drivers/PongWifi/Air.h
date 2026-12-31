@@ -5,6 +5,9 @@
 // snapshot lock. No Linux, firmware, KEV, VFS or DLIL operations under it.
 #include "WifiScanResult.h"
 #include "LinkNow.h"
+#include "ScanWant.h"
+#include "WifiScanChannels.h"
+#include "WifiScanPolicy.h"
 extern "C" {
 void nw_wifi_country_get(char *);
 int pong_air_event(unsigned,void *,unsigned);
@@ -85,7 +88,7 @@ struct View {
  unsigned result,connection,rows,generation,channelCount;
  uint64_t captured,submitted;
  uint16_t channels[128];
- uint8_t directed[32],directedLen;
+ nw_scan_want want;
  Target target;
  nw_bss_info current,list[48];
 };
@@ -131,7 +134,7 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
    v.resume=!v.disconnect && !v.up && !v.started && !v.queued &&
             (pnow==5 || pnow==6 || pnow==14);
    v.disconnect=!v.resume;
-   v.afterLeave=false;v.scan=false;v.directedLen=0;
+   v.afterLeave=false;v.scan=false;
   }
   v.powerEvent=true;
   return 0;
@@ -150,23 +153,27 @@ int submit(int type,uint32_t n,uint8_t *p,unsigned *cursor){
  if(!v.on)return ENETDOWN;
  if(v.away)return EBUSY;
  if(type==Scan || type==Multiple){
-  unsigned off=type==Scan?0x34:0x200;
+  const bool one=type==Scan;
+  unsigned off=one?0x34:0x200;
   if(n<off+4)return EINVAL;
-  unsigned names=type==Scan?1:word(p+8);
+  unsigned names=one?1:word(p+8);
   if(names>10)return EINVAL;
-  unsigned len=0;
+  nw_scan_want want={};
   for(unsigned i=0;i<names;i++){
    unsigned size=word(p+16+i*40);
    if(size>32)return EINVAL;
-   if(size)note(AirDirected);
-   if(!i)len=size;
+   if(!size)continue;
+   note(AirDirected);
+   want.length[want.names]=static_cast<uint8_t>(size);
+   memcpy(want.name[want.names++],p+20+i*40,size);
   }
+  want.channels=sheng_wifi_scan_frequencies(p,n,one?SHENG_WIFI_SCAN_ONE_CHANNEL_COUNT:SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT,
+                                            one?SHENG_WIFI_SCAN_ONE_CHANNELS:SHENG_WIFI_SCAN_MULTIPLE_CHANNELS,want.mhz);
   *cursor=0;count(1);
   if(word(p+off)==3 && v.rows)return 0;
   if(v.scanning)return 0; // the in-flight scan supplies the event
   v.scan=true;
-  v.directedLen=static_cast<uint8_t>(len);
-  if(len)memcpy(v.directed,p+20,len);
+  v.want=want;
   return 0;
  }
  if(type!=Associate)return EOPNOTSUPP;

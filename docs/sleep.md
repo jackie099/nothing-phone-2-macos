@@ -32,7 +32,7 @@ If one step refuses, the sleep still happens, only less deep.
 
 ## Up
 The key and the clock use the same line (PMIC arbiter, SPI 481). `resumeTick()` starts the watchdog and the flash again, `comeUp()` the rest: GPU (on its own thread), display, USB, radio. The network is
-back about 5 s later. After a wake for housekeeping the screen stays dark and macOS goes back to sleep by itself after about 20 s.
+back about 3 s later. After a wake for housekeeping the screen stays dark and macOS goes back to sleep by itself after about 20 s.
 
 A sleep may be called off at the last moment; `goDown()` and `comeUp()` therefore run once each, whatever messages come.
 

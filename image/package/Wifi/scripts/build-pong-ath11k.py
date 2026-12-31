@@ -397,9 +397,6 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     sta = (shared / 'src/nw_sta.c').read_text()
     from pong_wifi_station import adapt
     sta = adapt(sta)
-    trigger='  g_scan_running = 1; nw_wifi_stats.stage = 5;'
-    assert sta.count(trigger)==1
-    sta=sta.replace(trigger, '  lock(); memset(g_bss,0,sizeof g_bss); g_nbss=0; unlock(); nw_wifi_stats.bss_seen=0; nw_wifi_stats.last_err=0;\n'+trigger)
     begin = sta.index('static void make_nonce(u8 *out) {')
     end = sta.index('static void derive_ptk(void)', begin)
     sta = sta[:begin] + 'extern void PongWifiRandom(void *, size_t);\nstatic void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n' + sta[end:]
