@@ -340,6 +340,14 @@ text_fixups = [
   # appstoreagent, MacLaunchServicesCatalog: looks for installed App Store apps on /System/Volumes/Data.
   "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
   "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+  # From OPPO-Pad-Mini-macOS-Release #250, for this build of macOS.
+  # WiFiCloudSyncEngine .40, -[WiFiCloudSyncEngineCore readStoreValueForKey:]: two calls wait for WiFiAgent's thread, which itself waits for the four workers
+  # that make them. The fifth known network that changes in iCloud stops both for good. They no longer wait (mov w5, #1 -> #0); nobody reads a result.
+  "dyld_shared_cache_arm64e.40,6d0ffd8,e20314aae40315aa25008052e7223d94,e20314aae40315aa05008052e7223d94",
+  "dyld_shared_cache_arm64e.40,6d10070,e20315aae40314aa25008052c1223d94,e20315aae40314aa05008052c1223d94",
+  # AudioAccessoryServices .17, -[BTAudioRoutingRequest _ensureXPCStarted]: at the login window there is no user whose server could have died, but it was
+  # reported as dead, audiomxd connected again at once, and audiomxd and configd used more than one core until somebody logged in.
+  "dyld_shared_cache_arm64e.17,162dcac,e00314aa14599895a8624db91fc90071,e00314aa1f2003d5a8624db91fc90071",
   # 26C5035r Language Chooser only. updateBackgroundWindows uses the
   # existing black NSView branch instead of a radius-50 blurred desktop.
   # Keep usesDesktopImage for the independent Hello flow. FAT offsets

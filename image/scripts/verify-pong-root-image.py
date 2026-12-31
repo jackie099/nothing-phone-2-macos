@@ -1131,6 +1131,9 @@ check(chosen.get('text-fixups') == (b'dyld_shared_cache_arm64e.01,24dfe68,750200
                                     b'dyld_shared_cache_arm64e.01,24e91e4,16000014,98ffff17\0'
                                     b'dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294\0'
                                     b'appstoreagent,6d3388,412a009021801f91,c12a009021803391\0'
+                                    b'dyld_shared_cache_arm64e.40,6d0ffd8,e20314aae40315aa25008052e7223d94,e20314aae40315aa05008052e7223d94\0'
+                                    b'dyld_shared_cache_arm64e.40,6d10070,e20315aae40314aa25008052c1223d94,e20315aae40314aa05008052c1223d94\0'
+                                    b'dyld_shared_cache_arm64e.17,162dcac,e00314aa14599895a8624db91fc90071,e00314aa1f2003d5a8624db91fc90071\0'
                                     b'Language Chooser,8270,e4720094e0000034e00314aae2031aaa,e472009407000014e00314aae2031aaa\0'
                                     b'Language Chooser,50144,c7700094e0000034e00314aae2031aaa,c770009407000014e00314aae2031aaa\0'),
       'metal: exact SkyLight timeout, QuartzCore BGRA and ROI culling guard fixups in /chosen')
