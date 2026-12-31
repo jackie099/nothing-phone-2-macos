@@ -77,18 +77,21 @@ stuck() { cp "$work"/{limit.inc,lx_rt_pong.c} "$dir/"; perl -0pi -e "$1" "$dir/l
   if timed 100 "$dir/wait" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a FAIL "$dir/log" | head -1)"; fi; }
 broken() { local f=wifi/drivers/PongWifi/$2; cp -R "$work/wifi" "$dir/wifi"; perl -0pi -e "$3" "$dir/$f"; changed "$work/$f" "$dir/$f" && restart "$dir" || return 1
   if timed 60 "$dir/restart" $1 >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|runtime error' "$dir/log" | head -1)"; fi; }
+sending() { grep -v '^#include' "$1" >"$2/ScanNet.inc" && clang++ -std=gnu++20 -O1 -g -Wall ${3:--Werror} -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$2" "$here/send_test.cpp" -o "$2/send"; }
+unfair() { cp "$work/wifi/drivers/PongWifi/ScanNet.cpp" "$dir/a.cpp"; perl -0pi -e "$1" "$dir/a.cpp"; changed "$work/wifi/drivers/PongWifi/ScanNet.cpp" "$dir/a.cpp" && sending "$dir/a.cpp" "$dir" -w || return 1
+  if timed 60 "$dir/send" >"$dir/log" 2>&1; then unnoticed; else echo "noticed: $(grep -a 'FAIL\|ERROR' "$dir/log" | head -1)"; fi; }
 lives() { timed 300 "$work/second" "$1" 2>&1 >/dev/null | tee "$dir/lives" >&2; head -1 "$dir/lives"; grep -q "PASS .* lives" "$dir/lives"; }
 forgetful() { second "$dir" -DFORGETFUL || return 1; if timed 60 "$dir/second" 6 >"$dir/lives" 2>&1; then unnoticed; else echo "noticed, code $?: $(grep -a FAIL "$dir/lives" | head -1)"; fi; }
 rules() { clang++ -std=gnu++20 -O1 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$work/wifi/drivers/PongWifi" "$here/watch_rules.cpp" -o "$dir/t" && "$dir/t"; }
 stray() { if second "$dir" "" "-fno-common" 2>"$dir/err"; then unnoticed; else grep "a restart would not reset" "$dir/err"; fi; }
-export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken lives forgetful stray rules
+export here work ref l i; export -f awdl_first awdl_one awdl_link shared spoiled one timed unnoticed changed compile station runtime counters restart second wrong miscounted stuck broken sending unfair lives forgetful stray rules
 
 job "station, build" station "$work" agg; job "joins, build" station "$work" join; job "key renewal, build" station "$work" rekey
-job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
+job "waits, build" runtime "$work"; job "counters, build" counters "$work"; job "sending, build" sending "$work/wifi/drivers/PongWifi/ScanNet.cpp" "$work"; job "restart, build" restart "$work"; job "second life, build" second "$work" ""
 mkdir "$work/first" && cp -R "$wifi" "$work/first/wifi"; job "AWDL, build" awdl_first "$work/first"
 go; [[ $bad == 0 ]] || exit 1
 job "aggregates" "$work/agg"; job "joins and leaves" "$work/join"; job "waits under load" timed 100 "$work/wait"; job "key renewal" "$work/rekey"
-job "counters" "$work/count"; job "second life" lives 24; job "rules of the watch" rules
+job "counters" "$work/count"; job "sending" "$work/send"; job "second life" lives 24; job "rules of the watch" rules
 job "AWDL" timed 100 "$work/first/awdl"; job "AWDL, shared interface tests" shared p2p_awdl; job "AWDL, shared protocol tests" shared awdl_proto
 for t in $("$work/restart"); do job "$t" timed 60 "$work/restart" $t; done
 job "wrong: rates after the interface starts" wrong join 's/  tell_rates\(\); (.*)\n  r = add_station\(\);/  $1\n  r = add_station(); tell_rates();/'
@@ -117,6 +120,15 @@ job "wrong: Wi-Fi 6, sending for receiving" wrong join 's/he_both\(m->rx_mcs_80,
 job "wrong: Wi-Fi 6, refused, all the same" wrong join 's/if \(he\.own && !more_of/if (0 \&\& !more_of/'
 job "wrong: Wi-Fi 6 of the network before" wrong join 's/note_ap\(\); he_begin\(\);/note_ap(); if (find_ie(C.ap.ie, C.ap.ie_len, 191)) he_begin();/'
 job "wrong: Wi-Fi 6, padding it does not have" wrong join 's/\(end == maps \|\| end < maps \+ [^;]*?phy_cap_info\)\)\)\) return;/0)) return;/'
+job "wrong: more than the radio can do" unfair 's/if\(has>=share\)/if(0)/; s/share-has<budget\?share-has:budget/budget/'
+job "wrong: the same room for a slow radio" unfair 's/pong_wifi_room=\(pong_wifi_room\+/pong_wifi_room+0*(pong_wifi_room+/'
+job "wrong: rate of an idle radio" unfair 's/else if\(budget\)measuring=false;/else if(budget)measuring=true;/'
+job "wrong: waits for ever" unfair 's/\|\|now-moved>250\*Ms//'
+job "wrong: no limit after a quiet time" unfair 's/done!=finished\|\|!has/done!=finished/'
+job "wrong: background before the usual" unfair 's/kinds\[\]=\{MBUF_TC_VO,MBUF_TC_VI,MBUF_TC_BK,MBUF_TC_BE,MBUF_TC_BK\}/kinds[]={MBUF_TC_VO,MBUF_TC_VI,MBUF_TC_BE,MBUF_TC_BK,MBUF_TC_BE}/'
+job "wrong: voice waits" unfair 's/step<2\?2\*all:all/all/'
+job "wrong: packets of the network before" unfair 's/ pong_wifi_flush\(\);   .*\n/\n/'
+job "wrong: the list with the packet" unfair 's/   mbuf_setnextpkt\(p,nullptr\);\n//'
 job "wrong: no key is no password" broken withoutPassword Air.h 's/if\(upper \|\| a->cipher\)return EOPNOTSUPP;//'
 job "wrong: half the authentication" broken withoutPassword Air.h 's/n==592\?word\(p\+8\)&0xffff:word\(p\+12\)/word(p+8)\&0/'
 job "wrong: the open one instead" wrong join 's/!\(b->caps&WLAN_CAPABILITY_PRIVACY\) != !g_join\.has_pass \|\| /0 || /'

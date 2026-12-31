@@ -72,6 +72,8 @@ uint64_t uptimeMs()
 }  // namespace
 
 extern "C" int pong_wifi_output(mbuf_t);
+extern "C" void pong_wifi_kick(void);
+extern "C" unsigned pong_wifi_waits;
 extern "C" void pong_wifi_admin(bool);
 extern "C" void sheng_wifi_awdl_radio_power(int);
 extern "C" unsigned pong_awdl;
@@ -86,6 +88,7 @@ class PongEthernet : public IOEthernetController {
     const IONetworkMedium *medium = nullptr;
 public:
     IONetworkInterface *netif = nullptr;
+    IONetworkStats *stats = nullptr;   // the family counts the bytes, packets are the driver's to count
     bool station = false;
     bool awdl = false;       // AirDrop's second interface on the same radio, a station's in all but name
     uint8_t stationAddress[6] = {};
@@ -100,6 +103,19 @@ public:
         if (iface) iface->awdl = awdl;
         if (iface && !iface->init(this)) OSSafeReleaseNULL(iface);
         return iface;
+    }
+    // Wi-Fi pulls what it sends: macOS keeps the rest in fair queues for each connection, those of a priority apart.
+    bool pulls() const { return station && !awdl; }
+    bool configureInterface(IONetworkInterface *iface) override
+    {
+        return IOEthernetController::configureInterface(iface) && (!pulls() ||
+            iface->configureOutputPullModel(0, 0, 0, IONetworkInterface::kOutputPacketSchedulingModelDriverManaged) == kIOReturnSuccess);
+    }
+    // Something waits. The dispatcher takes it (pong_wifi_take); this thread has nothing to do until the next packet.
+    IOReturn outputStart(IONetworkInterface *, IOOptionBits) override
+    {
+        if (!__atomic_load_n(&pong_wifi_waits, __ATOMIC_ACQUIRE)) pong_wifi_kick();
+        return kIOReturnNoResources;
     }
     // The family's start waits for IOBSD unless the controller says not to (sheng: a boot deadlock under IOResources).
     UInt32 getFeatures() const override { return kIONetworkFeatureNoBSDWait; }
@@ -121,19 +137,24 @@ public:
         memcpy(out->bytes, station ? stationAddress : kAddress, sizeof kAddress);
         return kIOReturnSuccess;
     }
-    IOReturn enable(IONetworkInterface *) override
+    IOReturn enable(IONetworkInterface *iface) override
     {
         if (awdl) { awdlEnabled(true); return kIOReturnSuccess; }
-        if (station) { pong_wifi_admin(true); return kIOReturnSuccess; }
+        if (station) { pong_wifi_admin(true); return iface->startOutputThread(); }
         PongNet::change(PongNet::kEnabled, PongNet::kEnabled);
         pong_usbnet_ring();
         __atomic_fetch_add(&enables, 1u, __ATOMIC_RELAXED);
         return kIOReturnSuccess;
     }
-    IOReturn disable(IONetworkInterface *) override
+    IOReturn disable(IONetworkInterface *iface) override
     {
         if (awdl) { awdlEnabled(false); return kIOReturnSuccess; }
-        if (station) { pong_wifi_admin(false); return kIOReturnSuccess; }
+        if (station) {
+            iface->stopOutputThread();
+            iface->flushOutputQueue();
+            pong_wifi_admin(false);
+            return kIOReturnSuccess;
+        }
         PongNet::change(PongNet::kEnabled, 0);
         pong_usbnet_ring();
         return kIOReturnSuccess;
@@ -159,6 +180,7 @@ public:
             pong_usbirq_frame();
         } else result = ENOBUFS;
         if (result) add(net.txErrors);
+        else if (stats) stats->outputPackets++;
         freePacket(packet);
         return UInt32(result);
     }
@@ -185,6 +207,7 @@ public:
         }
         memcpy(data, f->data, length);
         mbuf_pkthdr_setlen(packet, length);
+        if (stats) stats->inputPackets++;
         return netif->inputPacket(packet, length, 0, nullptr) != 0; // consumes it
     }
 };
@@ -206,6 +229,8 @@ bool PongEthernet::start(IOService *provider)
     }
     if (ok && medium && setSelectedMedium(medium) && setLinkStatus(kIONetworkLinkValid, nullptr) &&
         attachInterface(&netif, !station)) {
+        if (auto data = netif->getNetworkData(kIONetworkStatsKey))
+            stats = static_cast<IONetworkStats *>(const_cast<void *>(data->getBuffer()));
         if (station) {
             if (awdl) {
                 netif->setProperty("IOClassNameOverride","IO80211P2PInterface");
@@ -680,7 +705,25 @@ extern "C" bool pong_wifi_carrier(bool active)
 
 extern "C" bool pong_wifi_input(mbuf_t m, unsigned length)
 {
+    if (wifiController->stats) wifiController->stats->inputPackets++;
     return wifiController->netif->inputPacket(m, length, 0, nullptr) != 0;
+}
+
+// Up to so many packets of a kind (mbuf_traffic_class_t) that macOS has waiting, a list.
+extern "C" mbuf_t pong_wifi_take(unsigned kind, unsigned most)
+{
+    static constexpr IOMbufServiceClass kinds[] = {kIOMbufServiceClassBE, kIOMbufServiceClassBK, kIOMbufServiceClassVI, kIOMbufServiceClassVO};
+    static_assert(MBUF_TC_BE == 0 && MBUF_TC_BK == 1 && MBUF_TC_VI == 2 && MBUF_TC_VO == 3);
+    mbuf_t first = nullptr;
+    uint32_t n = 0;
+    if (kind > 3 || wifiController->netif->dequeueOutputPacketsWithServiceClass(most, kinds[kind], &first, nullptr, &n) != kIOReturnSuccess) return nullptr;
+    if (wifiController->stats) wifiController->stats->outputPackets += n;
+    return first;
+}
+
+extern "C" void pong_wifi_flush(void)
+{
+    wifiController->netif->flushOutputQueue();
 }
 
 // kern.pong_awdl=1 (Wifi/drivers/PongWifi/Awdl.cpp): awdl0 as in UniXNU's ShengEthernet.cpp, but made only now. It stays until the next

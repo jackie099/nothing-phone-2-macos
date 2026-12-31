@@ -229,6 +229,8 @@ void ath11k_err(struct ath11k_base *ab, const char *format, ...)
  * to the firmware again after each start of the interface. */
 static struct ath11k *radio(void) { struct ieee80211_hw *hw = nw_wifi_hw(); return hw ? hw->priv : NULL; }
 unsigned nw_wifi_mgmt_rate(void) { struct ath11k *ar = radio(); return ar ? ar->hw_rate_code : 0; }
+/* Data the radio has and has not finished. */
+unsigned nw_wifi_in_flight(void) { struct ath11k *ar = radio(); const int n = ar ? atomic_read(&ar->dp.num_tx_pending) : 0; return n > 0 ? n : 0; }
 /* For kern.pong_wifi_ghost=2: the lowest rate of the other band. */
 void nw_wifi_stale_rate(int five)
 {

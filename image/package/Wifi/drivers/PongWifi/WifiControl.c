@@ -74,6 +74,7 @@ SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_agg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
  * further joins in one band. */
 extern unsigned nw_wifi_fix, nw_wifi_ghost, nw_wifi_band;
 extern int nw_wifi_join_text(char *,unsigned);
+extern unsigned pong_wifi_most, pong_wifi_room, pong_wifi_held;   /* ScanNet.cpp */
 static int
 sysctl_pong_wifi_join SYSCTL_HANDLER_ARGS
 {
@@ -88,6 +89,8 @@ sysctl_pong_wifi_join SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_fix, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &nw_wifi_fix, 127, sysctl_pong_wifi_join, "I", "Wi-Fi as Linux: 1 waits under load 2 rates 4 channel 8 leave order 16 goodbye 32 the network's rules 64 Wi-Fi 6");
+SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_most, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &pong_wifi_most, 8192, sysctl_pong_wifi_join, "I", "Wi-Fi: packets the radio may have at once, 0 no limit");
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_ghost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &nw_wifi_ghost, 2, sysctl_pong_wifi_join, "I", "Wi-Fi test: 1 the next join goes to nobody 2 and starts at the other band's rate");
 SYSCTL_PROC(_kern, OID_AUTO, pong_wifi_band, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
@@ -146,6 +149,7 @@ sysctl_pong_wifi_link SYSCTL_HANDLER_ARGS
         error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
     }
     text[0] = '\n';
+    if (!error && snprintf(text + 1,sizeof text - 1,"radio: at most %u packets, macOS waited %u times",pong_wifi_room,pong_wifi_held) > 0) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
     if (!error && pong_wifi_restart_text(text + 1,sizeof text - 1) > 0) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
     if (!error && pong_wifi_rest_text(text + 1,sizeof text - 1) > 0) error = SYSCTL_OUT(req,text,strnlen(text,sizeof text - 1));
     return error ? error : SYSCTL_OUT(req,"",1);

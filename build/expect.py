@@ -10,6 +10,12 @@ EXPECT = [
         ("assert len(overrides)==6 and all(any(name in sym for sym in overrides) for name in ['attachToDataLinkLayer','performCommand','newUserClient']),overrides",
          "assert len(overrides)==7 and all(any(name in sym for sym in overrides) for name in ['attachToDataLinkLayer','performCommand','newUserClient','getNamePrefix']),overrides"),
         ('family targets and six owned overrides', 'family targets and seven owned overrides')]),
+    # Wi-Fi pulls what it sends from macOS's queues
+    ('scripts/PongEthernet.cpp', 'iface->configureOutputPullModel(', 'check-net.py', [
+        ("assert len(abi['slots'])==400 and count==16,count",
+         "assert len(abi['slots'])==400 and count==18 and {'__ZN12PongEthernet18configureInterfaceEP18IONetworkInterface',"
+         "'__ZN12PongEthernet11outputStartEP18IONetworkInterfacej'}<=names.keys(),count"),
+        ('slot diversities and 16 owned overrides', 'slot diversities and 18 owned overrides')]),
 ]
 
 
